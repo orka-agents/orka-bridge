@@ -306,7 +306,7 @@ const failures: { kind: string; refuse?: string; settle?: string; says: string }
   { kind: 'lost workspace', settle: 'workspaceUnavailable', says: 'The workspace on this computer stopped answering. Start it again from This computer in Clusters. Your agents and files are kept.' },
   { kind: 'permission', settle: 'permission', says: 'Your access to this cluster doesn’t allow “create agents” in its namespace. Ask the cluster’s administrator to add it.' },
   { kind: 'model', refuse: 'model', says: 'Connect the AI in Clusters, then try again.' },
-  { kind: 'unsupported', settle: 'workspaceOutdated', says: 'The workspace on this computer is older than this Bridge and can’t run the Navigator yet. Nothing was sent to it.' },
+  { kind: 'unsupported', settle: 'workspaceOutdated', says: 'The workspace on this computer can’t run the Navigator yet. A later Bridge update brings it. Nothing was sent to the workspace.' },
   { kind: 'storage', refuse: 'source', says: 'Bridge could not prepare the Navigator. Try again.' },
 ];
 for (const failure of failures) test(`a ${failure.kind} failure keeps the message and says why`, async () => {
@@ -353,7 +353,7 @@ test('a workspace too old for the Navigator says so before anything is sent, and
   const user = userEvent.setup(); const choose = vi.fn();
   const handlers = { onOpenPage: vi.fn(), onOpenAgent: vi.fn(), onAgentCreated: vi.fn(), onThisComputer: vi.fn() };
   render(<main aria-labelledby="page-title"><Home active revision={0} gate={ready} {...handlers} switchTo={{ name: 'team-dev', choose }} /></main>);
-  expect(await screen.findByRole('heading', { name: 'The workspace on this computer is older than this Bridge.' })).toBeTruthy();
+  expect(await screen.findByRole('heading', { name: 'The Navigator isn’t available on this computer yet.' })).toBeTruthy();
   expect(screen.getByRole('button', { name: 'Send' }).matches(':disabled')).toBe(true);
   for (const starter of within(screen.getByRole('group', { name: 'Or start with' })).getAllByRole('button')) expect(starter.matches(':disabled')).toBe(true);
   expect(screen.queryByRole('textbox', { name: 'Message' })).toBeNull();

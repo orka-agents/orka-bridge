@@ -116,14 +116,15 @@ function Gated({ gate, onOpenPage, onThisComputer, onManageClusters, switchTo }:
   </section>;
 }
 
-// This computer's workspace predates the Navigator. Nothing is sent to it, so the routes that work are listed instead.
+// This computer's workspace predates the Navigator, and no newer workspace exists to install, so nothing here asks the
+// person to act on the workspace. Nothing is sent to it; the routes that work are listed instead.
 function TooOld({ onOpenPage, switchTo }: Pick<Props, 'onOpenPage' | 'switchTo'>) {
   const reason = 'The workspace on this computer can’t run the Navigator yet.';
   return <section className="home home-start" aria-labelledby="page-title">
     <Hero lede={false} />
     <article className="card nav-gate" aria-labelledby="nav-gate-title">
-      <header className="nav-gate-head"><StatusIcon state="needs-you" /><h2 id="nav-gate-title">The workspace on this computer is older than this Bridge.</h2><StatusPill state="needs-you">Needs you</StatusPill></header>
-      <p>It can’t run the Navigator yet, so nothing was sent to it. {switchTo ? `The Navigator can think with ${switchTo.name} instead. ` : 'The Navigator can think with a cluster’s AI instead. '}Designer still works here: Try a task runs on this computer.</p>
+      <header className="nav-gate-head"><StatusIcon state="not-started" /><h2 id="nav-gate-title">The Navigator isn’t available on this computer yet.</h2><StatusPill state="not-started">Not available yet</StatusPill></header>
+      <p>The workspace on this computer can’t run the Navigator yet, and setting it up again won’t change that: a later Bridge update brings it. Nothing was sent to the workspace. {switchTo ? `The Navigator can think with ${switchTo.name} instead. ` : 'The Navigator can think with a cluster’s AI instead. '}Designer still works here: Try a task runs on this computer.</p>
       <div className="nav-actions">
         {switchTo && <Button type="button" kind="primary" onClick={switchTo.choose}>Switch to {switchTo.name}</Button>}
         <Button type="button" kind={switchTo ? 'secondary' : 'primary'} onClick={() => onOpenPage('Designer')}>Open Designer</Button>
@@ -133,7 +134,7 @@ function TooOld({ onOpenPage, switchTo }: Pick<Props, 'onOpenPage' | 'switchTo'>
     </article>
     <section className="nav-composer nav-composer-off" aria-label="Chat" aria-disabled="true">
       <p className="nav-composer-placeholder">Ask anything, or describe a task</p>
-      <div className="nav-composer-foot"><span className="nav-line">Navigator · runs on this computer · workspace too old</span><Button type="button" kind="secondary" size="large" disabled title={reason}>Send</Button></div>
+      <div className="nav-composer-foot"><span className="nav-line">Navigator · not available on this computer yet</span><Button type="button" kind="secondary" size="large" disabled title={reason}>Send</Button></div>
     </section>
     <div className="nav-starters" role="group" aria-label="Or start with">
       <span className="muted">Or start with</span>
