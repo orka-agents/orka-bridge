@@ -90,11 +90,6 @@ export function SetupProgress(props: Props) {
     {view.done && <span className="status-description">{view.line !== 'Workspace ready' ? view.line : undefined}</span>}
     <p role="status" className={paused || error || status.localVm === 'notIntegrated' ? undefined : 'sr-only'}>{view.done || paused || error || ready || stopping || status.localVm === 'notIntegrated' ? stateLine : failed ? 'Setup needs attention' : view.line}</p>
     <SetupSteps {...props} workspaceDetails={workspaceDetails} />
-    {props.job && ready && props.modelState === 'connected' && !error && <div className="first-job-runtime" role="status">
-      <p><b>Your job is saved.</b> This setup screen has not started it yet.</p>
-      <p className="muted">The workspace and AI connection are ready. The run screen is being added separately.</p>
-      <Button type="button" kind="secondary" onClick={onOpenExample}>See an example first</Button>
-    </div>}
     {ready && !error && props.onChooseProvider && props.modelState === 'connected' && needsModel && <div className="first-test-recovery">
       <p>The first test could not be confirmed. If the AI could not be reached, check your connection or choose another provider.</p>
       <p className="muted">Changing provider first asks you to remove the current sign-in or key. Your agent files are kept.</p>

@@ -6,6 +6,7 @@ import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import App from '../App';
 import SetupHarness from './SetupHarness';
+import { isRunSnapshot } from '../designer/run-api';
 
 const preference = 'bridge.welcomeSeen.v1';
 const unselected = { selected: null, localVm: 'idle', model: 'locked' };
@@ -53,7 +54,7 @@ test('job intake saves native intent before setup and restores it without the re
   const ipc = native(); const user = userEvent.setup(); const first = render(<App />);
   expect(await screen.findByRole('heading', { name: 'What do you want done?' })).toBeTruthy();
   const journey = screen.getByRole('list', { name: 'What happens next' });
-  expect(within(journey).getByText('The run screen is being added separately.')).toBeTruthy();
+  expect(within(journey).getByText('Your connected AI starts it and reviews the result.')).toBeTruthy();
   expect(journey.textContent).not.toMatch(/\bruntime\b/i);
   expect(screen.queryByRole('navigation', { name: 'Main' })).toBeNull();
   expect(screen.queryByRole('contentinfo')).toBeNull();
@@ -152,7 +153,7 @@ test('unreadable saved job does not block setup status and can be discarded with
   expect(ipc.mock.calls.filter(([command]) => command === 'first_job_discard_unreadable')).toEqual([['first_job_discard_unreadable', { token: jobId }]]);
 });
 
-test('reopening local setup keeps the saved job steps instead of returning-workspace mode', async () => {
+test('reopening local setup moves a connected saved job from setup to its run screen', async () => {
   const firstJob = { id: jobId, prompt: 'Keep this job visible', phase: 'setup' };
   const ipc = native({ selected: 'localVm', localVm: 'ready', model: 'available', firstJob });
   const user = userEvent.setup(); render(<SetupHarness onOpenExample={() => {}} firstCheck="passed" />);
@@ -163,11 +164,11 @@ test('reopening local setup keeps the saved job steps instead of returning-works
   const local = await screen.findByRole('region', { name: 'This computer' });
   await user.click(within(local).getByRole('button', { name: 'Connect the AI' }));
   await user.click(await screen.findByRole('button', { name: 'Connect the AI' }));
-  expect(await screen.findByRole('heading', { level: 1, name: 'Run your job' })).toBeTruthy();
+  expect(await screen.findByRole('heading', { level: 1, name: firstJob.prompt })).toBeTruthy();
   expect(screen.queryByRole('heading', { level: 1, name: 'Getting your workspace ready' })).toBeNull();
-  expect(await screen.findByRole('list', { name: 'Setup steps' })).toBeTruthy();
+  expect(await screen.findByRole('list', { name: 'Job progress' })).toBeTruthy();
   expect(screen.getByText('Run your job', { selector: 'li b' })).toBeTruthy();
-  expect(screen.queryByRole('region', { name: 'Workspace' })).toBeNull();
+  expect(screen.queryByRole('region', { name: 'Workspace setup' })).toBeNull();
   expect(ipc.mock.calls.some(([command]) => command === 'job_run_start')).toBe(false);
 });
 
@@ -183,6 +184,60 @@ test.each([
 
   expect(await screen.findByRole('heading', { level: 1, name: heading })).toBeTruthy();
   expect(screen.queryByRole('heading', { level: 1, name: 'Getting your workspace ready' })).toBeNull();
+});
+
+test('a connected saved job starts once and replaces setup with its running screen', async () => {
+  const job = { id: jobId, prompt: 'Summarize the release notes', phase: 'setup' };
+  const ipc = native({ selected: 'localVm', localVm: 'ready', model: 'available', firstJob: job });
+  const started = 1_700_000_000_000;
+  const idle = { documentId: jobId, busy: null, state: 'idle', canRun: true, canCancel: false, canRetryCancellation: false, canCheckCancellation: false, cancellation: 'none', modelConnected: true, source: null, stage: null, model: null, report: null, acknowledged: [], pending: null, error: null };
+  const running = { documentId: jobId, busy: { documentId: jobId, name: 'Your job' }, state: 'running', canRun: false, canCancel: true, canRetryCancellation: false, canCheckCancellation: false, cancellation: 'none', modelConnected: true, source: null, stage: 'model', model: 'gpt-5.6-terra', report: null, acknowledged: [], pending: null, error: null, job: { stage: 'draft', instructions: null, tools: [], answer: null, used: [], review: null, startedAt: started, finishedAt: null } };
+  let jobStarts = 0;
+  let failSetup = false;
+  expect(isRunSnapshot(running)).toBe(true);
+  mockIPC((command, args) => {
+    if (command === 'setup_status' && failSetup) return Promise.reject(Error('temporary setup read failure'));
+    if (command === 'job_run_start') { jobStarts++; return running; }
+    if (command === 'agent_run_status') return jobStarts === 0 ? idle : running;
+    return ipc(command, args);
+  });
+  const user = userEvent.setup(); render(<SetupHarness onOpenExample={() => {}} />);
+  await user.click(await screen.findByRole('button', { name: 'Connect the AI' }));
+  expect(await screen.findByRole('heading', { level: 1, name: job.prompt })).toBeTruthy();
+  expect((await screen.findAllByText('Drafting the job')).length).toBeGreaterThan(0);
+  expect(screen.queryByRole('navigation', { name: 'Main' })).toBeNull();
+  expect(jobStarts).toBe(1);
+  failSetup = true;
+  await act(async () => { await new Promise(resolve => setTimeout(resolve, 1100)); });
+  expect(screen.getByRole('heading', { level: 1, name: job.prompt })).toBeTruthy();
+  expect(screen.getByRole('button', { name: 'Stop the job' })).toBeTruthy();
+  expect(ipc.mock.calls.filter(([command]) => command === 'setup_connect_model')).toHaveLength(1);
+});
+
+test('finishing Connect off Clusters keeps navigation visible until the job screen is opened', async () => {
+  const job = { id: jobId, prompt: 'Summarize the release notes', phase: 'setup' };
+  const ipc = native({ selected: 'localVm', localVm: 'ready', model: 'available', firstJob: job });
+  let finishConnect!: (value: unknown) => void;
+  const idle = { documentId: jobId, busy: null, state: 'idle', canRun: true, canCancel: false, canRetryCancellation: false, canCheckCancellation: false, cancellation: 'none', modelConnected: true, source: null, stage: null, model: null, report: null, acknowledged: [], pending: null, error: null };
+  const running = { ...idle, state: 'running', canRun: false, canCancel: true, busy: { documentId: jobId, name: 'Your job' }, stage: 'model', job: { stage: 'draft', instructions: null, tools: [], answer: null, used: [], review: null, startedAt: 1, finishedAt: null } };
+  let starts = 0;
+  mockIPC((command, args) => {
+    if (command === 'setup_connect_model') return new Promise(resolve => { finishConnect = resolve; });
+    if (command === 'agent_run_status') return starts ? running : idle;
+    if (command === 'job_run_start') { starts++; return running; }
+    return ipc(command, args);
+  });
+  const user = userEvent.setup(); render(<App />);
+  await user.click(await screen.findByRole('button', { name: 'Connect the AI' }));
+  await waitFor(() => expect(finishConnect).toBeTypeOf('function'));
+  await user.click(screen.getByRole('button', { name: 'Designer' }));
+  await act(async () => finishConnect({ ready: true, connection: { kind: 'copilot', model: 'gpt-5.6-terra' } }));
+  expect(screen.getByRole('navigation', { name: 'Main' })).toBeTruthy();
+  expect(document.querySelector('.job-run-screen')?.closest('[hidden]')).toBeTruthy();
+  expect(starts).toBe(1);
+  await user.click(screen.getByRole('button', { name: 'Clusters' }));
+  expect(await screen.findByRole('heading', { level: 1, name: job.prompt })).toBeTruthy();
+  expect(starts).toBe(1);
 });
 
 test('a late status reply cannot erase an acknowledged saved job', async () => {
