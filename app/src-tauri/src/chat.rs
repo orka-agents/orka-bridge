@@ -274,6 +274,12 @@ type Key = (DocumentId, Place);
 /// Conversations kept in memory per owner. Beyond it, the least recently used one that is idle
 /// and holds nothing to settle is dropped, its cluster resources following the rule for New.
 pub const MAX_CONVERSATIONS: usize = 8;
+/// What one turn keeps of its Task's events, on this computer or a cluster: the first this many
+/// tool observations, each name and call id at most `MAX_TOOL_FIELD` bytes, and a stream at most
+/// `MAX_EVENT_BACKLOG` events ahead of what was read. Further events are read and counted, not kept.
+pub const MAX_TOOL_OBSERVATIONS: usize = 256;
+pub const MAX_TOOL_FIELD: usize = 256;
+pub const MAX_EVENT_BACKLOG: u64 = 100_000;
 impl Channel {
     pub fn place(&self) -> Place {
         match self {
@@ -1324,7 +1330,16 @@ impl Worker {
         }
     }
     async fn events(&mut self, task: &ResourceId) -> Result<(), ChatError> {
+        let mut first = true;
         loop {
+            // Each further page waits a moment, and within the turn's deadline, so a long stream is
+            // never read in one burst.
+            if !std::mem::take(&mut first) {
+                if Instant::now() >= self.deadline {
+                    return Err(ChatError::Connection);
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
             let after = self.context.as_ref().unwrap().cursor;
             let reply = self
                 .request(request(
@@ -1344,6 +1359,9 @@ impl Worker {
                 || latest < after
             {
                 return Err(ChatError::Identity);
+            }
+            if latest - after > MAX_EVENT_BACKLOG {
+                return Err(ChatError::Response);
             }
             let events = p["events"]
                 .as_array()
@@ -1377,17 +1395,21 @@ impl Worker {
                 ) {
                     if !name.trim().is_empty()
                         && !call.trim().is_empty()
+                        && name.len() <= MAX_TOOL_FIELD
+                        && call.len() <= MAX_TOOL_FIELD
                         && matches!(
                             phase,
                             "ToolCallStarted" | "ToolCallCompleted" | "ToolCallFailed"
                         )
                     {
                         self.turn(|t| {
-                            t.tools.push(ToolObservation {
-                                name: name.into(),
-                                call_id: call.into(),
-                                phase: phase.into(),
-                            })
+                            if t.tools.len() < MAX_TOOL_OBSERVATIONS {
+                                t.tools.push(ToolObservation {
+                                    name: name.into(),
+                                    call_id: call.into(),
+                                    phase: phase.into(),
+                                })
+                            }
                         });
                     }
                 }
