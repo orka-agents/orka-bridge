@@ -7,7 +7,10 @@ export type TaskOutcome = { phase: string; answer: string | null; tools: string[
 // `where` names the cluster a task was created on; absent means this computer. `conversation` is the conversation (and so
 // the place) it was created in: the card follows and stops it only there, never on another place.
 // `unconfirmed`: the send's reply was lost, so Bridge doesn't know yet whether the Task exists; it is never created again.
-export type TaskRun = { documentId: string; agent: string; message: string; requestedAt: number; where?: string; conversation: string; unconfirmed?: true; outcome?: TaskOutcome };
+// `turn` and `attempt` identify the send in its native conversation, which adds one turn per admitted send, in order, and
+// counts every send it receives: its turn is the one at `turn`, the conversation's turn count when it was sent, and the
+// count reaches `attempt` with it when no other send arrives first.
+export type TaskRun = { documentId: string; agent: string; message: string; requestedAt: number; turn: number; attempt?: number; where?: string; conversation: string; unconfirmed?: true; outcome?: TaskOutcome };
 export type CardRecord = {
   status: 'proposed' | 'editing' | 'dismissed' | 'created';
   edited?: TaskProposal | AgentProposal;

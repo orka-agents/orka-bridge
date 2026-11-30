@@ -4,7 +4,7 @@ import { type Status, StatusIcon, StatusPill } from '../components/DesignSystem'
 import { agentCall } from '../designer/agent-api';
 import { readForm } from '../designer/agent-form';
 import { builtInTools } from '../designer/built-in-tools';
-import type { ChatPlace, ChatTurn } from '../designer/chat-api';
+import type { ChatPlace, ChatSnapshot, ChatTurn } from '../designer/chat-api';
 import type { AgentEntry } from '../designer/documents-api';
 import { testDefinitions } from '../designer/test-definitions';
 import { duration } from '../designer/TryTask';
@@ -172,7 +172,8 @@ function CreateTaskOn({ documentId, message, reason, cardKey, agentName, onError
     // A lost reply, or one dropped with the card that sent it, may still have created the Task: the card follows it
     // rather than offer Create task again.
     const unconfirmed = result !== true;
-    update(current => ({ ...current, sending: undefined, status: 'created', task: { documentId, agent: agentName, message, requestedAt, conversation, ...(place && { where: place.name }), ...(unconfirmed && { unconfirmed: true as const }) } }));
+    const identity = { turn: submitted.count, ...(submitted.attempts !== undefined && { attempt: submitted.attempts + 1 }) };
+    update(current => ({ ...current, sending: undefined, status: 'created', task: { documentId, agent: agentName, message, requestedAt, ...identity, conversation, ...(place && { where: place.name }), ...(unconfirmed && { unconfirmed: true as const }) } }));
   };
   return <Button type="button" kind={kind} disabled={!!why} aria-busy={command || sending ? 'true' : undefined} title={why} onClick={() => { void create(); }}>{label}</Button>;
 }
@@ -223,32 +224,50 @@ function ElsewhereTaskRun({ run }: { run: TaskRun }) {
     <p className="nav-card-section">This task was created on {where}. Choose {where} in the Orka switcher to follow or stop it; nothing here acts on it.</p>
   </article>;
 }
+// The card's own send in its native conversation. Its turn is the one at the count it was sent at, carrying its message;
+// a turn anywhere else, even one with the same message, is another send's. Native acts on the newest turn only, so the
+// conversation's work is this send's while its turn is the newest, or, before it shows, while no other send has arrived.
+function followedSend(run: TaskRun, snapshot: ChatSnapshot | undefined) {
+  const turns = snapshot?.versions.flatMap(version => version.turns) ?? [];
+  // Replies from before native counted sends leave the count out; then only the turn's place identifies it.
+  const counted = run.attempt !== undefined && snapshot?.attempts !== undefined ? { now: snapshot.attempts, sent: run.attempt } : undefined;
+  // Fewer sends than this one's, once its reply confirmed it: the conversation it went to was replaced (a new workspace).
+  const replaced = !run.unconfirmed && !!counted && counted.now < counted.sent;
+  const at = replaced ? undefined : turns[run.turn];
+  const turn = at?.message === run.message ? at : undefined;
+  const newest = !!turn && turn === turns.at(-1);
+  const ours = newest || !turn && !replaced && turns.length <= run.turn && (!counted || counted.now === counted.sent);
+  return { turn, newest, replaced, ours };
+}
 // Follows the agent's conversation until the Task this card created settles, then keeps how it ended.
 function FollowTaskRun(props: Props & { run: TaskRun }) {
   const { run, cardKey, blockedFor, place } = props;
   const { snapshot, act, command, error } = useTurn(run.documentId, blockedFor?.(run.documentId), { place: place && { targetId: place.targetId, providerId: place.providerId } });
   const reached = useRef(0);
   const update = useCardUpdate(cardKey);
-  const turns = snapshot?.versions.flatMap(version => version.turns) ?? [];
-  const turn = [...turns].reverse().find(item => item.message === run.message && item.startedAt >= run.requestedAt - 5000);
+  const { turn, newest, replaced, ours } = followedSend(run, snapshot);
   // Seen on the place: the lost reply's Task exists after all.
   useEffect(() => {
     if (run.unconfirmed && turn) update(current => current.task?.unconfirmed ? { ...current, task: { ...current.task, unconfirmed: undefined } } : current);
   });
-  const last = turns.at(-1);
-  const live = !!snapshot && !!turn && turn === last && (snapshot.busy || snapshot.state === 'working');
+  const live = !!snapshot && ours && (snapshot.busy || snapshot.state === 'working');
   // A Task that used a tool or answered was running, even when a poll never caught that phase.
   if (turn) reached.current = Math.max(reached.current, stepIndex(turn.phase), turn.tools.length || turn.answer ? 2 : 0);
-  const outcome: TaskOutcome | undefined = turn && { phase: turn.phase, answer: turn.answer, tools: toolNames(turn.tools), startedAt: turn.startedAt, finishedAt: turn.finishedAt, stopped: turn.terminationUnconfirmed, reached: Math.max(reached.current, 0) };
-  const settled = !!turn && !!snapshot && !live && !snapshot.busy && (['Succeeded', 'Failed', 'Cancelled'].includes(turn.phase) || turn.terminationUnconfirmed || turn.answer !== null);
+  const waiting: TaskOutcome = { phase: '', answer: null, tools: [], startedAt: run.requestedAt, finishedAt: null, stopped: false, reached: 0 };
+  const outcome: TaskOutcome | undefined = turn ? { phase: turn.phase, answer: turn.answer, tools: toolNames(turn.tools), startedAt: turn.startedAt, finishedAt: turn.finishedAt, stopped: turn.terminationUnconfirmed, reached: Math.max(reached.current, 0) }
+    : replaced ? waiting : undefined;
+  // Settled once its Task ended, or once native follows it no more: a newer send's turn is the newest, so this one stays
+  // as last seen, or the conversation was replaced and how it ended can't be confirmed.
+  const settled = !!snapshot && (replaced || !!turn && (!newest || !live && !snapshot.busy && (['Succeeded', 'Failed', 'Cancelled'].includes(turn.phase) || turn.terminationUnconfirmed || turn.answer !== null)));
   useEffect(() => {
     if (settled && outcome) update(current => current.task && !current.task.outcome ? { ...current, task: { ...current.task, outcome } } : current);
   });
   if (run.unconfirmed && !turn) return <UnconfirmedTaskRun run={run} onOpenAgent={props.onOpenAgent} />;
-  const held = !!snapshot && !snapshot.busy && ['observationLost', 'stopUnconfirmed'].includes(snapshot.state);
-  return <TaskRunCard {...props} run={{ ...run, outcome: outcome ?? { phase: '', answer: null, tools: [], startedAt: run.requestedAt, finishedAt: null, stopped: false, reached: 0 } }} live={!settled}
+  const held = ours && !!snapshot && !snapshot.busy && ['observationLost', 'stopUnconfirmed'].includes(snapshot.state);
+  // Stop and Reconnect act on the conversation's newest turn, so they are offered only while that work is this card's.
+  return <TaskRunCard {...props} run={{ ...run, outcome: outcome ?? waiting }} live={!settled}
     stopping={command === 'agent_chat_stop' || snapshot?.state === 'requestingStop'}
-    onStop={() => { void act('agent_chat_stop'); }} onReconnect={held ? () => { void act('agent_chat_reconnect'); } : undefined} error={error?.message} />;
+    onStop={ours ? () => { void act('agent_chat_stop'); } : undefined} onReconnect={held ? () => { void act('agent_chat_reconnect'); } : undefined} error={error?.message} />;
 }
 
 function UnconfirmedTaskRun({ run, onOpenAgent }: { run: TaskRun; onOpenAgent: (documentId: string) => void }) {
