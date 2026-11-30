@@ -1,3 +1,4 @@
+import { invoke } from '@tauri-apps/api/core';
 import { clearMocks } from '@tauri-apps/api/mocks';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { readWorkspaceCatalog } from '../catalog';
@@ -7,7 +8,7 @@ import { readAgents, readFiles, readPlaces } from '../overview/api';
 import { chatCall } from '../designer/chat-api';
 import { agentCall, SAMPLE_DOCUMENT_ID } from '../designer/agent-api';
 import { createDocument } from '../designer/documents-api';
-import { jobCall, runCall } from '../designer/run-api';
+import { isRunSnapshot, runCall } from '../designer/run-api';
 import { isTestDraft } from '../designer/test-definitions';
 import { checkCopilot, connectKey, connectModel, resetModel } from '../setup/modelState';
 import { readPreflight } from '../setup/preflight-state';
@@ -20,6 +21,14 @@ import { upgradeCall } from '../setup/upgrade-api';
 import { previewRequested } from './gate';
 import { parseReply } from '../home/cards';
 import { navigatorCall } from '../home/navigator-api';
+
+// A saved job's commands as the preview answers them: native's refusal text, or a snapshot the app's own validator reads.
+async function jobCall(command: 'job_run_start' | 'agent_run_status' | 'agent_run_cancel', id: string, prompt = '') {
+  try {
+    const value = await invoke<unknown>(command, command === 'job_run_start' ? { id, prompt } : { documentId: id });
+    return isRunSnapshot(value) && value.documentId === id ? { ok: true as const, snapshot: value } : { ok: false as const, message: `unreadable: ${JSON.stringify(value)}` };
+  } catch (error) { return { ok: false as const, message: String(error) }; }
+}
 
 async function preview(query: string) {
   window.history.replaceState(null, '', `/?${query}&clean`);
@@ -213,7 +222,35 @@ describe('preview backend replies', () => {
     // An agent's run is untouched by the job's.
     expect(await runCall('agent_run_status')).toMatchObject({ ok: true, snapshot: { state: 'idle' } });
     await jobCall('job_run_start', job, 'Tell me the title of example.com');
-    expect(await jobCall('agent_run_cancel', job)).toMatchObject({ ok: true, snapshot: { state: 'complete', cancellation: 'cancelled', job: { review: null } } });
+    // While the job runs, every other document's snapshot names it under native's fixed name, and nothing else can run.
+    expect(await runCall('agent_run_status')).toMatchObject({ ok: true, snapshot: { state: 'idle', canRun: false, busy: { documentId: job, name: 'Your job' } } });
+    expect(await jobCall('agent_run_cancel', job)).toMatchObject({ ok: true, snapshot: { state: 'complete', cancellation: 'cancelled', canCancel: false, job: { review: null } } });
+  });
+
+  it.each([
+    ['jobReady', { error: null, job: { review: { verdict: 'done', gaps: [] } } }],
+    ['jobPartly', { error: null, job: { review: { verdict: 'partly', gaps: ['A third bullet point.'] } } }],
+    ['jobNotDone', { error: null, job: { review: { verdict: 'notDone' } } }],
+    ['jobUnknown', { error: 'review', job: { review: null, answer: expect.stringContaining('Example Domain') } }],
+  ])('runs %s\'s saved job to the ending it names, in snapshots the run screen reads', async (scenario, ending) => {
+    await preview(`scenario=${scenario}&speed=100`);
+    const ready = await setupStatus();
+    if (!ready.ok || !ready.status.firstJob) throw Error('expected a saved first job');
+    const { id, prompt } = ready.status.firstJob;
+    expect(await jobCall('agent_run_status', id)).toMatchObject({ ok: true, snapshot: { state: 'idle', canRun: true, busy: null } });
+    expect(await jobCall('job_run_start', id, prompt)).toMatchObject({ ok: true, snapshot: { state: 'running', canCancel: true, cancellation: 'none', job: { stage: 'draft' } } });
+    await vi.waitFor(async () => expect(await jobCall('agent_run_status', id)).toMatchObject({ ok: true, snapshot: { state: 'complete', canCancel: false, cancellation: 'none', canRun: true, ...ending } }), { timeout: 3000 });
+  });
+
+  it('holds jobBusy\'s saved job while the example\'s test runs, then admits it', async () => {
+    await preview('scenario=jobBusy&speed=10');
+    const ready = await setupStatus();
+    if (!ready.ok || !ready.status.firstJob) throw Error('expected a saved first job');
+    const { id, prompt } = ready.status.firstJob;
+    // Not admitted: native answers with the job's own idle status, naming what holds the workspace.
+    expect(await jobCall('job_run_start', id, prompt)).toMatchObject({ ok: true, snapshot: { state: 'idle', canRun: false, busy: { documentId: SAMPLE_DOCUMENT_ID, name: 'web-reader' } } });
+    await vi.waitFor(async () => expect(await jobCall('agent_run_status', id)).toMatchObject({ ok: true, snapshot: { state: 'idle', canRun: true, busy: null } }), { timeout: 6000 });
+    expect(await jobCall('job_run_start', id, prompt)).toMatchObject({ ok: true, snapshot: { state: 'running', busy: { documentId: id, name: 'Your job' } } });
   });
 
   it('opens stopped and failed workspaces, and restarts the ones that can restart', async () => {

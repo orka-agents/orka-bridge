@@ -1,5 +1,5 @@
 import { cleanup, render, screen, within } from '@testing-library/react';
-import { afterEach, expect, test, vi } from 'vitest';
+import { afterEach, expect, test } from 'vitest';
 import { infraProgress, setupView, workspaceView } from './progress';
 import { SetupProgress } from './Steps';
 import type { SetupStatus } from './state';
@@ -108,27 +108,20 @@ test('a submitted job projects the same workspace and model states onto three tr
   expect(within(list).getAllByRole('listitem')[0].querySelector('[role="progressbar"]')).toBeTruthy();
   expect(setupView(status('installing'), { job: true })).toMatchObject({ step: 1, tabLine: 'Setting up, step 1 of 3', footerLine: 'Getting your workspace ready, step 1 of 3' });
   expect(setupView(status('ready'), { job: true })).toMatchObject({ step: 2, tabLine: 'Setting up, step 2 of 3', action: 'Connect the AI' });
-  expect(setupView(status('ready'), { job: true, model: 'connected' })).toMatchObject({ step: 3, line: 'Run your job', detail: 'The saved job has not started yet.', done: false, status: 'not-started' });
+  expect(setupView(status('ready'), { job: true, model: 'connected' })).toMatchObject({ step: 3, line: 'Run your job', detail: 'The saved job is ready to run.', done: false, status: 'not-started' });
   view.rerender(<SetupProgress {...actions} job status={status('ready')} modelState="connected" />);
   list = screen.getByRole('list', { name: 'Setup steps' });
   expect(within(list).getByText('Run your job', { selector: 'b' }).closest('li')?.textContent).toBe('Run your jobNot run yet');
-  expect(screen.getByText(/setup screen has not started it yet/)).toBeTruthy();
-  expect(screen.getByText(/run screen is being added separately/)).toBeTruthy();
+  expect(screen.queryByText(/not started it yet|being added separately/i)).toBeNull();
   expect(screen.queryByText(/\bruntime\b/i)).toBeNull();
   expect(screen.queryByRole('button', { name: 'Open your first agent' })).toBeNull();
   expect(screen.queryByRole('button', { name: 'Read its instructions' })).toBeNull();
 });
 
-test('a saved job is offered to the Navigator only when the Navigator can answer, and never sent from here', () => {
-  const ask = vi.fn();
-  const view = render(<SetupProgress {...actions} job status={status('ready')} modelState="connected" onJobToNavigator={ask} />);
-  expect(screen.getByText(/setup screen has not started it yet/)).toBeTruthy();
-  screen.getByRole('button', { name: 'Ask the Navigator' }).click();
-  expect(ask).toHaveBeenCalledOnce();
-  expect(screen.getByText('Ask the Navigator opens Home with your job in its message box. Nothing is sent until you press Send.')).toBeTruthy();
-  expect(screen.getByRole('button', { name: 'See an example first' })).toBeTruthy();
-  view.rerender(<SetupProgress {...actions} job status={status('ready')} modelState="connected" />);
+test('a saved job\'s step says Result ready once its run screen has one, and setup offers no second way to run it', () => {
+  const view = render(<SetupProgress {...actions} job status={status('ready')} modelState="connected" />);
   expect(screen.queryByRole('button', { name: 'Ask the Navigator' })).toBeNull();
-  expect(screen.queryByText(/Nothing is sent until you press Send/)).toBeNull();
-  expect(screen.getByRole('button', { name: 'See an example first' })).toBeTruthy();
+  expect(screen.queryByRole('button', { name: 'See an example first' })).toBeNull();
+  view.rerender(<SetupProgress {...actions} job jobResult status={status('ready')} modelState="connected" />);
+  expect(within(screen.getByRole('list', { name: 'Setup steps' })).getByText('Run your job', { selector: 'b' }).closest('li')?.textContent).toBe('Run your jobResult ready');
 });

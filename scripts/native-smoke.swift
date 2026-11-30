@@ -956,7 +956,7 @@ for (size, width, height) in [("wide", CGFloat(1280), CGFloat(800)), ("minimum",
     require(submit.count == 1 && submit.allSatisfy { attribute($0, "AXEnabled") as? Bool == false },
             "Welcome needs one Save job and set up, off while the job is blank, at \(size)")
     require(visibleButtons("I already run Orka on a cluster").count == 1, "Welcome lost its way to a cluster at \(size)")
-    require(nativeStrings().contains { showsText($0, "The run screen is being added separately.") }, "Welcome lost the promise that the job does not run yet")
+    require(nativeStrings().contains { showsText($0, "Your connected AI starts it and reviews the result.") }, "Welcome lost the promise that the connected AI runs and reviews the job")
     requireNoLocalWorkspace()
 }
 setContent(1280, 800)

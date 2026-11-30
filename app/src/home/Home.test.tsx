@@ -79,14 +79,6 @@ test('an empty conversation offers the message box and starters, and sends to th
   expect(await screen.findByText('Stopped. Nothing was created or changed.')).toBeTruthy();
 });
 
-test('a saved job handed over is placed in the message box unsent, for the person to send', async () => {
-  home(ready, { draft: { id: 1, text: 'Summarize the release notes' } });
-  const field = await screen.findByRole<HTMLTextAreaElement>('textbox', { name: 'Message' });
-  await waitFor(() => expect(field.value).toBe('Summarize the release notes'));
-  expect(document.activeElement).toBe(field);
-  expect(calls.some(call => call.command === 'navigator_send')).toBe(false);
-});
-
 test('a starter sends its question', async () => {
   const user = userEvent.setup(); home();
   const starter = await screen.findByRole('button', { name: 'Explain Orka to me' });

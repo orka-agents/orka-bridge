@@ -197,11 +197,11 @@ assert.throws(() => checkQueued({ ...checkedState, cancel: false }, 'setup-trans
 const welcomeGuard = source.split('\n').find(line => line.includes('if (!welcome.primary'));
 assert.ok(welcomeGuard);
 const checkWelcome = Function('welcome', welcomeGuard);
-const welcomeState = { primary: true, disabled: true, textbox: true, example: true, expert: true, text: 'Set up Connect AI Run your job The run screen is being added separately.' };
+const welcomeState = { primary: true, disabled: true, textbox: true, example: true, expert: true, text: 'Set up Connect AI Run your job Your connected AI starts it and reviews the result.' };
 assert.doesNotThrow(() => checkWelcome(welcomeState));
 assert.throws(() => checkWelcome({ ...welcomeState, primary: false }));
 for (const lost of ['disabled', 'textbox', 'example', 'expert']) assert.throws(() => checkWelcome({ ...welcomeState, [lost]: false }), `Welcome must keep ${lost}`);
-assert.throws(() => checkWelcome({ ...welcomeState, text: 'Set up Connect AI' }), 'Welcome keeps the promise that the job does not run yet');
+assert.throws(() => checkWelcome({ ...welcomeState, text: 'Set up Connect AI' }), 'Welcome keeps the promise that the connected AI runs and reviews the job');
 // Exercise the real layout gate with measurements, without pretending to render a native window.
 const layoutGate = source.slice(source.indexOf('  async function checkLayout('), source.indexOf('  // Setup-progress states:'));
 assert.ok(layoutGate.includes('sidebar tabs must stack in one column left of the page'));

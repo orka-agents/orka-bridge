@@ -23,7 +23,6 @@ import GuidedSteps from './firstrun/GuidedSteps';
 import './firstrun/firstrun.css';
 import './art.css';
 import Home, { type NavigatorGate } from './home/Home';
-import { NAVIGATOR_ID, navigatorCall } from './home/navigator-api';
 import Overview from './overview/Overview';
 import { firstTestPending, retireFirstTest, useFirstTest } from './setup/first-test';
 import type { ModelState } from './setup/Model';
@@ -177,6 +176,8 @@ export default function App() {
   }, [exampleOpen, setupReadOnly, place]);
   const [checking, setChecking] = useState(true);
   const [welcome, setWelcome] = useState(false);
+  // A saved job's run screen showing its result: the job path's last step is done, as the example's first pass marks it.
+  const [jobResult, setJobResult] = useState(false);
   // Welcome shows whenever nothing is set up, so the guided steps come back with it unless the person left them this run.
   useEffect(() => {
     if (welcome && page === 'Clusters' && !guided && !guidedLeft.current) { resumeGuidedFirstRun(); setGuided(true); }
@@ -494,26 +495,6 @@ export default function App() {
     : { kind: 'ready', place: { name: place.target.context_name, targetId: place.target.id, providerId: place.providerId,
       conversation: JSON.stringify([place.target.context_name, place.target.service_namespace, place.target.service_name, place.target.watched_namespace, place.providers?.find(p => p.id === place.providerId)?.name ?? place.providerId]) } }
     : localOff ? { kind: 'unavailable' } : workspaceExited(setup) && !workspaceBusy ? { kind: 'stopped' } : !workspaceReady || workspaceBusy ? { kind: 'waiting' } : setup?.model !== 'available' || aiObserved === false ? { kind: 'noModel' } : { kind: 'ready' };
-  // A saved first job can go to the Navigator as an unsent draft, but only where the Navigator can answer: its gate is
-  // open and the workspace isn't too old for it, which only the Navigator's own status says.
-  const jobPrompt = setup?.firstJob?.prompt;
-  const navigatorPlace = navigatorGate.kind === 'ready' ? navigatorGate.place : undefined;
-  const navigatorKey = navigatorGate.kind !== 'ready' ? '' : navigatorPlace ? `${navigatorPlace.targetId}/${navigatorPlace.providerId}` : 'local';
-  const navigatorTarget = navigatorPlace?.targetId;
-  const navigatorProvider = navigatorPlace?.providerId;
-  const [navigatorFor, setNavigatorFor] = useState<string>();
-  useEffect(() => {
-    setNavigatorFor(undefined);
-    if (!jobPrompt || !navigatorKey) return;
-    let live = true;
-    void navigatorCall('agent_chat_status', NAVIGATOR_ID, undefined, navigatorTarget && navigatorProvider ? { targetId: navigatorTarget, providerId: navigatorProvider } : undefined).then(result => {
-      if (live && result.ok && !result.workspaceTooOld) setNavigatorFor(navigatorKey);
-    });
-    return () => { live = false; };
-  }, [jobPrompt, navigatorKey, navigatorTarget, navigatorProvider]);
-  const [navigatorDraft, setNavigatorDraft] = useState<{ id: number; text: string }>();
-  const jobToNavigator = jobPrompt && navigatorKey && navigatorFor === navigatorKey
-    ? () => { setNavigatorDraft(current => ({ id: (current?.id ?? 0) + 1, text: jobPrompt })); setPage('Home'); } : undefined;
   const checkFirstTest = () => {
     setSampleCheck(value => value + 1);
     // Retry an unreadable source through Designer's existing guarded sample-open path.
@@ -528,7 +509,7 @@ export default function App() {
           {!guided && <HistoryButtons canBack={navigation.canBack} canForward={navigation.canForward} onBack={navigation.back} onForward={navigation.forward} />}
           <span className="brand"><img src={mark} width="22" height="22" alt="Orka" /><b>Bridge</b></span>
         </div>
-        <div className="title-bar-centre">{guided && <GuidedSteps current={guidedStep(view.step, view.done, !!setup?.firstJob)} job={!!setup?.firstJob} />}</div>
+        <div className="title-bar-centre">{guided && <GuidedSteps current={guidedStep(view.step, view.done || jobResult, !!setup?.firstJob)} job={!!setup?.firstJob} />}</div>
         <div className="title-bar-end">
           <ThemeButton />
           <WindowControls />
@@ -562,12 +543,12 @@ export default function App() {
           </div>}
         </div>}
         <div hidden={page !== 'Clusters'}>
-          <Setup ref={localCluster} onView={setClustersView} place={place} accessLost={accessLost} onPlace={choosePlace} onLocalView={setLocalSetupView} onWorkspaceMode={setReturningWorkspace} onWorkspaceAction={observeWorkspaceAction} active={page === 'Clusters'} firstPass={firstPass} modelUnavailable={sample?.error === 'model'} firstCheck={firstCheck} firstTestResult={firstTestResult} initialAutomatic={initialAutomatic} onCheckFirstTest={checkFirstTest} onStarting={() => setSetupReadOnly(true)} onStatus={observeSetup} onModelState={observeModel} onWelcome={setWelcome} onLaunch={observeLaunch} guided={guided} onSetUpLater={guided ? setUpLater : undefined} onJobToNavigator={jobToNavigator}
+          <Setup ref={localCluster} onView={setClustersView} place={place} accessLost={accessLost} onPlace={choosePlace} onLocalView={setLocalSetupView} onWorkspaceMode={setReturningWorkspace} onWorkspaceAction={observeWorkspaceAction} active={page === 'Clusters'} firstPass={firstPass} modelUnavailable={sample?.error === 'model'} firstCheck={firstCheck} firstTestResult={firstTestResult} initialAutomatic={initialAutomatic} onCheckFirstTest={checkFirstTest} onStarting={() => setSetupReadOnly(true)} onStatus={observeSetup} onModelState={observeModel} onWelcome={setWelcome} onLaunch={observeLaunch} guided={guided} onSetUpLater={guided ? setUpLater : undefined} onJobDone={guided ? leaveGuided : undefined} onJobResult={setJobResult}
             onOpenExample={() => openDesigner(SAMPLE_DOCUMENT_ID)} onOpenAgent={() => openDesigner()} />
         </div>
         {/* Mounted while hidden, as the other pages are: a draft or a message on its way survives leaving Home. */}
         <Home active={page === 'Home'} revision={agentsRevision}
-          gate={navigatorGate} draft={navigatorDraft}
+          gate={navigatorGate}
           onOpenPage={next => next === 'Designer' ? openDesigner() : setPage(next)}
           // The task card's results are the agent's Try a task results, so Designer opens on that view.
           onOpenAgent={id => { openDesigner(id); setDocumentAction({ id: ++actionSequence.current, documentId: id, action: 'chat' }); }}

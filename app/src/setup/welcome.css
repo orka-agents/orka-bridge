@@ -60,6 +60,8 @@
 .first-job-summary span { font: var(--type-body); overflow-wrap: anywhere; }
 .first-job-summary > .button-quiet { padding-inline: 0; }
 .first-job-summary [role="alert"] { flex-basis: 100%; margin: 0; color: var(--color-status-failed); }
+/* What connecting the AI does with the saved job, on its own line under it. */
+.first-job-summary > .first-job-notice { display: block; flex-basis: 100%; color: var(--color-text-secondary); font: var(--type-body); }
 .first-job-unreadable { max-width: 640px; display: grid; justify-items: start; gap: var(--space-3); }
 .first-job-unreadable > p { margin: 0; }
 

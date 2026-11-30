@@ -81,7 +81,7 @@ export default function Run({ tests, documentId = SAMPLE_DOCUMENT_ID, onSnapshot
   const stage = { capture: 'Reading your saved files', model: 'Checking the local model', submit: 'Starting your tests', observe: 'Waiting for answers and evaluating tests', cancel: 'Cancelling tests', done: 'Tests finished' };
   const pillWord = outdated ? 'Not run since your edit' : cancelling ? 'Cancelling' : unconfirmed ? 'Not confirmed' : confirmed || beforeStart ? 'Cancelled' : !running && uncertain ? 'Result unknown' : undefined;
   const content = <>
-    {snapshot?.busy && snapshot.busy.documentId !== documentId && <p role="status">{snapshot.busy.name} is running a test.</p>}
+    {snapshot?.busy && snapshot.busy.documentId !== documentId && <p role="status">{snapshot.busy.name === 'Your job' ? 'Your job is running.' : `${snapshot.busy.name} is running a test.`}</p>}
     {outdated && <p role="status">{changedFiles(source, snapshot?.source, stale)}</p>}
     {running && <TestProgress stage={cancelling ? 'Cancelling tests · waiting for the test worker to stop' : snapshot?.stage && snapshot.stage !== 'done' ? stage[snapshot.stage] : 'Starting your tests'} />}
     {running && !cancelling && snapshot?.canCancel && <p className="muted">Stop ends the tests on this computer and keeps answers that already finished.</p>}

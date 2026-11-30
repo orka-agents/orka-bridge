@@ -81,8 +81,11 @@ export const scenarios = {
   noWorkspace: 'First run on a build without the local cluster',
   noWorkspaceChosen: 'A build without the local cluster, this computer chosen earlier',
   jobSaved: 'First run: a job saved from Welcome, setup not started',
-  jobReady: 'First run: a saved job, the workspace ready and the AI connected',
-  jobReadyOld: 'As jobReady, on a workspace too old for the Navigator',
+  jobReady: 'First run: a saved job, the workspace ready and the AI connected; it runs and is reviewed done',
+  jobPartly: 'As jobReady, reviewed as done in part',
+  jobNotDone: 'As jobReady, reviewed as not done',
+  jobUnknown: "As jobReady, but the answer can't be reviewed",
+  jobBusy: "As jobReady, while the example's test holds the workspace",
   jobUnreadable: "A saved job Bridge can't read",
 } as const;
 export type Scenario = keyof typeof scenarios;
@@ -120,7 +123,9 @@ let startedAt: number | null = scenario === 'restart' || scenario === 'wsReinsta
 let reopened = scenario === 'restart';
 let stopped: 'cancelled' | 'closed' | null = null;
 const navScenario = scenario.startsWith('nav');
-let modelConnected = scenario === 'jobReady' || scenario === 'jobReadyOld' || scenario === 'connected' || scenario === 'runFails' || scenario === 'clusterReady' || navScenario && scenario !== 'navNoModel';
+// jobReady and the job… scenarios that end differently open with the workspace ready and the AI connected.
+const jobRunScenario = scenario === 'jobReady' || scenario === 'jobPartly' || scenario === 'jobNotDone' || scenario === 'jobUnknown' || scenario === 'jobBusy';
+let modelConnected = jobRunScenario || scenario === 'connected' || scenario === 'runFails' || scenario === 'clusterReady' || navScenario && scenario !== 'navNoModel';
 // Preview data only: an account's Copilot catalog as the AI card's picker shows it.
 const previewModels = [{ id: 'gpt-5.6-terra', name: 'GPT-5.6 Terra' }, { id: 'gpt-6.1-terra', name: 'GPT-6.1 Terra' }, { id: 'gpt-5.6-sol' }, { id: 'gpt-5.6-luna' }, { id: 'claude-sonnet-5.5' }, { id: 'gemini-4-neon' }, { id: 'gpt-4.1' }];
 const copilotModels = scenario === 'copilotNoModel' ? [] : scenario === 'copilotModelFallback' || scenario === 'copilotChoiceGone' ? previewModels.slice(1) : previewModels;
@@ -149,7 +154,7 @@ function digest(text: string) {
 const uuid = (seed: string) => { const d = digest(seed); return `${d.slice(0, 8)}-${d.slice(8, 12)}-4${d.slice(13, 16)}-8${d.slice(17, 20)}-${d.slice(20, 32)}`; };
 const installation = uuid('installation');
 // The saved first job, as native keeps it: one at a time, or one it can't read, with the same refusals.
-let firstJob: { id: string; prompt: string; phase: 'setup' } | null = scenario === 'jobSaved' || scenario === 'jobReady' || scenario === 'jobReadyOld' ? { id: uuid('first-job'), prompt: 'Summarize https://example.com in three bullet points', phase: 'setup' } : null;
+let firstJob: { id: string; prompt: string; phase: 'setup' } | null = scenario === 'jobSaved' || jobRunScenario ? { id: uuid('first-job'), prompt: 'Summarize https://example.com in three bullet points', phase: 'setup' } : null;
 let firstJobUnreadable: string | null = scenario === 'jobUnreadable' ? uuid('first-job-unreadable') : null;
 const withFirstJob = (value: unknown) => typeof value === 'object' && value !== null
   ? { ...value, ...(firstJob ? { firstJob } : firstJobUnreadable ? { firstJobUnreadable } : {}) } : value;
@@ -203,34 +208,58 @@ type Run = { documentId: string; startedAt: number; attemptId: string | null; co
 let run: Run | null = null;
 let runCount = 0;
 const runModel = 'gpt-5.6-terra';
+// jobBusy: the example's test started just before, so the saved job waits for the workspace and then starts.
+if (scenario === 'jobBusy') run = { documentId: SAMPLE_DOCUMENT_ID, startedAt: now(), attemptId: null, count: ++runCount, source: source(docs.get(SAMPLE_DOCUMENT_ID)!), cancelledAt: null };
 // A saved job's run (job_run_start): drafted, run, then reviewed, a few seconds each, under its own id. Native reports
 // the job's result only in `job`; its stage reports grade the drafter's check and the reviewer's format, so they never appear.
-type Job = { startedAt: number; cancelledAt: number | null; count: number };
+// jobPartly and jobNotDone end with those reviews; jobUnknown keeps the answer but can't review it, as native's review error.
+type Job = { startedAt: number; cancelledAt: number | null; count: number; prompt: string };
 const jobs = new Map<string, Job>();
 let jobCount = 0;
 const jobStageEnds = [['draft', 3], ['run', 8], ['review', 11]] as const;
 const jobPrompt = (prompt: unknown) => typeof prompt === 'string' && prompt.length > 0 && prompt === prompt.trim() && new TextEncoder().encode(prompt).length <= 8 * 1024 && [...prompt].every(c => c === '\n' || c === '\t' || !(c.charCodeAt(0) < 32 || c.charCodeAt(0) >= 127 && c.charCodeAt(0) < 160));
+function jobWork(prompt: string) {
+  if (/title/i.test(prompt)) return { instructions: 'Fetch the page and reply with its title only.', answer: 'The title is Example Domain.', review: { verdict: 'done', summary: 'It gives the page’s title.', gaps: [] } };
+  const bullets = ['- Example Domain is a page kept for use in examples in documents.', '- Anyone may use it in examples without asking first.', '- It links to more information about reserved example domains.'];
+  const instructions = 'Fetch https://example.com and summarize what it says in three short bullet points.';
+  if (scenario === 'jobPartly') return { instructions, answer: bullets.slice(0, 2).join('\n'), review: { verdict: 'partly', summary: 'It summarizes the page in two bullet points, not three.', gaps: ['A third bullet point.'] } };
+  if (scenario === 'jobNotDone') return { instructions, answer: 'Example.com is a website.', review: { verdict: 'notDone', summary: 'It names the site instead of summarizing what the page says.', gaps: ['A summary of what the page says.', 'Three bullet points.'] } };
+  return { instructions, answer: bullets.join('\n'), review: scenario === 'jobUnknown' ? null : { verdict: 'done', summary: 'It summarizes the page in three bullet points.', gaps: [] } };
+}
+// The example's test running on this computer holds the workspace, as native names it in a job's snapshot.
+function testHolding() {
+  if (!run || run.cancelledAt !== null || (now() - run.startedAt) / 1000 >= runSeconds) return null;
+  return { documentId: run.documentId, name: docs.get(run.documentId)?.name ?? 'agent' };
+}
+function runningJob() {
+  for (const [id, job] of jobs) if (job.cancelledAt === null && (now() - job.startedAt) / 1000 < jobStageEnds[2][1]) return id;
+  return null;
+}
 function jobSnapshot(documentId: string, job: Job) {
   const elapsed = ((job.cancelledAt ?? now()) - job.startedAt) / 1000;
   const [stage] = jobStageEnds.find(([, end]) => elapsed < end) ?? jobStageEnds[2];
   const running = job.cancelledAt === null && elapsed < jobStageEnds[2][1];
   const drafted = stage !== 'draft';
   const answered = stage === 'review';
-  const reviewed = answered && !running && job.cancelledAt === null;
+  const work = jobWork(job.prompt);
+  const reviewed = answered && !running && job.cancelledAt === null ? work.review : null;
+  const unreviewable = answered && !running && job.cancelledAt === null && !work.review;
   const role = stage === 'draft' ? 'job-drafter' : stage === 'run' ? 'job' : 'job-reviewer';
+  const holder = running ? null : testHolding();
   // Native times are Unix milliseconds; the preview clock runs at speed, so convert back to wall time.
   const wall = (at: number) => Math.round(at / speed);
   const ended = job.cancelledAt ?? job.startedAt + jobStageEnds[2][1] * 1000;
   return {
-    documentId, attemptId: null, source: null, modelConnected, model: runModel, vendor: 'openai', pending: null, error: null, report: null,
-    busy: running ? { documentId, name: 'Your job' } : null,
-    state: running ? 'running' : 'complete', stage: running ? 'observe' : 'done', canRun: !running && ready() && modelConnected,
-    ...(running ? { canCancel: true } : job.cancelledAt !== null ? { cancellation: 'cancelled' } : {}),
+    documentId, attemptId: null, source: null, modelConnected, model: runModel, vendor: 'openai', pending: null, error: unreviewable ? 'review' : null, report: null,
+    busy: running ? { documentId, name: 'Your job' } : holder,
+    state: running ? 'running' : 'complete', stage: running ? 'observe' : 'done', canRun: !running && !holder && ready() && modelConnected,
+    // As native, every snapshot says where cancellation stands.
+    canCancel: running, canRetryCancellation: false, canCheckCancellation: false, cancellation: job.cancelledAt !== null ? 'cancelled' : 'none',
     acknowledged: [{ kind: 'Agent', name: `bridge-${role}-${job.count}`, uid: uuid(`${role}-agent${job.count}`) }, { kind: 'Task', name: `bridge-${role}-${job.count}-1`, uid: uuid(`${role}-task${job.count}`) }],
     job: {
-      stage, instructions: drafted ? 'Fetch the page and reply with its title only.' : null, tools: drafted ? ['web_fetch'] : [],
-      answer: answered ? 'The title is Example Domain.' : null, used: answered ? ['web_fetch'] : [],
-      review: reviewed ? { verdict: 'done', summary: 'It gives the page’s title.', gaps: [] } : null,
+      stage, instructions: drafted ? work.instructions : null, tools: drafted ? ['web_fetch'] : [],
+      answer: answered ? work.answer : null, used: answered ? ['web_fetch'] : [],
+      review: reviewed,
       startedAt: wall(job.startedAt), finishedAt: running ? null : wall(ended),
     },
   };
@@ -244,7 +273,9 @@ function startJob(args?: Record<string, unknown>) {
   if (!firstJob || firstJob.id !== id || firstJob.prompt !== args?.prompt) throw 'The job is invalid.';
   const running = jobs.get(id);
   if (running && jobSnapshot(id, running).state === 'running') return jobSnapshot(id, running);
-  const job = { startedAt: now(), cancelledAt: null, count: ++jobCount };
+  // While a test holds the workspace the job isn't admitted: native answers with the job's status, not a new run.
+  if (testHolding()) return runSnapshot(id);
+  const job = { startedAt: now(), cancelledAt: null, count: ++jobCount, prompt: firstJob.prompt };
   jobs.set(id, job);
   return jobSnapshot(id, job);
 }
@@ -253,8 +284,11 @@ function runSnapshot(documentId: string) {
   const job = jobs.get(documentId);
   if (job) return jobSnapshot(documentId, job);
   const doc = docs.get(documentId);
-  const canRun = ready() && modelConnected;
-  const base = { documentId, busy: null, modelConnected, source: doc ? source(doc) : null, pending: null, error: null };
+  // A running job holds the workspace under its fixed name; a job not yet run waits on the example's test.
+  const jobHolding = runningJob();
+  const holder = jobHolding ? { documentId: jobHolding, name: 'Your job' } : doc ? null : testHolding();
+  const canRun = ready() && modelConnected && !holder;
+  const base = { documentId, busy: holder, modelConnected, source: doc ? source(doc) : null, pending: null, error: null };
   if (!run || run.documentId !== documentId) return { ...base, attemptId: null, state: 'idle', stage: null, canRun, report: null, acknowledged: [] };
   const elapsed = ((run.cancelledAt ?? now()) - run.startedAt) / 1000;
   const acknowledged = [{ kind: 'Agent', name: doc?.name ?? 'agent', uid: uuid(`agent${run.count}`) }, { kind: 'Task', name: `${doc?.name ?? 'agent'}-test-${run.count}`, uid: uuid(`task${run.count}`) }];
@@ -382,7 +416,7 @@ const navSeed: Partial<Record<Scenario, Turn[]>> = {
 const navTurns = navSeed[scenario];
 if (navTurns) chats.set(chatKey(NAVIGATOR_ID, ''), { versions: [navTurns], fresh: false });
 // navTooOld: the workspace on this computer predates the Navigator, so native sends it nothing.
-const tooOld = scenario === 'navTooOld' || scenario === 'jobReadyOld';
+const tooOld = scenario === 'navTooOld';
 function navigatorSnapshot(args?: Record<string, unknown>) {
   const place = placeOf(args);
   const thought = chats.get(chatKey(NAVIGATOR_ID, place))?.versions.some(version => version.length);
@@ -472,7 +506,7 @@ function clusterReply(command: string, args?: Record<string, unknown>): unknown 
 // Scenarios that open in states the ordinary walk can't reach. Replies come from ./fixtures; a command
 // a scenario doesn't own falls through to the ordinary script in handle().
 const unscripted = Symbol('unscripted');
-const added = !['fresh', 'ready', 'connected', 'restart', 'ghMissing', 'ghSignedOut', 'runFails', 'vmFailed', 'clusterReady', 'clusterContexts', 'wsStarting', 'wsReadyNoAi', 'wsReinstall', 'firstDownloadFails', 'firstCached', 'firstTestFails', 'firstTestStale', 'firstTestUnknown', 'jobSaved', 'jobReady', 'jobReadyOld', 'jobUnreadable'].includes(scenario);
+const added = !['fresh', 'ready', 'connected', 'restart', 'ghMissing', 'ghSignedOut', 'runFails', 'vmFailed', 'clusterReady', 'clusterContexts', 'wsStarting', 'wsReadyNoAi', 'wsReinstall', 'firstDownloadFails', 'firstCached', 'firstTestFails', 'firstTestStale', 'firstTestUnknown', 'jobSaved', 'jobReady', 'jobPartly', 'jobNotDone', 'jobUnknown', 'jobBusy', 'jobUnreadable'].includes(scenario);
 const upgradeScenario = scenario === 'wsUpdate' || scenario === 'wsRestore' || scenario === 'wsRecovery';
 const sendScenario = ['sendBlocked', 'sendRunning', 'sendFailed', 'sendPassed', 'sendLocalFailed'].includes(scenario);
 const remoteScenario = sendScenario || scenario === 'clusterDenied' || scenario === 'clusterUnreachable';

@@ -42,7 +42,7 @@ export default function Welcome({ titleId, onStart, onExample, onCluster, unavai
       {/* An error takes the line's place along the foot, so the box keeps its size. */}
       <div className="job-intake-actions">
         {error ? <p className="job-intake-line" id="first-job-line" role="alert">{error}</p>
-          : <span className="job-intake-line" id="first-job-line">{unavailable ? unavailableCopy.job : 'Runs in a private workspace on this computer.'}</span>}
+          : <span className="job-intake-line" id="first-job-line">{unavailable ? unavailableCopy.job : 'Runs in a private workspace on this computer. Connecting AI also sends this job to your selected provider.'}</span>}
         <Button kind="primary" size="large" type="submit" aria-label={busy ? 'Saving job' : 'Save job and set up'} disabled={busy || unavailable || !prompt.trim()}>{busy ? 'Saving job…' : 'Save job and set up'}</Button>
       </div>
     </form>
@@ -50,7 +50,7 @@ export default function Welcome({ titleId, onStart, onExample, onCluster, unavai
     <ol className="welcome-journey" aria-label="What happens next">
       <li><span className="journey-number" aria-hidden="true">1</span><b>Set up</b><span>Download and start a private workspace.</span></li>
       <li><span className="journey-number" aria-hidden="true">2</span><b>Connect AI</b><span>Choose GitHub Copilot or your own key.</span></li>
-      <li><span className="journey-number" aria-hidden="true">3</span><b>Run your job</b><span>The run screen is being added separately.</span></li>
+      <li><span className="journey-number" aria-hidden="true">3</span><b>Run your job</b><span>Your connected AI starts it and reviews the result.</span></li>
     </ol>
     <div className="welcome-actions">
       {/* A build without the local cluster has no example to run here: the cluster is the way on. */}

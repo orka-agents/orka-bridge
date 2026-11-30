@@ -1372,7 +1372,7 @@ try {
           example: [...root.querySelectorAll('button')].some(button => button.textContent === 'Start with an example'),
           expert: [...root.querySelectorAll('button')].some(button => button.textContent.includes('I already run Orka on a cluster')) };
       })()`);
-      if (!welcome.primary || !welcome.disabled || !welcome.textbox || !welcome.example || !welcome.expert || !['Set up', 'Connect AI', 'Run your job', 'The run screen is being added separately.'].every(text => welcome.text.includes(text))) throw Error('Welcome lost its job box, its way in without typing, its cluster route or its setup promises: ' + JSON.stringify(welcome));
+      if (!welcome.primary || !welcome.disabled || !welcome.textbox || !welcome.example || !welcome.expert || !['Set up', 'Connect AI', 'Run your job', 'Your connected AI starts it and reviews the result.'].every(text => welcome.text.includes(text))) throw Error('Welcome lost its job box, its way in without typing, its cluster route or its setup promises: ' + JSON.stringify(welcome));
     }
     if (preflight) {
       if (name !== 'local-preflight-missing') await until(() => evaluate(`document.querySelector('[aria-label="Computer requirements"]')?.getAttribute('aria-busy') === 'false'`), 'settled computer checks');
