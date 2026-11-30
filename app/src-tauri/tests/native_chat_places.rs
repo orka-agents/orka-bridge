@@ -137,6 +137,42 @@ async fn a_send_after_switching_goes_to_the_selected_place_only() {
     );
 }
 
+// The older image is named before anything else is asked of it, the AI connection included: a
+// model that isn't ready there is not the reason the Navigator can't run.
+#[tokio::test]
+async fn an_older_image_is_named_before_the_model_is_checked() {
+    let f = local_fixture::Fixture::older_image().await;
+    f.guest.lock().unwrap().model_ready = false;
+    let local = Channel::Local(f.vm.clone());
+    let owner = ChatOwner::new(tokio::runtime::Handle::current());
+    owner
+        .send_navigator_on(local.clone(), "- web-reader".into(), "Create a task".into())
+        .unwrap();
+    let s = settled(&owner, &local, NAV).await;
+    assert_eq!(s.error, Some(ChatError::WorkspaceOutdated));
+    assert!(f.guest.lock().unwrap().requests.is_empty());
+}
+
+// The client refuses a Navigator request to a guest that didn't advertise the Navigator's names,
+// whoever asks: nothing reaches the guest.
+#[tokio::test]
+async fn the_client_never_sends_a_navigator_request_to_an_older_image() {
+    let f = local_fixture::Fixture::older_image().await;
+    let request = ChatRequest {
+        method: ChatMethod::Get,
+        path: format!("agents/bridge-nav-agent-{}", "a".repeat(32)),
+        after: None,
+        body: None,
+    };
+    assert!(request.navigator() && request.validate().is_ok());
+    let refused =
+        f.vm.with_client(move |_, client| client.chat_request(request).map_err(|e| e.kind()))
+            .await
+            .unwrap();
+    assert_eq!(refused.unwrap_err(), std::io::ErrorKind::Unsupported);
+    assert!(f.guest.lock().unwrap().requests.is_empty());
+}
+
 // A workspace image that predates the Navigator is never sent a Navigator request: such a guest
 // stops serving its channel on one. The refusal is named, and the workspace stays usable.
 #[tokio::test]
