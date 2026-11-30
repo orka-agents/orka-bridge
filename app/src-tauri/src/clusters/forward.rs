@@ -380,9 +380,7 @@ impl OrkaStreamTransport {
                 .connection
                 .exchange(method, uri, &bearer, body, deadline)
                 .await?;
-            if [&bearer, &self.creator_bearer].iter().any(|secret| {
-                !secret.is_empty() && bytes.windows(secret.len()).any(|w| w == secret.as_bytes())
-            }) {
+            if echoes(&bytes, &[&bearer, &self.creator_bearer]) {
                 return Err(ErrorKind::Response);
             }
             // A rejected credential is the access's to renew, not a reply to judge.
@@ -393,6 +391,19 @@ impl OrkaStreamTransport {
         })
         .await
     }
+}
+
+/// Whether a reply carries a credential: as raw bytes, or once decoded, where a JSON escape such
+/// as `e` turns back into the bearer itself. The reply is decoded before it is read.
+fn echoes(bytes: &[u8], secrets: &[&str]) -> bool {
+    let decoded = serde_json::from_slice::<Value>(bytes).ok();
+    secrets.iter().any(|secret| {
+        !secret.is_empty()
+            && (bytes.windows(secret.len()).any(|w| w == secret.as_bytes())
+                || decoded
+                    .as_ref()
+                    .is_some_and(|value| super::client::echoed(value, secret)))
+    })
 }
 
 // Own the forward immediately: cancellation during handshake must not detach it.
@@ -721,6 +732,27 @@ fn kube_error(error: kube::Error) -> ErrorKind {
 mod tests {
     use super::*;
     use std::sync::Arc;
+    #[test]
+    fn a_reply_echoing_a_bearer_through_json_escapes_is_refused() {
+        let (bearer, creator) = ("fixture-access-token", "fixture-creator-token");
+        // `e` is `e`: the raw bytes never contain either token, the decoded answer does.
+        for body in [
+            r#"{"status":{"answer":"fixture-access-token"}}"#,
+            r#"{"items":[{"fixture-creator-token":true}]}"#,
+            r#"{"status":{"answer":"fixture-access-token"}}"#,
+            "not json, but fixture-creator-token",
+        ] {
+            assert!(echoes(body.as_bytes(), &[bearer, creator]), "{body}");
+        }
+        for body in [
+            r#"{"status":{"answer":"fixture-access"}}"#,
+            "plain text",
+            "",
+        ] {
+            assert!(!echoes(body.as_bytes(), &[bearer, creator]), "{body}");
+        }
+        assert!(!echoes(br#"{"a":""}"#, &["", ""]));
+    }
     #[tokio::test]
     async fn waits_for_sender_readiness_without_closing_a_healthy_connection() {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
