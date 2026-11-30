@@ -12,8 +12,10 @@ const focusFindAbove = 6;
 type Row = { id: string; kind: 'computer' } | { id: string; kind: 'cluster'; place: Place; connected: boolean } | { id: string; kind: 'add' } | { id: string; kind: 'manage' };
 
 /** The footer's place button and its menu. Choosing never reconnects a cluster: one not confirmed in this run opens in Clusters. */
-export default function OrkaSwitcher({ children, title, place, accessLost = false, computerLine, computerTone, onPlace, onClusters, onManage }: {
+export default function OrkaSwitcher({ children, title, place, accessLost = false, computerLine, computerTone, onPlace, onClusters, onManage, placeEpoch }: {
   children: ReactNode; title?: string; place: SelectedPlace; computerLine?: string; computerTone?: string;
+  /** Changes with every place choice, here or anywhere else: a selection that replies after a newer choice is dropped. */
+  placeEpoch?: () => number;
   /** The cluster in use can no longer authenticate and needs reconnecting. */
   accessLost?: boolean;
   onPlace: (place: SelectedPlace) => void;
@@ -100,15 +102,19 @@ export default function OrkaSwitcher({ children, title, place, accessLost = fals
     if (current(row) && !(row.kind === 'cluster' && !row.connected)) return;
     if (row.kind === 'computer') return onPlace({ kind: 'thisComputer' });
     if (row.connected) {
+      const epoch = placeEpoch?.();
+      const superseded = () => placeEpoch !== undefined && placeEpoch() !== epoch;
       try {
         const selected = await selectCluster(row.place.key);
         confirmed.add(row.place.key);
+        if (superseded()) return;
         const provider = selected.providers.find(p => p.ready && place.kind === 'cluster' && place.target?.id === selected.target.id && p.id === place.providerId)
           ?? selected.providers.find(p => p.ready);
         return onPlace({ kind: 'cluster', ...selected, providerId: provider?.id });
       } catch {
         // A refused selection also clears native's previous one, so a cluster in use is no longer usable.
         confirmed.delete(row.place.key);
+        if (superseded()) return;
         if (place.kind === 'cluster') onPlace({ kind: 'cluster', pending: { name: row.place.context, key: row.place.key } });
       }
     }

@@ -111,6 +111,28 @@ test('a remembered cluster not connected in this run opens in Clusters without a
   expect(calls.map(call => call.command)).toEqual(['cluster_places']);
 });
 
+test('a selection that replies after a newer place choice changes nothing, whether it succeeded or failed', async () => {
+  for (const outcome of ['selected', 'refused'] as const) {
+    let release!: () => void;
+    ipc([remembered('k-late')], 'k-late', command => command === 'cluster_select'
+      ? new Promise((resolve, reject) => { release = () => outcome === 'selected' ? resolve({ target, providers: [provider] }) : reject('configuration'); }) : undefined);
+    let epoch = 0;
+    const onPlace = vi.fn(); const onClusters = vi.fn();
+    const view = render(<OrkaSwitcher place={{ kind: 'thisComputer' }} placeEpoch={() => epoch} onPlace={onPlace} onClusters={onClusters} onManage={vi.fn()}>
+      <span className="host-label">This computer</span></OrkaSwitcher>);
+    const user = userEvent.setup();
+    await user.click(screen.getByRole('button', { name: /This computer/ }));
+    await user.click(within(await screen.findByRole('menu')).getAllByRole('menuitemradio')[1]);
+    await waitFor(() => expect(calls.some(call => call.command === 'cluster_select')).toBe(true));
+    // This computer is chosen elsewhere before the cluster's reply arrives.
+    epoch++;
+    await act(async () => { release(); await new Promise(resolve => setTimeout(resolve, 0)); });
+    expect(onPlace).not.toHaveBeenCalled();
+    expect(onClusters).not.toHaveBeenCalled();
+    view.unmount(); calls.length = 0;
+  }
+});
+
 test('a refused selection falls back to that cluster in Clusters', async () => {
   const lost = remembered('k-lost', 'team-lost');
   ipc([lost], 'k-lost', command => command === 'cluster_select' ? Promise.reject({ check: 'configuration', result: 'unknown' }) : undefined);

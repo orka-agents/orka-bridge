@@ -194,7 +194,9 @@ export default function App() {
     setWorkspaceBusy(pending); setWorkspaceStopping(pending && stopping); setWorkspaceUpdating(pending && updating); setUpgradeNotice(notice);
     if (pending) setCatalogEpoch(epoch => epoch + 1);
   }, []);
-  const choosePlace = useCallback((value: SelectedPlace) => { overviewOpenRequest.current++; setPlace(value); setCatalogEpoch(epoch => epoch + 1); }, []);
+  // Every place choice counts, so a cluster selection that replies after a newer choice is dropped (OrkaSwitcher).
+  const placeChoice = useRef(0);
+  const choosePlace = useCallback((value: SelectedPlace) => { overviewOpenRequest.current++; placeChoice.current++; setPlace(value); setCatalogEpoch(epoch => epoch + 1); }, []);
   const [agentName, setAgentName] = useState<string>();
   const [saveState, setSaveState] = useState<SaveState>('saved');
   const [saveNotice, setSaveNotice] = useState<{ id: string; edited: boolean }>({ id: '', edited: false });
@@ -564,7 +566,7 @@ export default function App() {
         {page === 'Designer' && !exampleOpen && <p role="status">Opening your agent…</p>}
       </main>
       <footer className="status-bar">
-        <OrkaSwitcher title={remote ? placeName : hostDetail} place={place} accessLost={accessLost} computerLine={savedAgents ? `${localLine} · ${savedAgents} ${savedAgents === 1 ? 'saved agent' : 'saved agents'}` : localLine} computerTone={hostTone} onPlace={choosePlace}
+        <OrkaSwitcher title={remote ? placeName : hostDetail} place={place} accessLost={accessLost} computerLine={savedAgents ? `${localLine} · ${savedAgents} ${savedAgents === 1 ? 'saved agent' : 'saved agents'}` : localLine} computerTone={hostTone} onPlace={choosePlace} placeEpoch={() => placeChoice.current}
           onClusters={item => { setPage('Clusters'); localCluster.current?.showCluster(item); }} onManage={() => { setPage('Clusters'); localCluster.current?.showPlaces(); }}>
           <span className={`live-dot ${remote ? place.target ? accessLost ? 'needs-you' : 'ready' : 'wait' : hostTone}`} aria-hidden="true" /><span className="host-label">{placeName}</span>{remote && place.target && <span className="chip">In use</span>}<span className="sr-only">: {remote ? place.target ? accessLost ? 'Needs reconnecting' : 'Access confirmed' : 'Not connected' : hostDetail}</span>
         </OrkaSwitcher>
