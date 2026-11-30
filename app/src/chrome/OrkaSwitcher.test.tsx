@@ -116,21 +116,52 @@ test('a selection that replies after a newer place choice changes nothing, wheth
     let release!: () => void;
     ipc([remembered('k-late')], 'k-late', command => command === 'cluster_select'
       ? new Promise((resolve, reject) => { release = () => outcome === 'selected' ? resolve({ target, providers: [provider] }) : reject('configuration'); }) : undefined);
-    let epoch = 0;
+    const choice = { current: 0 };
     const onPlace = vi.fn(); const onClusters = vi.fn();
-    const view = render(<OrkaSwitcher place={{ kind: 'thisComputer' }} placeEpoch={() => epoch} onPlace={onPlace} onClusters={onClusters} onManage={vi.fn()}>
+    const view = render(<OrkaSwitcher place={{ kind: 'thisComputer' }} placeChoice={choice} onPlace={onPlace} onClusters={onClusters} onManage={vi.fn()}>
       <span className="host-label">This computer</span></OrkaSwitcher>);
     const user = userEvent.setup();
     await user.click(screen.getByRole('button', { name: /This computer/ }));
     await user.click(within(await screen.findByRole('menu')).getAllByRole('menuitemradio')[1]);
     await waitFor(() => expect(calls.some(call => call.command === 'cluster_select')).toBe(true));
     // This computer is chosen elsewhere before the cluster's reply arrives.
-    epoch++;
+    choice.current++;
     await act(async () => { release(); await new Promise(resolve => setTimeout(resolve, 0)); });
     expect(onPlace).not.toHaveBeenCalled();
     expect(onClusters).not.toHaveBeenCalled();
     view.unmount(); calls.length = 0;
   }
+});
+
+test('of two selections in flight only the newer applies, even when the older replies first', async () => {
+  const replies = new Map<string, (value: unknown) => void>();
+  let selectedKey = 'k-two-b';
+  mockIPC((command, args) => {
+    calls.push({ command, args });
+    if (command === 'cluster_places') return { places: [remembered('k-two-a', 'team-a'), remembered('k-two-b', 'team-b')], selectedKey, persistenceState: 'complete', accessLost: false };
+    if (command === 'cluster_select') return new Promise(resolve => { replies.set((args as { key: string }).key, resolve); });
+    return null;
+  });
+  // As the app does: every place choice advances the shared generation.
+  const choice = { current: 0 };
+  const onPlace = vi.fn(() => { choice.current++; });
+  render(<OrkaSwitcher place={{ kind: 'thisComputer' }} placeChoice={choice} onPlace={onPlace} onClusters={vi.fn()} onManage={vi.fn()}>
+    <span className="host-label">This computer</span></OrkaSwitcher>);
+  const user = userEvent.setup();
+  const button = screen.getByRole('button', { name: /This computer/ });
+  // Both clusters are confirmed in this run: each was native's selection when the menu opened.
+  await user.click(button); await screen.findByRole('menu'); await user.keyboard('{Escape}');
+  selectedKey = 'k-two-a';
+  await user.click(button);
+  await user.click(await screen.findByRole('menuitemradio', { name: 'team-a' }));
+  await user.click(button);
+  await user.click(await screen.findByRole('menuitemradio', { name: 'team-b' }));
+  await waitFor(() => expect([...replies.keys()]).toEqual(['k-two-a', 'k-two-b']));
+  const second = { ...target, id: '00000000-0000-4000-8000-000000000009' };
+  await act(async () => { replies.get('k-two-a')!({ target, providers: [provider] }); await new Promise(resolve => setTimeout(resolve, 0)); });
+  expect(onPlace).not.toHaveBeenCalled();
+  await act(async () => { replies.get('k-two-b')!({ target: second, providers: [provider] }); await new Promise(resolve => setTimeout(resolve, 0)); });
+  expect(onPlace.mock.calls).toEqual([[{ kind: 'cluster', target: second, providers: [provider], providerId: provider.id }]]);
 });
 
 test('a refused selection falls back to that cluster in Clusters', async () => {

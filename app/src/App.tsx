@@ -196,7 +196,8 @@ export default function App() {
     setWorkspaceBusy(pending); setWorkspaceStopping(pending && stopping); setWorkspaceUpdating(pending && updating); setUpgradeNotice(notice);
     if (pending) setCatalogEpoch(epoch => epoch + 1);
   }, []);
-  // Every place choice counts, so a cluster selection that replies after a newer choice is dropped (OrkaSwitcher).
+  // Every place choice, and every cluster selection as it starts, advances this: a selection that replies after a newer
+  // one is dropped (OrkaSwitcher, opening a cluster's agent from Overview).
   const placeChoice = useRef(0);
   const choosePlace = useCallback((value: SelectedPlace) => { overviewOpenRequest.current++; placeChoice.current++; setPlace(value); setCatalogEpoch(epoch => epoch + 1); }, []);
   const [agentName, setAgentName] = useState<string>();
@@ -428,16 +429,17 @@ export default function App() {
   };
   const openOverviewDocument = async (id: string, action: 'open' | 'chat' | 'run', clusterKey?: string) => {
     if (clusterKey) {
-      const request = ++overviewOpenRequest.current;
+      const request = ++overviewOpenRequest.current; const choice = ++placeChoice.current;
+      const superseded = () => request !== overviewOpenRequest.current || choice !== placeChoice.current;
       let notice: string | undefined;
       try {
         const selected = await selectCluster(clusterKey);
-        if (request !== overviewOpenRequest.current) return;
+        if (superseded()) return;
         const provider = selected.providers.find(p => p.ready && place.kind === 'cluster' && place.target?.id === selected.target.id && p.id === place.providerId)
           ?? selected.providers.find(p => p.ready);
         choosePlace({ kind: 'cluster', ...selected, providerId: provider?.id });
       } catch {
-        if (request !== overviewOpenRequest.current) return;
+        if (superseded()) return;
         choosePlace({ kind: 'cluster' });
         notice = 'Connect this cluster again in Clusters to send or run its tests. Your file is still available here.';
       }
@@ -589,7 +591,7 @@ export default function App() {
         {page === 'Designer' && !exampleOpen && <p role="status">Opening your agent…</p>}
       </main>
       <footer className="status-bar">
-        <OrkaSwitcher title={remote ? placeName : hostDetail} place={place} accessLost={accessLost} computerLine={savedAgents ? `${localLine} · ${savedAgents} ${savedAgents === 1 ? 'saved agent' : 'saved agents'}` : localLine} computerTone={hostTone} onPlace={choosePlace} placeEpoch={() => placeChoice.current}
+        <OrkaSwitcher title={remote ? placeName : hostDetail} place={place} accessLost={accessLost} computerLine={savedAgents ? `${localLine} · ${savedAgents} ${savedAgents === 1 ? 'saved agent' : 'saved agents'}` : localLine} computerTone={hostTone} onPlace={choosePlace} placeChoice={placeChoice}
           onClusters={item => { setPage('Clusters'); localCluster.current?.showCluster(item); }} onManage={() => { setPage('Clusters'); localCluster.current?.showPlaces(); }}
           onQuit={customTitleBar() ? () => invoke('quit_bridge') : undefined}>
           <span className={`live-dot ${remote ? place.target ? accessLost ? 'needs-you' : 'ready' : 'wait' : hostTone}`} aria-hidden="true" /><span className="host-label">{placeName}</span>{remote && place.target && <span className="chip">In use</span>}<span className="sr-only">: {remote ? place.target ? accessLost ? 'Needs reconnecting' : 'Access confirmed' : 'Not connected' : hostDetail}</span>
