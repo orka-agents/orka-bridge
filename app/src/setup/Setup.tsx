@@ -98,6 +98,7 @@ export default function Setup({ ref, onOpenExample, onOpenAgent, onStatus, onMod
   const [jobResultReady, setJobResultReady] = useState(false);
   const viewJobResult = useRef<HTMLButtonElement>(null);
   const recordJobResult = useCallback(() => setJobResultReady(true), []);
+  const clearJobResult = useCallback(() => setJobResultReady(false), []);
   useEffect(() => { if (leaveJobRun && active) viewJobResult.current?.focus(); }, [leaveJobRun, active]);
   const [stepChoice, setStepChoice] = useState<HTMLDivElement | null>(null);
   const [stepRecovery, setStepRecovery] = useState<HTMLDivElement | null>(null);
@@ -374,7 +375,7 @@ export default function Setup({ ref, onOpenExample, onOpenAgent, onStatus, onMod
   const titleId = active ? 'page-title' : undefined;
   if (!status && !error) return <><h1 id={titleId}>Clusters</h1><p role="status">Checking the workspace…</p></>;
   if (welcome && status) return <Welcome titleId={titleId} onStart={startJob} onCluster={() => chooseCluster()} onExample={() => { start(); openExample(); }} unavailable={status.localVm === 'notIntegrated' ? runtimeCopy.notIntegrated : undefined} requirements={requirements} />;
-  if (jobRunMode && firstJob) return <JobRun key={firstJob.id} job={firstJob} active={active} discarding={discardingJob} discardError={jobError} onDiscard={() => { void discardJob(); }} onResultAvailable={recordJobResult} onManageConnection={() => setLeaveJobRun(true)} />;
+  if (jobRunMode && firstJob) return <JobRun key={firstJob.id} job={firstJob} active={active} discarding={discardingJob} discardError={jobError} onDiscard={() => { void discardJob(); }} onResultAvailable={recordJobResult} onResultInvalidated={clearJobResult} onManageConnection={() => setLeaveJobRun(true)} />;
   if (firstJobUnreadable) return <div className="places-workspace">
     <div className="workspace-heading places-heading"><h1 ref={heading} tabIndex={-1} id={titleId}>Saved job needs attention</h1></div>
     <section className="card first-job-unreadable" aria-label="Unreadable saved job">

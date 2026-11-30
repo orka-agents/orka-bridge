@@ -29,7 +29,7 @@ const visibleText = (value: string) => [...value].map(character => {
   const point = character.codePointAt(0)!;
   return point < 32 && point !== 9 && point !== 10 || point >= 127 && point <= 159 || [0x200b, 0x200f, 0x202a, 0x202b, 0x202c, 0x202d, 0x202e, 0x2060, 0x2066, 0x2067, 0x2068, 0x2069, 0xfeff].includes(point) ? '�' : character;
 }).join('');
-export default function JobRun({ job, onDiscard, onManageConnection = () => {}, onResultAvailable = () => {}, active = true, discarding = false, discardError }: { job: FirstJob; onDiscard: () => void; onManageConnection?: () => void; onResultAvailable?: () => void; active?: boolean; discarding?: boolean; discardError?: string }) {
+export default function JobRun({ job, onDiscard, onManageConnection = () => {}, onResultAvailable = () => {}, onResultInvalidated = () => {}, active = true, discarding = false, discardError }: { job: FirstJob; onDiscard: () => void; onManageConnection?: () => void; onResultAvailable?: () => void; onResultInvalidated?: () => void; active?: boolean; discarding?: boolean; discardError?: string }) {
   const [snapshot, setSnapshot] = useState<RunSnapshot>();
   const [keptAnswer, setKeptAnswer] = useState<string>();
   const [message, setMessage] = useState<string>();
@@ -62,6 +62,7 @@ export default function JobRun({ job, onDiscard, onManageConnection = () => {}, 
       const observed = await runCall('agent_run_status', job.id);
       if (!mounted.current || request !== epoch.current) return;
       if (observed.ok && observed.snapshot.job) {
+        if (observed.snapshot.state === 'running' || !observed.snapshot.job.review && observed.snapshot.cancellation !== 'cancelled' && observed.snapshot.cancellation !== 'beforeStart') onResultInvalidated();
         setSnapshot(observed.snapshot); setStatusLost(false); setRecheckStart(false); start = false;
       } else if (observed.ok && observed.snapshot.state === 'idle' && !observed.snapshot.busy && observed.snapshot.canRun && observed.snapshot.modelConnected === true && !automatic) {
         setSnapshot(undefined); setMessage('No active job was found. Start it now only if you want a new run.');
@@ -92,7 +93,7 @@ export default function JobRun({ job, onDiscard, onManageConnection = () => {}, 
       if (!automatic) rememberAttempt(job.id);
       const result = await jobRunStart(job.id, job.prompt);
       if (!mounted.current || request !== epoch.current) return;
-      if (result.ok) { setKeptAnswer(undefined); setSnapshot(result.snapshot); setStatusLost(false); setRecheckStart(false); setManualStartAvailable(false); }
+      if (result.ok) { onResultInvalidated(); setKeptAnswer(undefined); setSnapshot(result.snapshot); setStatusLost(false); setRecheckStart(false); setManualStartAvailable(false); }
       else if (automatic && result.unadmitted) { forgetAttempt(job.id); setSnapshot(undefined); setStatusLost(false); setMessage('Waiting for the workspace to become free. Your job has not started yet.'); setWaitingToStart(true); setRecheckStart(false); }
       else { actionError.current = true; setSnapshot(undefined); setStatusLost(true); setMessage(result.message); setRecheckStart(true); }
     }

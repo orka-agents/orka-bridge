@@ -172,7 +172,9 @@ test('reopening local setup moves a connected saved job from setup to its run sc
   expect(ipc.mock.calls.some(([command]) => command === 'job_run_start')).toBe(false);
 });
 
-test('a finished saved job remains available after returning to the parent setup flow', async () => {
+test.each([
+  ['acknowledged', 'running'], ['lost reply', 'running'], ['lost reply', 'finished'],
+] as const)('a finished saved job remains available across a %s rerun recovered while %s', async (startReply, recovered) => {
   const job = { id: jobId, prompt: 'Summarize the release notes', phase: 'setup' };
   const ipc = native({ selected: 'localVm', localVm: 'ready', model: 'available', firstJob: job });
   const finished = {
@@ -180,7 +182,14 @@ test('a finished saved job remains available after returning to the parent setup
     cancellation: 'none', modelConnected: true, source: null, stage: 'done', model: 'gpt-5.6-terra', report: null, acknowledged: [], pending: null, error: null,
     job: { stage: 'review', instructions: 'Read the release notes.', tools: [], answer: 'The release adds saved jobs.', used: [], review: { verdict: 'done', summary: 'The job is done.', gaps: [] }, startedAt: 1, finishedAt: 2 },
   };
-  mockIPC((command, args) => command === 'agent_run_status' ? finished : ipc(command, args));
+  const running = { ...finished, state: 'running', canRun: false, canCancel: true, stage: 'observe', busy: { documentId: jobId, name: 'Your job' }, job: { ...finished.job, finishedAt: null, review: null } };
+  const unknown = { ...finished, error: 'answer', job: { ...finished.job, finishedAt: 3, review: null } };
+  let runSnapshot: object = finished;
+  mockIPC((command, args) => {
+    if (command === 'agent_run_status') return runSnapshot;
+    if (command === 'job_run_start') { runSnapshot = running; return startReply === 'lost reply' ? Promise.reject(Error('lost reply')) : running; }
+    return ipc(command, args);
+  });
   const user = userEvent.setup(); render(<SetupHarness onOpenExample={() => {}} />);
 
   await user.click(await screen.findByRole('button', { name: 'Connect the AI' }));
@@ -194,6 +203,20 @@ test('a finished saved job remains available after returning to the parent setup
   await user.click(screen.getByRole('button', { name: 'View job result' }));
   expect(await screen.findByRole('heading', { level: 1, name: 'Done.' })).toBeTruthy();
   expect(screen.getByText('The release adds saved jobs.')).toBeTruthy();
+  await user.click(screen.getByRole('button', { name: 'Run again' }));
+  if (startReply === 'lost reply') {
+    expect((await screen.findByRole('alert')).textContent).toContain('could not confirm the job start');
+    if (recovered === 'finished') runSnapshot = unknown;
+    await user.click(screen.getByRole('button', { name: 'Check job status' }));
+  }
+  if (recovered === 'running') {
+    expect(await screen.findByRole('button', { name: 'Stop the job' })).toBeTruthy();
+    runSnapshot = unknown;
+  }
+  await screen.findByRole('heading', { level: 1, name: 'Result unknown.' }, { timeout: 1500 });
+  await user.click(screen.getByRole('button', { name: 'Back to workspace' }));
+  const retriedJobStep = within(screen.getByRole('list', { name: 'Setup steps' })).getByText('Run your job', { selector: 'b' }).closest('li');
+  expect(retriedJobStep?.textContent).not.toContain('Result ready');
   expect(ipc.mock.calls.filter(([command]) => command === 'setup_connect_model')).toHaveLength(1);
 });
 
