@@ -120,8 +120,8 @@ while Date() < rendererDeadline {
         // cluster opens there), not a button that merely happens to be below the header.
         // The text viewport also needs the tab bar; do not query it during renderer startup.
         // The guided first run (a fresh profile, or Welcome again while nothing is set up) has no sidebar.
-        if (Set(["Overview", "Designer", "Clusters"]).isSubset(of: names) || names.contains("Get started"))
-            && (names.contains("Get started") || nativeTextIsVisible("Choose where agents run") || nativeTextIsVisible("What do you want done?")) { found = true; break }
+        if (Set(["Overview", "Designer", "Clusters"]).isSubset(of: names) || names.contains("Start with an example"))
+            && (names.contains("Start with an example") || nativeTextIsVisible("Choose where agents run") || nativeTextIsVisible("What do you want done?")) { found = true; break }
     }
     RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.1))
 }
@@ -304,7 +304,7 @@ func leaveGuidedFirstRun() {
     clickButton("Use this computer")
     requireNoLocalWorkspace()
     require(nativeButtons("Use this computer").isEmpty && guidedTitleRow() == nil, "This computer was not chosen again after leaving guidance")
-    // The Clusters page keeps its last view; return it to Places, where Get started left the walk before.
+    // The Clusters page keeps its last view; return it to Places, where Start with an example left the walk before.
     _ = clickTab("Clusters", [])
     for _ in 0..<30 where visibleButtons("Set up").count != 1 { Thread.sleep(forTimeInterval: 0.1) }
     require(visibleButtons("Set up").count == 1 && nativeTextIsVisible("No other clusters added yet"), "Clusters did not return to Places after leaving guidance")
@@ -732,7 +732,7 @@ func capture(_ name: String, _ page: String, searching: Bool = false, afterFrame
     if page == "Clusters" {
         let text = observations.compactMap { $0.topCandidates(1).first?.string }.joined(separator: " ")
         // Vision can read the capital I in AI as lowercase l. Match the rest of the heading.
-        let welcome = showsText(text, "Your agents. Your models.") && showsText(text, "Your keys. Your cluster.") || !nativeButtons("Get started").isEmpty
+        let welcome = showsText(text, "What do you want done") || !nativeButtons("Start with an example").isEmpty
         let places = showsText(text, "Choose where agents run") || nativeTextIsVisible("Choose where agents run")
         let detail = showsText(text, "Back to clusters") || showsText(text, "Where should your agents run?") || !nativeButtons("Continue").isEmpty
         // The open context picker covers the page head (it sits 80pt down over the page); it still belongs to the Add a
@@ -933,8 +933,8 @@ try FileManager.default.createDirectory(atPath: output, withIntermediateDirector
 setContent(1280, 800)
 var initial = try capture("initial", "Clusters")
 // Each theme owns a fresh runner profile; verify retention after its own restart.
-// Get started draws a CSS arrow after its name, so find it as the native button, not as an exact OCR line.
-let initiallyWelcome = visibleButtons("Get started").count == 1
+// Find Welcome's actions as native buttons, not as exact OCR lines: Save job and set up draws a CSS arrow after its name.
+let initiallyWelcome = visibleButtons("Start with an example").count == 1
 require(initiallyWelcome, "Expected a first-run welcome in the fresh \(theme) job")
 for (size, width, height) in [("wide", CGFloat(1280), CGFloat(800)), ("minimum", CGFloat(540), CGFloat(640))] {
     setContent(width, height)
@@ -949,15 +949,20 @@ for (size, width, height) in [("wide", CGFloat(1280), CGFloat(800)), ("minimum",
     let sizedDeadline = Date(timeIntervalSinceNow: 10)
     while !sizedLine() && Date() < sizedDeadline { Thread.sleep(forTimeInterval: 0.5) }
     let sized = sizedLine()
-    require(visibleButtons("Get started").count == 1 && sized,
-            "Welcome next action and time cue must remain reachable at \(size)")
-    require(nativeStrings().contains { showsText($0, "Send it to your team's cluster (preview).") }, "Welcome lost the team-cluster preview caveat")
+    require(visibleButtons("Start with an example").count == 1 && sized,
+            "Welcome's way in without typing and its time cue must remain reachable at \(size)")
+    // The job leads, but nothing can be saved until something is typed.
+    let submit = nativeButtons("Save job and set up")
+    require(submit.count == 1 && submit.allSatisfy { attribute($0, "AXEnabled") as? Bool == false },
+            "Welcome needs one Save job and set up, off while the job is blank, at \(size)")
+    require(visibleButtons("I already run Orka on a cluster").count == 1, "Welcome lost its way to a cluster at \(size)")
+    require(nativeStrings().contains { showsText($0, "The run screen is being added separately.") }, "Welcome lost the promise that the job does not run yet")
     requireNoLocalWorkspace()
 }
 setContent(1280, 800)
 scrollMain(4000)
-if visibleButtons("Get started").count == 1 {
-    clickButton("Get started")
+if visibleButtons("Start with an example").count == 1 {
+    clickButton("Start with an example")
     initial = try capture("places-empty", "Clusters")
 }
 try localPreflight("local-preflight")
@@ -1079,15 +1084,15 @@ require(app.isTerminated, "Bridge did not quit before preference check")
 app = try launch()
 app.activate(options: [])
 waitForWorkspaceRenderer()
-// Nothing is set up yet, so Welcome returns on every launch until Get started in that run.
+// Nothing is set up yet, so Welcome returns on every launch until Start with an example in that run.
 let reopened = try capture("welcome-reopened", "Clusters")
-require(visibleButtons("Get started").count == 1 && guidedTitleRow() != nil,
+require(visibleButtons("Start with an example").count == 1 && guidedTitleRow() != nil,
         "Restart with nothing set up must show Welcome again, guided")
 _ = reopened
-clickButton("Get started")
+clickButton("Start with an example")
 let retained = try capture("places-retained", "Clusters")
-require(nativeButtons("Get started").isEmpty,
-        "Get started must dismiss Welcome without starting a workspace")
+require(nativeButtons("Start with an example").isEmpty,
+        "Start with an example must dismiss Welcome without starting a workspace")
 requireNoLocalWorkspace()
 leaveGuidedFirstRun()
 clickTab("Overview", retained)
@@ -2047,7 +2052,8 @@ if ProcessInfo.processInfo.environment["BRIDGE_WALK_KUBECONFIG"] != nil {
     // Use the same observed page readiness as the initial launch.
     waitForWorkspaceRenderer()
     // Remembered clusters count as set up, so Bridge reopens on Home.
-    require(nativeTextIsVisible("What do you want done?") && nativeButtons("Get started").isEmpty,
+    // Welcome asks the same question, so Home is told apart by Welcome's own way in.
+    require(nativeTextIsVisible("What do you want done?") && nativeButtons("Start with an example").isEmpty,
             "Restart with remembered clusters must open on Home, not Welcome")
     clickTab("Clusters", [])
     let restarted = try capture("cluster-place-reopened", "Clusters")

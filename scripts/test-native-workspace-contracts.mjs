@@ -113,13 +113,13 @@ for (const name of ['native-lifecycle-macos.swift', 'native-lifecycle-windows.ps
   const mac = await read('./native-lifecycle-macos.swift'), windows = await read('./native-lifecycle-windows.ps1');
   const order = (text, steps) => steps.every((step, index) => text.indexOf(step) >= 0 && (index === 0 || text.indexOf(step) > text.indexOf(steps[index - 1])));
   assert.ok(!mac.includes('Show all of Bridge') && !windows.includes('Show all of Bridge'), 'the guided title bar has no Show all of Bridge');
-  assert.ok(mac.includes('if !nodes(main).contains(where: { pressable($0, "Get started") }) { press(find(main, "Clusters") { pressable($0, "Clusters") }) }')
+  assert.ok(mac.includes('if !nodes(main).contains(where: { pressable($0, "Start with an example") }) { press(find(main, "Clusters") { pressable($0, "Clusters") }) }')
     && mac.includes('"--env", "KUBECONFIG=\\(kubeconfig)"')
     && order(mac, ['hasPrefix("On a cluster you already have")', 'pressable($0, "Continue")', 'pressableAction($0, "fixture-cluster")', 'pressable($0, "Use this cluster")',
       'check(!FileManager.default.fileExists(atPath: selected), "Leaving guidance selected a workspace")', 'pressable($0, "Remove cluster")', 'pressable($0, "Use this computer")',
       'check(!FileManager.default.fileExists(atPath: selected), "Returning to this computer selected a workspace")', 'press(find(main, "Designer")']),
     'Mac lifecycle must leave guidance through the fixture cluster, forget it, and never select a workspace before Designer');
-  assert.ok(windows.includes("if (!$control) { $control = Find-Control $script:window 'Get started' $button }") && windows.includes('$env:KUBECONFIG = $env:BRIDGE_WALK_KUBECONFIG')
+  assert.ok(windows.includes("if (!$control) { $control = Find-Control $script:window 'Start with an example' $button }") && windows.includes('$env:KUBECONFIG = $env:BRIDGE_WALK_KUBECONFIG')
     && order(windows, ["StartsWith('On a cluster you already have'", "'Guided Continue missing'", "Find-Action $script:window 'fixture-cluster'", "Find-Control $script:window 'Use this cluster' $button",
       "throw 'Leaving guidance selected a workspace'", "Find-Control $script:window 'Remove cluster' $button", "Find-Control $script:window 'Use this computer' $button",
       "throw 'Returning to this computer selected a workspace'", "Wait-For 'Designer button missing'"])

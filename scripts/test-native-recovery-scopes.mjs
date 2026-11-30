@@ -197,10 +197,11 @@ assert.throws(() => checkQueued({ ...checkedState, cancel: false }, 'setup-trans
 const welcomeGuard = source.split('\n').find(line => line.includes('if (!welcome.primary'));
 assert.ok(welcomeGuard);
 const checkWelcome = Function('welcome', welcomeGuard);
-const welcomeState = { primary: true, expert: false, text: "Send it to your team's cluster (preview)." };
+const welcomeState = { primary: true, disabled: true, textbox: true, example: true, expert: true, text: 'Set up Connect AI Run your job The run screen is being added separately.' };
 assert.doesNotThrow(() => checkWelcome(welcomeState));
 assert.throws(() => checkWelcome({ ...welcomeState, primary: false }));
-assert.throws(() => checkWelcome({ ...welcomeState, expert: true }), 'the cluster route lives on the screen after Welcome');
+for (const lost of ['disabled', 'textbox', 'example', 'expert']) assert.throws(() => checkWelcome({ ...welcomeState, [lost]: false }), `Welcome must keep ${lost}`);
+assert.throws(() => checkWelcome({ ...welcomeState, text: 'Set up Connect AI' }), 'Welcome keeps the promise that the job does not run yet');
 // Exercise the real layout gate with measurements, without pretending to render a native window.
 const layoutGate = source.slice(source.indexOf('  async function checkLayout('), source.indexOf('  // Setup-progress states:'));
 assert.ok(layoutGate.includes('sidebar tabs must stack in one column left of the page'));
@@ -748,7 +749,7 @@ assert.throws(() => auditUpgrade([{ command: 'workspace_upgrade_status', args: {
 // Old isolated-world React pollers may still retire their own first-test intent;
 // their synthetic preferences must not change a later scene's identity.
 // Guided first-run screens have no sidebar: the smoke walk anchors the page under the guided title-bar row, finds
-// Get started as the native button (its arrow is CSS content) and leaves guidance through the fixture cluster.
+// Start with an example as the native button and leaves guidance through the fixture cluster.
 assert.ok(smoke.includes('guard let row = guidedTitleRow() else { fail("Cannot locate the native sidebar or the guided title bar for the page viewport") }')
   && smoke.includes('return CGRect(x: rect.minX, y: row.maxY, width: rect.width, height: max(0, rect.maxY - row.maxY))')
   && smoke.includes('== "Setup progress" }') && smoke.includes('bounds.width >= rect.width * 0.9, bounds.height < 100'), 'guided pages must be anchored under the actual guided title-bar row');
@@ -757,7 +758,7 @@ assert.ok(!smoke.includes('Show all of Bridge') && smoke.includes('"Using the fi
   && smoke.includes('require(nativeButtons("Manage").isEmpty && nativeTextIsVisible("No other clusters added yet"), "The fixture cluster used to leave guidance was not forgotten")')
   && !smoke.slice(smoke.indexOf('func leaveGuidedFirstRun()'), smoke.indexOf("// A point in the page's bare left padding:")).includes('"On this computer"')
   && (smoke.match(/leaveGuidedFirstRun\(\)\n\s*clickTab\(/g) ?? []).length >= 2, 'the walk must leave guidance through the fixture cluster, forget it, and use the sidebar only afterwards');
-assert.ok(!/topCandidates\(1\)\.first\?\.string == "Get started"/.test(smoke) && !smoke.includes('clickText("Get started"'), 'Get started carries a CSS arrow, so it is found as a native button, not an exact OCR line');
+assert.ok(!/topCandidates\(1\)\.first\?\.string == "Start with an example"/.test(smoke) && !smoke.includes('clickText("Start with an example"') && smoke.includes('clickButton("Start with an example")'), 'Welcome\'s actions are found as native buttons, not as exact OCR lines');
 // The walk reads visible text in its authored case: capitals drawn by CSS map back to the app's words, nothing else.
 {
   const authored = source.match(/const authoredInnerText = `([\s\S]*?)`;/)?.[1];

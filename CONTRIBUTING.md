@@ -30,12 +30,12 @@ globally to install dependencies.
 
 For quick UI work without a VM, start the dev server from `app/` with `npm run dev` and open `http://127.0.0.1:1420/?scenario=fresh`. In development builds only, a `scenario` query loads a scripted stand-in for the native commands (`app/src/preview/backend.ts`), so screens can be walked and captured in any browser. Scenarios are `fresh`, `ready`, `connected`, `restart`, `ghMissing`, `ghSignedOut`, `runFails` and `vmFailed`. Add `speed=20` to shorten waits, `clean` to hide the scenario toolbar and `page=Home`, `Overview`, `Designer` or `Clusters` to open that page. Like the app, the preview opens on Welcome while nothing is set up (`fresh`, `ghMissing`, `ghSignedOut`, `vmFailed`), on Clusters while setup is in progress (`restart`), and on Home once a workspace is ready (`ready`, `connected`, `runFails`, `clusterReady`). The preview is not native verification: it never runs a VM, an agent or a model.
 
-These scenarios open states the ordinary walk can't reach. The workspace ones open on This computer (`wsReadyNoAi` on Clusters), `memoryLow`, `checkAtStart`, `noWorkspace`, the `first…` and the `copilot…` ones open on Welcome in the guided first run, and the rest open on Home; the steps say where the state appears, starting from Clusters unless they name another page.
+These scenarios open states the ordinary walk can't reach. The workspace ones open on This computer (`wsReadyNoAi` on Clusters), `memoryLow`, `checkAtStart`, `noWorkspace`, the `first…` and the `copilot…` ones open on Welcome in the guided first run, the `job…` ones on a saved job's setup screen, and the rest open on Home; the steps say where the state appears, starting from Clusters unless they name another page.
 
 | Scenario | State | Where it appears |
 | --- | --- | --- |
-| `memoryLow` | Not enough installed memory | Get started → Set up |
-| `checkAtStart` | A build that checks virtualization and memory only when the workspace starts, as release builds do: the choice reads as normal and Continue stays on | Get started → Set up |
+| `memoryLow` | Not enough installed memory | Start with an example → Set up |
+| `checkAtStart` | A build that checks virtualization and memory only when the workspace starts, as release builds do: the choice reads as normal and Continue stays on | Start with an example → Set up |
 | `wsStopped` | Workspace stopped | Opens there |
 | `wsCouldntStart` | Workspace couldn't start | Opens there |
 | `wsForced` | Workspace forcibly stopped | Opens there |
@@ -47,16 +47,16 @@ These scenarios open states the ordinary walk can't reach. The workspace ones op
 | `wsStarting` | First setup, the workspace starting with its progress; Connect the AI checks the GitHub sign-in at once and waits with the account and model | Opens there |
 | `wsReadyNoAi` | A first setup left with the workspace ready and no AI: the setup card keeps What's inside and Start a fresh workspace… | Opens on Clusters; This computer → Connect the AI |
 | `wsReinstall` | Reopened after a first install that never booted: native retired it at launch and installs again from the start, as an ordinary first install | Opens there |
-| `firstDownloadFails` | First run: the workspace download fails partway, then Try again finishes it | Get started → Set up → Continue |
-| `firstCached` | First run on a computer that already has the workspace's download: Welcome and the choice say Already downloaded | Welcome, then Get started → Set up |
-| `firstTestFails` | First run: the first agent's test fails | Get started → Set up → Continue, then Connect the AI |
-| `firstTestStale` | First run: the first test's result is from an earlier edit, so it needs running again | Get started → Set up → Continue, then Connect the AI |
-| `firstTestUnknown` | First run: the first test's result can't be confirmed | Get started → Set up → Continue, then Connect the AI |
-| `copilotDenied` | First run: GitHub Copilot isn't available to the signed-in account, shown while the workspace downloads, with Use your own API key | Get started → Set up → Continue, then Connect the AI |
-| `copilotModelFallback` | First run: the account's models don't include the usual one, so another is preselected and named on the card | Get started → Set up → Continue, then Connect the AI |
-| `copilotNoModel` | First run: the account offers no model Bridge can use for agents | Get started → Set up → Continue, then Connect the AI |
-| `copilotUnreachable` | First run: this computer can't reach GitHub Copilot; Check again asks again | Get started → Set up → Continue, then Connect the AI |
-| `copilotChoiceGone` | First run: a saved model choice is no longer offered, so the card asks for another | Get started → Set up → Continue, wait for the workspace, then Connect the AI |
+| `firstDownloadFails` | First run: the workspace download fails partway, then Try again finishes it | Start with an example → Set up → Continue |
+| `firstCached` | First run on a computer that already has the workspace's download: Welcome and the choice say Already downloaded | Welcome, then Start with an example → Set up |
+| `firstTestFails` | First run: the first agent's test fails | Start with an example → Set up → Continue, then Connect the AI |
+| `firstTestStale` | First run: the first test's result is from an earlier edit, so it needs running again | Start with an example → Set up → Continue, then Connect the AI |
+| `firstTestUnknown` | First run: the first test's result can't be confirmed | Start with an example → Set up → Continue, then Connect the AI |
+| `copilotDenied` | First run: GitHub Copilot isn't available to the signed-in account, shown while the workspace downloads, with Use your own API key | Start with an example → Set up → Continue, then Connect the AI |
+| `copilotModelFallback` | First run: the account's models don't include the usual one, so another is preselected and named on the card | Start with an example → Set up → Continue, then Connect the AI |
+| `copilotNoModel` | First run: the account offers no model Bridge can use for agents | Start with an example → Set up → Continue, then Connect the AI |
+| `copilotUnreachable` | First run: this computer can't reach GitHub Copilot; Check again asks again | Start with an example → Set up → Continue, then Connect the AI |
+| `copilotChoiceGone` | First run: a saved model choice is no longer offered, so the card asks for another | Start with an example → Set up → Continue, wait for the workspace, then Connect the AI |
 | `keyRejected` | API key not accepted | This computer → Manage → Your own API key, enter a key starting `sk-`, Connect the AI |
 | `keyUnsupported` | The workspace's image can't use an API key: refused before anything is saved or sent | As `keyRejected` |
 | `aiMismatch` | Saved AI connection from an earlier setup | This computer → Manage → Connect the AI |
@@ -86,9 +86,13 @@ These scenarios open states the ordinary walk can't reach. The workspace ones op
 | `navTask` | A proposed task card; Edit, then Create task runs it to Succeeded; Stop task while it runs cancels it | Opens there |
 | `navTaskFails` | As `navTask`, but the task fails | Opens there, then Create task |
 | `navAgent` | A proposed agent card; Create agent writes the file | Opens there |
-| `noWorkspace` | First run on a build without the local cluster, as on Linux: On this computer is unavailable and the cluster is chosen; every page names the cluster route | Get started, then Details on This computer |
+| `noWorkspace` | First run on a build without the local cluster, as on Linux: Welcome's job box is off and says why, On this computer is unavailable and the cluster is chosen; every page names the cluster route | Welcome; I already run Orka on a cluster, then Details on This computer |
 | `noWorkspaceChosen` | The same build reopened after this computer was chosen earlier, with `team-dev` remembered: Bridge opens on Home, not on a setup that can't move | Opens on Home; Clusters → `team-dev` → Use, then Use this cluster |
 | `navTooOld` | The workspace on this computer is too old for the Navigator: the message box and starters are disabled, with Open Designer (and Switch to a cluster connected in this run) | Opens there |
+| `jobSaved` | First run with a job saved from Welcome: the job's setup screen, with the job, Discard job and Continue setup; its three steps say Run your job | Opens there; Continue setup for the three-step progress |
+| `jobReady` | A saved job with the workspace ready and the AI connected: the job is saved but not started, with Ask the Navigator (the job placed unsent in the Navigator's message box) and See an example first | Opens there; Ask the Navigator opens Home |
+| `jobReadyOld` | As `jobReady`, on a workspace too old for the Navigator: only See an example first is offered | Opens there |
+| `jobUnreadable` | A saved job Bridge can't read: Saved job needs attention, with Discard unreadable job | Opens there |
 
 The Navigator answers in every scenario with the AI connected, with scripted replies chosen by the question: a link or checksum gets a task card, "agent" an agent card, "new to Orka" an explanation, and a repo, monitor or charter question an explanation with no card, as Bridge can't set those up yet. It runs on the selected place: in `clusterReady`, choose `team-dev` in the Orka switcher and the Navigator and Try a task run there; in `clusterUnreachable` it shows the can't-reach card.
 
@@ -155,7 +159,7 @@ See [the helper build instructions](app/src-tauri/native/macos/README.md).
 Intel Macs can build the app but cannot run its local VM. Both pinned images
 support model Connect, the workspace catalog and the example agent.
 
-In Clusters, dismiss the welcome with Get started (it returns at each launch until a workspace or cluster is set up), then press Set up
+In Clusters, dismiss the welcome with Start with an example (it returns at each launch until a workspace or cluster is set up), then press Set up
 on This computer's place and Continue after its computer checks. On Windows and
 Apple-silicon Mac, the running VM unlocks Use GitHub sign-in, which needs GitHub CLI already installed and signed
 in to github.com. Bridge does not install it or open browser sign-in. Starting

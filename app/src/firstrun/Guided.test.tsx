@@ -7,6 +7,7 @@ import App from '../App';
 import { noUpgrade } from '../setup/test-upgrade';
 import { SetupProgress } from '../setup/Steps';
 import { guidedStep } from './guided';
+import GuidedSteps from './GuidedSteps';
 import { chooseContext } from '../clusters/test-context';
 
 afterEach(() => { cleanup(); clearMocks(); vi.unstubAllGlobals(); localStorage.clear(); });
@@ -24,7 +25,7 @@ function nativeSetup(status: Record<string, unknown>, preflight?: Record<string,
     return { kind: 'version', version: 'v0.4.2', hasDiagnostics: false };
   });
 }
-// A guided run already past Welcome, as after Get started on a first launch.
+// A guided run already past Welcome, as after Start with an example on a first launch.
 function guidedRun() {
   localStorage.setItem('bridge.welcomeSeen.v1', '1');
   localStorage.setItem('bridge.firstRun.v1', 'active');
@@ -43,7 +44,7 @@ test('a first launch is guided: the title bar shows the setup steps and the stat
   // The status card is off screen during guidance (firstrun.css), but its live region stays in the page.
   expect(screen.getByRole('contentinfo').querySelector('[role="status"]')).not.toBeNull();
   // The title bar has no way out of guidance: past Welcome it holds only the steps and the window's own controls.
-  await user.click(await screen.findByRole('button', { name: 'Get started' }));
+  await user.click(await screen.findByRole('button', { name: 'Start with an example' }));
   expect(screen.queryByRole('button', { name: 'Show all of Bridge' })).toBeNull();
   await user.click(await screen.findByRole('button', { name: 'Set up' }));
   await screen.findByRole('heading', { name: 'Where should your agents run?' });
@@ -69,7 +70,7 @@ test('the guided run counts its own three steps, and ends only once the chosen c
     return null;
   });
   const user = userEvent.setup(); render(<App />);
-  await user.click(await screen.findByRole('button', { name: 'Get started' }));
+  await user.click(await screen.findByRole('button', { name: 'Start with an example' }));
   await user.click(await screen.findByRole('button', { name: 'Set up' }));
   const step = await screen.findByText('Choose where agents run', { selector: '.workspace-choice-step' });
   expect(step.textContent).not.toMatch(/of 4/);
@@ -127,6 +128,8 @@ test('opening another page ends the guided run', async () => {
 test('setup stages map onto three guided steps', () => {
   expect([0, 1, 2, 3, 4].map(step => guidedStep(step, false))).toEqual([0, 0, 0, 1, 2]);
   expect(guidedStep(4, true)).toBe(3);
+  // A saved first job counts three stages already: setting up, connecting the AI and running the job.
+  expect([0, 1, 2, 3].map(step => guidedStep(step, false, true))).toEqual([0, 0, 1, 2]);
 });
 
 test('an install whose automatic first test already ran is not a first launch', () => {
@@ -165,10 +168,10 @@ test('a computer with nothing set up is guided again alongside Welcome, and leav
   nativeSetup({ selected: null, localVm: 'idle', model: 'locked' }, { memory: 'insufficient', installedMemoryBytes: 4 * 1024 ** 3 });
   const user = userEvent.setup();
   render(<App />);
-  await screen.findByRole('button', { name: 'Get started' });
+  await screen.findByRole('button', { name: 'Start with an example' });
   await waitFor(() => expect(shell().classList.contains('guided')).toBe(true));
   expect(localStorage.getItem('bridge.firstRun.v1')).toBe('active');
-  await user.click(screen.getByRole('button', { name: 'Get started' }));
+  await user.click(screen.getByRole('button', { name: 'Start with an example' }));
   await user.click(await screen.findByRole('button', { name: 'Set up' }));
   // This computer can't run the workspace, so its checks offer the way out.
   await user.click(await screen.findByRole('button', { name: 'Set up later' }));
@@ -274,7 +277,7 @@ test('guided: failed computer checks before setup offer Set up later beside the 
   nativeSetup({ selected: null, localVm: 'idle', model: 'locked' }, { virtualization: 'disabled' });
   const user = userEvent.setup();
   render(<App />);
-  await user.click(await screen.findByRole('button', { name: 'Get started' }));
+  await user.click(await screen.findByRole('button', { name: 'Start with an example' }));
   await user.click(await screen.findByRole('button', { name: 'Set up' }));
   const checks = await screen.findByRole('region', { name: 'Computer requirements' });
   const later = await within(checks).findByRole('button', { name: 'Set up later' });
@@ -305,4 +308,11 @@ test.each([
   const action = screen.queryByRole('button', { name: 'Set up later' });
   expect(!!action).toBe(offered);
   if (action) { await user.click(action); expect(later).toHaveBeenCalledOnce(); }
+});
+
+test('the last guided step is Try it on the example path and Run your job once a job is saved', () => {
+  const view = render(<GuidedSteps current={0} />);
+  expect(within(screen.getByRole('list', { name: 'Setup progress' })).getAllByRole('listitem').map(step => step.textContent)).toEqual(['1Set up', '2Connect AI', '3Try it']);
+  view.rerender(<GuidedSteps current={2} job />);
+  expect(within(screen.getByRole('list', { name: 'Setup progress' })).getAllByRole('listitem').map(step => step.textContent)).toEqual(['Set up, done', 'Connect AI, done', '3Run your job']);
 });

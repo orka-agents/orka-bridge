@@ -438,11 +438,11 @@ try {
   // first-test-passed, -unknown and -lost-reply each own one fresh automatic attempt after a page reload.
   const actionFixtures = runCore ? ['welcome', 'places-empty', 'places-populated', 'local-preflight', 'local-preflight-missing', 'local-preflight-unknown', 'local-preflight-blocked', 'local-preflight-memory', 'local-preflight-mixed', 'local-preflight-cluster', 'ai-idle', 'ai-key', 'ai-cli-missing', 'ai-connecting', 'ai-connected', 'ai-reset', 'local-completed', 'local-stopped', 'local-stop-failed', 'local-stop-lost-reply', 'ai-removal-confirmation', 'ai-removal-retry', 'first-test-running', 'first-test-result', 'first-test-badges', 'first-test-passed', 'first-test-unknown', 'first-test-lost-reply', 'switch-place', 'designer', 'designer-loading', 'designer-open-error', 'designer-connected', 'designer-catalog-busy', 'designer-file', 'designer-reply-saved', 'designer-failed', 'designer-passed', 'designer-stale', 'designer-running', 'designer-remote', 'designer-waiting', 'local-cancel-running', 'local-cancel-cancelling', 'local-cancel-cancelled', 'local-cancel-unconfirmed', 'local-cancel-before-start'] : [];
   // Bridge opens on Welcome while nothing is set up and on Home once something is. These scenes start
-  // from Clusters, as a person reaches it with Get started or the Clusters tab.
+  // from Clusters, as a person reaches it with Start with an example or the Clusters tab.
   async function openClustersAfterLaunch(keepWelcome = false) {
     await until(() => evaluate(`!!document.querySelector('.app-shell') && ![...document.querySelectorAll('main p[role="status"]')].some(item => item.textContent === 'Checking the workspace…')`), 'launch page');
     if (await evaluate(`document.querySelector('main')?.dataset.page === 'Home'`)) await evaluate(`document.querySelector('button.page-tab[aria-label="Clusters"]').click()`);
-    if (!keepWelcome && await evaluate(`!!document.querySelector('.welcome-screen')`)) await clickAction('Get started');
+    if (!keepWelcome && await evaluate(`!!document.querySelector('.welcome-screen')`)) await clickAction('Start with an example');
   }
   async function clickAction(label) {
     const action = `[...document.querySelectorAll('button')].find(button => button.textContent === ${JSON.stringify(label)} && !button.disabled && button.getClientRects().length)`;
@@ -1367,10 +1367,12 @@ try {
     if (name === 'welcome') {
       const welcome = await evaluate(`(() => {
         const root = document.querySelector('.welcome-screen');
-        const start = [...root.querySelectorAll('button')].find(button => button.textContent === 'Get started');
-        return { text: root.innerText, primary: start?.classList.contains('button-primary'), expert: [...root.querySelectorAll('button')].some(button => button.textContent.includes('I already run Orka on a cluster')) };
+        const save = [...root.querySelectorAll('button')].find(button => button.getAttribute('aria-label') === 'Save job and set up');
+        return { text: root.innerText, primary: save?.classList.contains('button-primary'), disabled: save?.disabled, textbox: !!root.querySelector('textarea#first-job-prompt'),
+          example: [...root.querySelectorAll('button')].some(button => button.textContent === 'Start with an example'),
+          expert: [...root.querySelectorAll('button')].some(button => button.textContent.includes('I already run Orka on a cluster')) };
       })()`);
-      if (!welcome.primary || welcome.expert || !welcome.text.includes("Send it to your team's cluster (preview).")) throw Error('Welcome lost its primary or preview caveat, or kept the cluster route that moved to the next screen: ' + JSON.stringify(welcome));
+      if (!welcome.primary || !welcome.disabled || !welcome.textbox || !welcome.example || !welcome.expert || !['Set up', 'Connect AI', 'Run your job', 'The run screen is being added separately.'].every(text => welcome.text.includes(text))) throw Error('Welcome lost its job box, its way in without typing, its cluster route or its setup promises: ' + JSON.stringify(welcome));
     }
     if (preflight) {
       if (name !== 'local-preflight-missing') await until(() => evaluate(`document.querySelector('[aria-label="Computer requirements"]')?.getAttribute('aria-busy') === 'false'`), 'settled computer checks');
@@ -1482,7 +1484,7 @@ try {
       // The compact loop uses 540×640; preserve the choice and its scrolled action.
       await evaluate(`document.querySelector('main').scrollTop = document.querySelector('main').scrollHeight`);
       await evaluate('document.fonts.ready.then(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))');
-      const actionLabel = name === 'welcome' ? 'Get started' : 'Continue';
+      const actionLabel = name === 'welcome' ? 'Start with an example' : 'Continue';
       const reachable = await evaluate(`(() => {
         const button = [...document.querySelectorAll('button')].find(button => button.textContent === ${JSON.stringify(actionLabel)} && button.getClientRects().length);
         const r = button?.getBoundingClientRect(), main = document.querySelector('main').getBoundingClientRect();
@@ -1492,9 +1494,9 @@ try {
       const end = await call('Page.captureScreenshot', { format: 'png' });
       await writeFile(join(output, `${theme}-${size}-${name}-end.png`), Buffer.from(end.data, 'base64'));
       if (name === 'welcome') {
-        await clickAction('Get started');
+        await clickAction('Start with an example');
         // Someone who already runs Orka picks their cluster here: Add a cluster, or the cluster choice beside this computer.
-        await until(() => evaluate(`document.body.innerText.includes('Choose where agents run') && !document.querySelector('.welcome-screen') && [...document.querySelectorAll('button, #workspace-cluster')].some(node => (node.id === 'workspace-cluster' || node.textContent === 'Add a cluster') && node.getClientRects().length)`), 'Get started retains Places navigation and the cluster route');
+        await until(() => evaluate(`document.body.innerText.includes('Choose where agents run') && !document.querySelector('.welcome-screen') && [...document.querySelectorAll('button, #workspace-cluster')].some(node => (node.id === 'workspace-cluster' || node.textContent === 'Add a cluster') && node.getClientRects().length)`), 'Start with an example retains Places navigation and the cluster route');
       } else if (name === 'local-preflight-cluster') {
         await clickAction('Continue');
         await until(() => evaluate(`!!document.querySelector('.cluster-card')?.getClientRects().length`), 'existing cluster chooser');

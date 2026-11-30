@@ -23,6 +23,9 @@ type Props = {
   upgrade?: ReactNode; updating?: boolean; updateBlocked?: boolean; ordinaryRecovery?: boolean;
   status: SetupStatus; busy: boolean; stopping: boolean; error?: string; modelState?: ModelState; firstCheck?: CheckStepState;
   modelUnavailable?: boolean;
+  job?: boolean;
+  // A saved job's way to the Navigator, given only where the Navigator can answer.
+  onJobToNavigator?: () => void;
   firstTestResult?: { failed: number }; initialAutomatic?: boolean; onCheckFirstTest?: () => void; onChooseProvider?: () => void;
   onCancel: () => void; onRestart: () => void; onCluster?: () => void; onOpenExample: () => void;
   // Start a fresh workspace, offered on a failure the ordinary recovery can't get past.
@@ -52,8 +55,8 @@ function useStepTime(progress: WorkspaceProgress | null | undefined): string | u
 }
 const rowClass: Record<Status, string> = { passed: 'step-done', failed: 'step-failed', running: 'step-current', 'needs-you': 'step-current', stale: 'step-waiting', 'not-started': 'step-waiting' };
 // Completed rows stay in place; only the active row opens its progress.
-function stepRows({ status, stopping, updating, updateBlocked, error, modelState = 'idle', firstCheck, initialAutomatic, replacing }: Pick<Props, 'status' | 'stopping' | 'updating' | 'updateBlocked' | 'error' | 'modelState' | 'firstCheck' | 'initialAutomatic' | 'replacing'>) {
-  const view = setupView(status, { stopping, model: modelState, check: firstCheck, initialAutomatic });
+function stepRows({ status, stopping, updating, updateBlocked, error, modelState = 'idle', firstCheck, initialAutomatic, replacing, job = false }: Pick<Props, 'status' | 'stopping' | 'updating' | 'updateBlocked' | 'error' | 'modelState' | 'firstCheck' | 'initialAutomatic' | 'replacing' | 'job'>) {
+  const view = setupView(status, { stopping, model: modelState, check: firstCheck, initialAutomatic, job });
   const failed = status.localVm === 'failed';
   const paused = status.localVm === 'cancelled' || status.localVm === 'closed';
   const connected = modelState === 'connected';
@@ -73,9 +76,11 @@ function stepRows({ status, stopping, updating, updateBlocked, error, modelState
   const test: [Status, string] = firstCheck && status.localVm === 'ready' && connected ? [{ running: 'running', passed: 'passed', failed: 'failed', unknown: 'stale', stale: 'stale' }[firstCheck] as Status,
     { running: 'Running', passed: 'Its test passed', failed: 'Its test failed', unknown: 'Result unknown', stale: 'Needs running' }[firstCheck]]
     : connected ? ['needs-you', 'Needs you'] : ['not-started', 'Waiting'];
-  const names = ['Where agents run', 'Get your workspace ready', 'Connect the AI', 'Run your first agent'];
+  const names = job ? ['Set up', 'Connect the AI', 'Run your job'] : ['Where agents run', 'Get your workspace ready', 'Connect the AI', 'Run your first agent'];
   // After an unreadable poll the snapshot is last known, not observed: keep the words but nothing runs or is current.
-  const rows = [ ['passed', 'On this computer'] as [Status, string], workspace, model, test].map(([state, result], i) => ({ name: names[i], state: error ? 'not-started' as Status : state, result: error ? `Last known: ${result}` : result }));
+  const jobRun: [Status, string] = connected ? ['not-started', 'Not run yet'] : ['not-started', 'Waiting'];
+  const values = job ? [workspace, model, jobRun] : [['passed', 'On this computer'] as [Status, string], workspace, model, test];
+  const rows = values.map(([state, result], i) => ({ name: names[i], state: error ? 'not-started' as Status : state, result: error ? `Last known: ${result}` : result }));
   return { view, failed, paused, infra, rows };
 }
 
@@ -134,6 +139,13 @@ export function SetupProgress(props: Props) {
     {view.done && <span className="status-description">{view.line !== 'Workspace ready' ? view.line : undefined}</span>}
     <p role="status" className={error || status.localVm === 'notIntegrated' || cards ? undefined : 'sr-only'}>{paused && !error ? '' : cards && !error ? stateLine : view.done || paused || error || ready || stopping || status.localVm === 'notIntegrated' ? stateLine : failed ? 'Setup needs attention' : view.line}</p>
     {cards ? <div className="workspace-card-progress">{workspaceDetails}</div> : <SetupSteps {...props} workspaceDetails={workspaceDetails} />}
+    {/* A saved job waits here once the workspace and AI are ready: nothing has run it yet, and the bundled example stays one step away. */}
+    {props.job && ready && props.modelState === 'connected' && !error && <div className="first-job-runtime" role="status">
+      <p><b>Your job is saved.</b> This setup screen has not started it yet.</p>
+      <p className="muted">The workspace and AI connection are ready. The run screen is being added separately.</p>
+      <div className="workspace-step-actions">{props.onJobToNavigator && <Button type="button" kind="primary" onClick={props.onJobToNavigator}>Ask the Navigator</Button>}<Button type="button" kind="secondary" onClick={onOpenExample}>See an example first</Button></div>
+      {props.onJobToNavigator && <p className="muted">Ask the Navigator opens Home with your job in its message box. Nothing is sent until you press Send.</p>}
+    </div>}
     {ready && !error && props.onChooseProvider && props.modelState === 'connected' && needsModel && <div className="first-test-recovery">
       <p>The first test could not be confirmed. If the AI could not be reached, check your connection or choose another provider.</p>
       <p className="muted">Changing provider first asks you to remove the current sign-in or key. Your agent files are kept.</p>
@@ -143,12 +155,12 @@ export function SetupProgress(props: Props) {
     </div>}
     {!failed && <div className="workspace-step-actions">
       {/* Two cards leave no room for Meet; its introduction is one quiet click away, in Designer. */}
-      {cards && settingUp && !error && <Button type="button" kind="quiet" onClick={onOpenExample}>See your first agent</Button>}
+      {cards && settingUp && !error && !props.job && <Button type="button" kind="quiet" onClick={onOpenExample}>See your first agent</Button>}
       {settingUp && (!!props.upgrade || !!error) && <><Button type="button" kind="secondary" disabled={busy || !!error} onClick={onCancel}>Cancel</Button><span className="muted">Cancel pauses setup. Your downloaded files are kept.</span></>}
       {status.localVm === 'notIntegrated' && onCluster && <Button type="button" kind="secondary" disabled={busy} onClick={onCluster}>Use a cluster you already have instead</Button>}
       {paused && (!!error || !!props.upgrade) && (props.ordinaryRecovery ?? !props.upgrade) && <Button type="button" kind="primary" disabled={busy || !!error} onClick={onRestart}>Start again</Button>}
       {onSetUpLater && (status.localVm === 'notIntegrated' || paused && (!!error || !!props.upgrade)) && <SetUpLater onClick={onSetUpLater} />}
-      {ready && <>{props.modelState === 'connected' && !needsModel && <>
+      {ready && !props.job && <>{props.modelState === 'connected' && !needsModel && <>
         {props.firstCheck === 'stale' ? <Button type="button" kind="primary" disabled={busy || !!error} onClick={onOpenExample}>Run it again</Button>
           : (props.firstCheck === 'unknown' || ((props.firstCheck === 'passed' || props.firstCheck === 'failed') && !props.firstTestResult)) ? <Button type="button" kind="primary" disabled={busy || !!error || !props.onCheckFirstTest} onClick={props.onCheckFirstTest}>Check again</Button>
           : !props.firstCheck && <Button type="button" kind="primary" disabled={busy || !!error} onClick={onOpenExample}>Open your first agent</Button>}
@@ -159,11 +171,11 @@ export function SetupProgress(props: Props) {
     {workspaceReady && !guided && <WorkspaceInside id="setup-workspace-inside" memoryBytes={props.memoryBytes} freshDisabled={busy}
       onFresh={(props.ordinaryRecovery ?? !props.upgrade) ? props.onFreshWorkspace : undefined} />}
     {/* Guided, the instructions open here instead of in Designer, so reading them doesn't leave the first run. */}
-    {!failed && ready && !needsModel && guided && <GuidedInstructions disabled={busy || !!error} onOpen={onOpenExample} />}
+    {!failed && ready && !needsModel && guided && !props.job && <GuidedInstructions disabled={busy || !!error} onOpen={onOpenExample} />}
   </section>;
 }
 
-export function SetupSteps(props: Pick<Props, 'status' | 'busy' | 'stopping' | 'error' | 'modelState' | 'firstCheck' | 'initialAutomatic' | 'onRestart' | 'onCluster' | 'upgrade' | 'updating' | 'updateBlocked' | 'ordinaryRecovery' | 'onSetUpLater' | 'onFresh' | 'helpLines'> & { workspaceDetails?: ReactNode }) {
+export function SetupSteps(props: Pick<Props, 'status' | 'busy' | 'stopping' | 'error' | 'modelState' | 'firstCheck' | 'initialAutomatic' | 'onRestart' | 'onCluster' | 'upgrade' | 'updating' | 'updateBlocked' | 'ordinaryRecovery' | 'onSetUpLater' | 'onFresh' | 'helpLines' | 'job'> & { workspaceDetails?: ReactNode }) {
   const { status, busy, error, onRestart, onCluster, onSetUpLater } = props;
   const { view, failed, rows } = stepRows(props);
   const aiFailed = ['failed', 'resetFailed', 'removalFailed'].includes(props.modelState ?? 'idle');
@@ -171,9 +183,10 @@ export function SetupSteps(props: Pick<Props, 'status' | 'busy' | 'stopping' | '
       {rows.map(({ name, state, result }, index) => {
         return <li key={name} className={rowClass[state]} aria-current={!view.done && index + 1 === view.step && ['running', 'needs-you'].includes(state) ? 'step' : undefined}>
         <StatusIcon state={state} /><b>{name}</b><span className="step-result">{result}</span>
-        {index === 1 && props.workspaceDetails && <div className="step-more">{props.workspaceDetails}</div>}
-        {index === 2 && onSetUpLater && aiFailed && <div className="step-more workspace-step-actions guided-later-row"><SetUpLater onClick={onSetUpLater} /></div>}
-        {failed && (props.ordinaryRecovery ?? !props.upgrade) && index === 1 && <div className="step-more">
+        {/* A saved job's three rows start at the workspace, so its rows sit one place earlier. */}
+        {index === (props.job ? 0 : 1) && props.workspaceDetails && <div className="step-more">{props.workspaceDetails}</div>}
+        {index === (props.job ? 1 : 2) && onSetUpLater && aiFailed && <div className="step-more workspace-step-actions guided-later-row"><SetUpLater onClick={onSetUpLater} /></div>}
+        {failed && (props.ordinaryRecovery ?? !props.upgrade) && index === (props.job ? 0 : 1) && <div className="step-more">
           <Recovery key={status.localVmError} detail={status.localVmError} preflightFailure={status.preflightFailure} failure={status.workspaceFailure} disabled={busy || !!error} onRetry={onRestart} onCluster={onCluster} onSetUpLater={onSetUpLater} onFresh={props.onFresh} helpLines={props.helpLines} /></div>}
       </li>; })}
     </ol>;

@@ -102,7 +102,7 @@ describe these prompts.
 
 ## Set up and run the example
 
-1. Open **Clusters**. Choose **Get started** on the first visit, then
+1. Open **Clusters**. Choose **Start with an example** on the first visit, then
    **Set up** on **This computer** and **Continue**.
 2. Leave Bridge open while it downloads, verifies and installs the image,
    then starts the VM. You don't need to choose an image or download URL.

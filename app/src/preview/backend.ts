@@ -80,6 +80,10 @@ export const scenarios = {
   navTooOld: 'Navigator: workspace too old for the Navigator',
   noWorkspace: 'First run on a build without the local cluster',
   noWorkspaceChosen: 'A build without the local cluster, this computer chosen earlier',
+  jobSaved: 'First run: a job saved from Welcome, setup not started',
+  jobReady: 'First run: a saved job, the workspace ready and the AI connected',
+  jobReadyOld: 'As jobReady, on a workspace too old for the Navigator',
+  jobUnreadable: "A saved job Bridge can't read",
 } as const;
 export type Scenario = keyof typeof scenarios;
 type Gh = 'missing' | 'signedOut' | 'signedIn';
@@ -105,7 +109,8 @@ const copilotScenario = scenario.startsWith('copilot');
 const firstRun = scenario === 'firstDownloadFails' || scenario === 'firstCached' || scenario === 'firstTestFails' || scenario === 'firstTestStale' || scenario === 'firstTestUnknown' || copilotScenario;
 // noWorkspace…: a build without the local cluster (a Linux build) reports this computer as not integrated.
 const noWorkspace = scenario === 'noWorkspace' || scenario === 'noWorkspaceChosen';
-const fresh = scenario === 'noWorkspace' || scenario === 'fresh' || scenario === 'vmFailed' || scenario === 'ghMissing' || scenario === 'ghSignedOut' || scenario === 'memoryLow' || scenario === 'checkAtStart' || firstRun;
+// job…: a first job saved from Welcome is native intent, kept across launches until it is discarded.
+const fresh = scenario === 'jobSaved' || scenario === 'jobUnreadable' || scenario === 'noWorkspace' || scenario === 'fresh' || scenario === 'vmFailed' || scenario === 'ghMissing' || scenario === 'ghSignedOut' || scenario === 'memoryLow' || scenario === 'checkAtStart' || firstRun;
 // firstDownloadFails: the first download stops partway with a network failure; Try again then succeeds.
 let downloadFails = scenario === 'firstDownloadFails';
 let selected: 'localVm' | null = fresh ? null : 'localVm';
@@ -115,7 +120,7 @@ let startedAt: number | null = scenario === 'restart' || scenario === 'wsReinsta
 let reopened = scenario === 'restart';
 let stopped: 'cancelled' | 'closed' | null = null;
 const navScenario = scenario.startsWith('nav');
-let modelConnected = scenario === 'connected' || scenario === 'runFails' || scenario === 'clusterReady' || navScenario && scenario !== 'navNoModel';
+let modelConnected = scenario === 'jobReady' || scenario === 'jobReadyOld' || scenario === 'connected' || scenario === 'runFails' || scenario === 'clusterReady' || navScenario && scenario !== 'navNoModel';
 // Preview data only: an account's Copilot catalog as the AI card's picker shows it.
 const previewModels = [{ id: 'gpt-5.6-terra', name: 'GPT-5.6 Terra' }, { id: 'gpt-6.1-terra', name: 'GPT-6.1 Terra' }, { id: 'gpt-5.6-sol' }, { id: 'gpt-5.6-luna' }, { id: 'claude-sonnet-5.5' }, { id: 'gemini-4-neon' }, { id: 'gpt-4.1' }];
 const copilotModels = scenario === 'copilotNoModel' ? [] : scenario === 'copilotModelFallback' || scenario === 'copilotChoiceGone' ? previewModels.slice(1) : previewModels;
@@ -143,6 +148,18 @@ function digest(text: string) {
 }
 const uuid = (seed: string) => { const d = digest(seed); return `${d.slice(0, 8)}-${d.slice(8, 12)}-4${d.slice(13, 16)}-8${d.slice(17, 20)}-${d.slice(20, 32)}`; };
 const installation = uuid('installation');
+// The saved first job, as native keeps it: one at a time, or one it can't read, with the same refusals.
+let firstJob: { id: string; prompt: string; phase: 'setup' } | null = scenario === 'jobSaved' || scenario === 'jobReady' || scenario === 'jobReadyOld' ? { id: uuid('first-job'), prompt: 'Summarize https://example.com in three bullet points', phase: 'setup' } : null;
+let firstJobUnreadable: string | null = scenario === 'jobUnreadable' ? uuid('first-job-unreadable') : null;
+const withFirstJob = (value: unknown) => typeof value === 'object' && value !== null
+  ? { ...value, ...(firstJob ? { firstJob } : firstJobUnreadable ? { firstJobUnreadable } : {}) } : value;
+function beginFirstJob(args?: Record<string, unknown>) {
+  const prompt = typeof args?.prompt === 'string' ? args.prompt.replaceAll('\r\n', '\n').replaceAll('\r', '\n').trim() : '';
+  if (firstJobUnreadable || !jobPrompt(prompt)) throw 'The job could not be saved. Check the text and try again.';
+  if (firstJob) { if (firstJob.prompt !== prompt) throw 'The job could not be saved. Check the text and try again.'; return firstJob; }
+  firstJob = { id: uuid(`first-job-${prompt}`), prompt, phase: 'setup' };
+  return firstJob;
+}
 
 type Doc = { name: string; agent: string; tests: string };
 const docs = new Map<string, Doc>([[SAMPLE_DOCUMENT_ID, { name: 'web-reader', agent: agentSource, tests: testSource }]]);
@@ -227,6 +244,8 @@ function startJob(args?: Record<string, unknown>) {
   if (!(ready() && modelConnected)) throw 'Connect the AI before running the job.';
   const id = typeof args?.id === 'string' ? args.id : '';
   if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(id) || /^[0-]+$/.test(id) || docs.has(id) || id === SAMPLE_DOCUMENT_ID || id === NAVIGATOR_ID || !jobPrompt(args?.prompt)) throw 'The job is invalid.';
+  // Only the saved first job runs, by its own id and exact text, as native checks.
+  if (!firstJob || firstJob.id !== id || firstJob.prompt !== args?.prompt) throw 'The job is invalid.';
   const running = jobs.get(id);
   if (running && jobSnapshot(id, running).state === 'running') return jobSnapshot(id, running);
   const job = { startedAt: now(), cancelledAt: null, count: ++jobCount };
@@ -365,7 +384,7 @@ const navSeed: Partial<Record<Scenario, Turn[]>> = {
 const navTurns = navSeed[scenario];
 if (navTurns) chats.set(chatKey(NAVIGATOR_ID, ''), { versions: [navTurns], fresh: false });
 // navTooOld: the workspace on this computer predates the Navigator, so native sends it nothing.
-const tooOld = scenario === 'navTooOld';
+const tooOld = scenario === 'navTooOld' || scenario === 'jobReadyOld';
 function navigatorSnapshot(args?: Record<string, unknown>) {
   const place = placeOf(args);
   const thought = chats.get(chatKey(NAVIGATOR_ID, place))?.versions.some(version => version.length);
@@ -454,7 +473,7 @@ function clusterReply(command: string, args?: Record<string, unknown>): unknown 
 // Scenarios that open in states the ordinary walk can't reach. Replies come from ./fixtures; a command
 // a scenario doesn't own falls through to the ordinary script in handle().
 const unscripted = Symbol('unscripted');
-const added = !['fresh', 'ready', 'connected', 'restart', 'ghMissing', 'ghSignedOut', 'runFails', 'vmFailed', 'clusterReady', 'clusterContexts', 'wsStarting', 'wsReadyNoAi', 'wsReinstall', 'firstDownloadFails', 'firstCached', 'firstTestFails', 'firstTestStale', 'firstTestUnknown'].includes(scenario);
+const added = !['fresh', 'ready', 'connected', 'restart', 'ghMissing', 'ghSignedOut', 'runFails', 'vmFailed', 'clusterReady', 'clusterContexts', 'wsStarting', 'wsReadyNoAi', 'wsReinstall', 'firstDownloadFails', 'firstCached', 'firstTestFails', 'firstTestStale', 'firstTestUnknown', 'jobSaved', 'jobReady', 'jobReadyOld', 'jobUnreadable'].includes(scenario);
 const upgradeScenario = scenario === 'wsUpdate' || scenario === 'wsRestore' || scenario === 'wsRecovery';
 const sendScenario = ['sendBlocked', 'sendRunning', 'sendFailed', 'sendPassed', 'sendLocalFailed'].includes(scenario);
 const remoteScenario = sendScenario || scenario === 'clusterDenied' || scenario === 'clusterUnreachable';
@@ -781,6 +800,20 @@ async function scenarioReply(command: string, args?: Record<string, unknown>): P
 }
 
 async function handle(command: string, args?: Record<string, unknown>): Promise<unknown> {
+  switch (command) {
+    case 'first_job_begin': await wait(0.3); return beginFirstJob(args);
+    case 'first_job_discard':
+      if (!firstJob || args?.id !== firstJob.id) throw 'The saved job could not be discarded.';
+      firstJob = null; return null;
+    case 'first_job_discard_unreadable':
+      if (!firstJobUnreadable || args?.token !== firstJobUnreadable) throw 'The unreadable job could not be discarded.';
+      firstJobUnreadable = null; return null;
+  }
+  const reply = await commandReply(command, args);
+  // Every setup snapshot carries the saved job, as native attaches it to each.
+  return ['setup_status', 'setup_select_local', 'setup_cancel_local', 'setup_change_local'].includes(command) ? withFirstJob(reply) : reply;
+}
+async function commandReply(command: string, args?: Record<string, unknown>): Promise<unknown> {
   if (scenario === 'clusterReady') {
     const reply = clusterReply(command, args);
     if (reply !== undefined) return reply;
@@ -932,6 +965,8 @@ export function installPreview() {
     if (!fresh) localStorage.setItem('bridge.welcomeSeen.v1', '1');
     // wsStarting and wsReadyNoAi are a first setup still under way, so their first test is still pending.
     if (!fresh) localStorage.setItem('bridge.firstTest.v1', scenario === 'wsStarting' || scenario === 'wsReadyNoAi' || scenario === 'wsReinstall' ? 'pending' : 'attempted');
+    // A saved job's setup reopened before the person left the guided first run is still guided, as saving it set Welcome seen.
+    if (scenario.startsWith('job')) { localStorage.setItem('bridge.welcomeSeen.v1', '1'); localStorage.setItem('bridge.firstRun.v1', 'active'); }
   } catch { /* Storage is optional in the preview. */ }
   (globalThis as { isTauri?: boolean }).isTauri = true;
   mockWindows('main');

@@ -22,8 +22,12 @@ export function finishGuidedFirstRun() {
 }
 
 export const guidedSteps = ['Set up', 'Connect AI', 'Try it'] as const;
-// Setup's four stages map onto three guided steps: choosing and starting the workspace are one.
-export function guidedStep(setupStep: number, done: boolean): number {
+// With a saved first job the last step is that job, not the example's first test.
+export const guidedJobSteps = ['Set up', 'Connect AI', 'Run your job'] as const;
+// Setup's four stages map onto three guided steps: choosing and starting the workspace are one. A saved first job
+// already counts three: setting up, connecting the AI and running the job.
+export function guidedStep(setupStep: number, done: boolean, job = false): number {
   if (done) return guidedSteps.length;
+  if (job) return Math.min(2, Math.max(0, setupStep - 1));
   return setupStep >= 4 ? 2 : setupStep === 3 ? 1 : 0;
 }

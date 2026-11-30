@@ -25,7 +25,7 @@ function native(status: object = { selected: null, localVm: 'idle', model: 'lock
 }
 async function open() {
   const user = userEvent.setup(); render(<App />);
-  await user.click(await screen.findByRole('button', { name: 'Get started' }));
+  await user.click(await screen.findByRole('button', { name: 'Start with an example' }));
   await user.click(await screen.findByRole('button', { name: 'Add a cluster' }));
   await screen.findByRole('button', { name: 'kubectl context' });
   return user;
@@ -142,7 +142,7 @@ test('a selected unavailable workspace can choose a cluster without resetting it
   const ipc = native({ selected: 'localVm', localVm: 'notIntegrated', model: 'locked' });
   const user = userEvent.setup(); render(<App />);
   // The earlier choice chooses nothing on this build, so Bridge opens as nothing is set up, and Clusters on its list.
-  await user.click(await screen.findByRole('button', { name: 'Get started' }));
+  await user.click(await screen.findByRole('button', { name: 'I already run Orka on a cluster' }));
   expect(screen.queryByRole('region', { name: 'Workspace setup' })).toBeNull();
   await user.click(await screen.findByRole('button', { name: 'Add a cluster' }));
   expect(await screen.findByRole('button', { name: 'kubectl context' })).toBeTruthy();

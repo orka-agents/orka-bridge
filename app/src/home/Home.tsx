@@ -31,6 +31,8 @@ type Props = {
   onManageClusters?: () => void;
   /** A cluster connected in this run that the Navigator can switch to, when this computer can't run it. */
   switchTo?: { name: string; choose: () => void };
+  /** Text to place in the message box once, unsent, such as a saved first job; a new id places it again. */
+  draft?: { id: number; text: string };
 };
 
 const starters: { label: string; message: string }[] = [
@@ -162,7 +164,7 @@ const heldCopy: Partial<Record<ChatSnapshot['state'], [string, string]>> = {
 };
 const accessLostCopy = ['Access to the selected cluster needs reconnecting.', 'Reconnect it in Clusters to see the Navigator’s answer. Nothing was created or changed.'] as const;
 
-function Navigator({ active, revision, gate, onOpenPage, onOpenAgent, onAgentCreated, blockedFor, switchTo }: Props) {
+function Navigator({ active, revision, gate, onOpenPage, onOpenAgent, onAgentCreated, blockedFor, switchTo, draft: placedDraft }: Props) {
   const place = gate.kind === 'ready' ? gate.place : undefined;
   const fieldId = useId();
   const field = useRef<HTMLTextAreaElement>(null);
@@ -182,6 +184,14 @@ function Navigator({ active, revision, gate, onOpenPage, onOpenAgent, onAgentCre
   const { snapshot, draft, setDraft, error, readError, command, awaitingTurn, pending, failed, act } = useTurn(NAVIGATOR_ID, undefined,
     { call, errors: navigatorErrors, place: place && { targetId: place.targetId, providerId: place.providerId } });
   const conversation = useConversation();
+  // A draft handed over is only placed in the box: the person reads it and presses Send.
+  const placed = useRef<number>(undefined);
+  useEffect(() => {
+    if (!placedDraft || placed.current === placedDraft.id) return;
+    placed.current = placedDraft.id;
+    setDraft(placedDraft.text);
+    field.current?.focus();
+  }, [placedDraft, setDraft]);
   // Saved agents, for the task card's choices. Unreadable means none to offer.
   const [agents, setAgents] = useState<AgentEntry[]>([]);
   useEffect(() => {

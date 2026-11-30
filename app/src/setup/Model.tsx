@@ -31,8 +31,8 @@ function preflightStep(error: ModelFailure, hasSignIn: boolean): { summary: stri
 // `helpLines` are further finite lines for help, such as a fresh workspace's outcome.
 // `onFreshWorkspace` asks for Start a fresh workspace, the way out when the workspace refuses cleanup;
 // `freshBlocked` is native's reason it can't start, and then the card keeps its own retry instead.
-export default function Model({ title = 'Connect the AI', enabled, queueable = false, paused = false, away = false, primary = true, changeRequest = 0, sharedConnection = false, recoveryTarget, choiceTarget, inline = false, onPlaceCard = false, setupCard = false, diagnostic, helpLines, onState, onSettled, onConnectRequest, onFreshWorkspace, freshBlocked }: {
-  sharedConnection?: boolean; title?: string; choiceTarget?: HTMLElement | null; inline?: boolean; setupCard?: boolean; diagnostic?: string | null; helpLines?: string[]; onFreshWorkspace?: () => void; freshBlocked?: FreshRefusal;
+export default function Model({ title = 'Connect the AI', enabled, queueable = false, paused = false, away = false, primary = true, changeRequest = 0, sharedConnection = false, recoveryTarget, choiceTarget, inline = false, onPlaceCard = false, setupCard = false, connectStep = 3, diagnostic, helpLines, onState, onSettled, onConnectRequest, onFreshWorkspace, freshBlocked }: {
+  sharedConnection?: boolean; title?: string; choiceTarget?: HTMLElement | null; inline?: boolean; setupCard?: boolean; connectStep?: number; diagnostic?: string | null; helpLines?: string[]; onFreshWorkspace?: () => void; freshBlocked?: FreshRefusal;
   enabled: boolean; queueable?: boolean; paused?: boolean; away?: boolean; primary?: boolean; changeRequest?: number; recoveryTarget?: HTMLElement | null; onPlaceCard?: boolean; onState?: (state: ModelState) => void; onSettled?: () => void; onConnectRequest?: () => void;
 }) {
   // In-memory consent only. It never carries a credential and is consumed once.
@@ -440,7 +440,7 @@ export default function Model({ title = 'Connect the AI', enabled, queueable = f
   const content = <section ref={root} className={portaled || compact && choiceTarget ? 'setup-model' : `card setup-model${compact ? ' model-compact' : setupCard && !ready ? ' model-connect' : ''}`} aria-labelledby="model-title" aria-busy={!!busy} onFocusCapture={() => { focusWithin.current = true; }} onBlurCapture={event => { if (event.relatedTarget) focusWithin.current = !!root.current?.contains(event.relatedTarget); }} onKeyDown={event => { if (event.key === 'Escape' && !busy && (changing || confirmRemoval || compact && expanded)) { event.stopPropagation(); closeChange(); } }}>
     <div className={compact ? 'model-inline-head' : 'steps-head'}>
       <h2 id="model-title" ref={heading} tabIndex={-1} className={compact ? 'sr-only' : undefined}>{headTitle}</h2>
-      {compact && <span role="status" aria-atomic="true"><b>{keyMode ? 'Your own API key' : 'GitHub Copilot'}</b>{queued ? ', connects when the workspace is ready' : ', connect at step 3'}</span>}
+      {compact && <span role="status" aria-atomic="true"><b>{keyMode ? 'Your own API key' : 'GitHub Copilot'}</b>{queued ? ', connects when the workspace is ready' : `, connect at step ${connectStep}`}</span>}
       {ready && <div ref={status} role="status" tabIndex={-1} className="model-state"><StatusPill state="passed">Connected</StatusPill></div>}
       {headBusy && !ready && <div ref={status} tabIndex={-1} className="model-state"><StatusPill state="running">{busy === 'remove' ? 'Removing' : keyMode ? 'Checking' : 'Connecting'}</StatusPill></div>}
       {ownCard && connectFailed && !busy && <StatusPill state="needs-you">Needs you</StatusPill>}

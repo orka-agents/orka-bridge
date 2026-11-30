@@ -300,9 +300,9 @@ function Find-ReadyClusters {
         [NativeWalk]::SetForegroundWindow($script:hwnd) | Out-Null
     }
     # Nothing is set up, so Bridge opens on Welcome in the guided first run, which has no sidebar:
-    # its Get started is then the ready control, and pressing it leads to the same Places.
+    # its Start with an example is then the ready control, and pressing it leads to the same Places.
     $control = Find-Control $script:window 'Clusters' $button
-    if (!$control) { $control = Find-Control $script:window 'Get started' $button }
+    if (!$control) { $control = Find-Control $script:window 'Start with an example' $button }
     $control
 }
 function Find-TrayPoint($Root, [string]$Label) {
@@ -445,8 +445,8 @@ try {
         Press $clusters
         Save-BrowserDiagnostics 'loaded'
         # The dark walk reuses the light walk's profile, so the welcome may already be dismissed.
-        Wait-For 'Welcome or Places did not appear' { (Find-Control $script:window 'Get started' $button) -or (Find-Action $script:window 'Set up') } | Out-Null
-        $start = Find-Control $script:window 'Get started' $button
+        Wait-For 'Welcome or Places did not appear' { (Find-Control $script:window 'Start with an example' $button) -or (Find-Action $script:window 'Set up') } | Out-Null
+        $start = Find-Control $script:window 'Start with an example' $button
         if ($start) { Press $start }
         # Places owns the local entry: this computer's Set up action beside an empty cluster list.
         $setUp = Wait-For 'Set up action missing on Places' { $control = Find-Action $script:window 'Set up'; if ($control -and $control.Current.IsEnabled -and ((Get-UiNames $script:window) -match 'No other clusters added yet')) { $control } }

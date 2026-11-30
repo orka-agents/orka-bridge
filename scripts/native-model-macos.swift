@@ -1850,7 +1850,7 @@ if scope == .destinationsWorkspace {
     // Fresh defaults: selected/ready local workspace, no installing/returning reset.
     localSize(1280, 800)
     press("Clusters")
-    if anyButton("Get started") { press("Get started") }
+    if anyButton("Start with an example") { press("Start with an example") }
     if !anyButton("Add a cluster") { press("Clusters") }
     waitForButton("Add a cluster")
     require(!FileManager.default.fileExists(atPath: setupProgress.path), "Allocated bootstrap must not write setup progress before its journey")

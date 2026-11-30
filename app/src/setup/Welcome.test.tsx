@@ -1,25 +1,47 @@
 import { noUpgrade } from './test-upgrade';
 import { openLocalSetup } from './test-navigation';
 import { clearMocks, mockIPC } from '@tauri-apps/api/mocks';
-import { cleanup, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import App from '../App';
+import SetupHarness from './SetupHarness';
 
 const preference = 'bridge.welcomeSeen.v1';
 const unselected = { selected: null, localVm: 'idle', model: 'locked' };
+const jobId = '12345678-1234-4abc-8def-123456789abc';
+const headline = 'What do you want done?';
 const requirements = { memoryBytes: 6442450944, stateDiskBytes: 34359738368, downloadBytes: 2800000000, setupDiskBytes: null, freeDiskBytes: null, readySeconds: null };
 function native(initial: object = unselected, sizing: unknown = requirements) {
   vi.stubGlobal('isTauri', true);
   let status = initial;
-  const ipc = vi.fn((command: string) => {
+  const ipc = vi.fn((command: string, args?: unknown) => {
     if (command === 'workspace_upgrade_status') return noUpgrade;
     if (command === 'setup_status') return status;
     if (command === 'setup_requirements') return sizing;
+    if (command === 'first_job_begin') {
+      const prompt = String(typeof args === 'object' && args !== null && !Array.isArray(args) && 'prompt' in args ? args.prompt : '');
+      const existing = 'firstJob' in status ? status.firstJob as { prompt: string } : undefined;
+      if (existing && existing.prompt !== prompt) throw Error('different job');
+      const job = existing ?? { id: jobId, prompt, phase: 'setup' };
+      status = { ...status, firstJob: job };
+      return job;
+    }
+    if (command === 'first_job_discard') {
+      status = { ...status };
+      delete (status as { firstJob?: unknown }).firstJob;
+      return;
+    }
+    if (command === 'first_job_discard_unreadable') {
+      status = { ...status };
+      delete (status as { firstJobUnreadable?: unknown }).firstJobUnreadable;
+      return;
+    }
     if (command === 'setup_select_local') {
-      status = { selected: 'localVm', localVm: 'starting', model: 'locked' };
+      status = { ...status, selected: 'localVm', localVm: 'starting', model: 'locked' };
       return status;
     }
+    if (command === 'setup_connect_model') return { ready: true, connection: { kind: 'copilot', model: 'gpt-5.6-terra' } };
     throw new Error('Unsupported command');
   });
   mockIPC(ipc);
@@ -28,23 +50,24 @@ function native(initial: object = unselected, sizing: unknown = requirements) {
 beforeEach(() => { localStorage.clear(); });
 afterEach(() => { cleanup(); clearMocks(); vi.restoreAllMocks(); vi.unstubAllGlobals(); localStorage.clear(); });
 
-test('Get started remembers the welcome without starting a workspace, including on remount', async () => {
+test('Start with an example remembers the welcome without starting a workspace, including on remount', async () => {
   const ipc = native(); const user = userEvent.setup(); const first = render(<App />);
-  expect(await screen.findByRole('heading', { name: 'Your agents. Your models. Your keys. Your cluster.' })).toBeTruthy();
-  expect(screen.getByText("Build and test an agent on this computer, then send the same agent to your team's Orka cluster.")).toBeTruthy();
+  expect(await screen.findByRole('heading', { name: headline })).toBeTruthy();
   await waitFor(() => expect(document.querySelector('#tab-status-Overview')?.textContent).toBe(''));
-  expect(screen.getByText('Write it')).toBeTruthy();
-  expect(screen.getByText('Test it')).toBeTruthy();
-  expect(screen.getByText('Share it')).toBeTruthy();
-  expect(screen.getByText('Mostly a 2.8 GB download').parentElement).toBe(screen.getByRole('button', { name: 'Get started' }).parentElement);
-  expect(screen.getByText("Send it to your team's cluster (preview).")).toBeTruthy();
-  await user.click(screen.getByRole('button', { name: 'Get started' }));
+  // The job leads; the way in without typing sits beside the setup time.
+  expect(screen.getByRole('button', { name: 'Save job and set up' }).classList.contains('button-primary')).toBe(true);
+  expect(screen.getByText('Mostly a 2.8 GB download').parentElement).toBe(screen.getByRole('button', { name: 'Start with an example' }).parentElement);
+  const journey = screen.getByRole('list', { name: 'What happens next' });
+  expect([...journey.querySelectorAll('b')].map(step => step.textContent)).toEqual(['Set up', 'Connect AI', 'Run your job']);
+  expect(screen.queryByText('Write it')).toBeNull();
+  expect(screen.getByText('NOTHING LEAVES THIS COMPUTER DURING SETUP. NO ACCOUNT IS CREATED.')).toBeTruthy();
+  await user.click(screen.getByRole('button', { name: 'Start with an example' }));
   const heading = await screen.findByRole('heading', { name: 'Clusters' });
   expect(document.activeElement).toBe(heading);
   expect(localStorage.getItem(preference)).toBe('1');
   first.unmount(); render(<App />);
   expect(await screen.findByRole('button', { name: 'Set up' })).toBeTruthy();
-  expect(screen.queryByRole('button', { name: 'Get started' })).toBeNull();
+  expect(screen.queryByRole('button', { name: 'Start with an example' })).toBeNull();
   expect(ipc.mock.calls.some(([command]) => command === 'setup_select_local')).toBe(false);
 });
 
@@ -52,37 +75,35 @@ test('a download already on this computer reads as already downloaded on Welcome
   native({ ...unselected, workspaceFreshPlan: { image: { kind: 'cached' } } }); const user = userEvent.setup(); render(<App />);
   expect(await screen.findByText('Already downloaded')).toBeTruthy();
   expect(screen.queryByText(/Mostly a/)).toBeNull();
-  await user.click(screen.getByRole('button', { name: 'Get started' }));
+  await user.click(screen.getByRole('button', { name: 'Start with an example' }));
   await user.click(await screen.findByRole('button', { name: 'Set up' }));
   expect(await screen.findByText((_, node) => node?.tagName === 'P' && node.textContent === 'Already downloaded. Needs virtualization and 6.4 GB of memory.')).toBeTruthy();
 });
 
-test('welcome chrome advances only after Get started, including with denied preference storage', async () => {
+test('welcome chrome advances only after Start with an example, including with denied preference storage', async () => {
   native(); vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new DOMException('Denied', 'SecurityError'); });
   const user = userEvent.setup(); render(<App />);
   expect(await within(screen.getByRole('navigation')).findByText('Start here')).toBeTruthy();
   expect(within(screen.getByRole('contentinfo')).getByText('Nothing is set up yet')).toBeTruthy();
-  await user.click(screen.getByRole('button', { name: 'Get started' }));
+  await user.click(screen.getByRole('button', { name: 'Start with an example' }));
   expect(within(screen.getByRole('navigation')).getByText('Choose where agents run')).toBeTruthy();
   await user.click(screen.getByRole('button', { name: 'Designer' }));
   expect(document.querySelectorAll('#page-title')).toHaveLength(1);
   await user.click(screen.getByRole('button', { name: 'Clusters' }));
   expect(await screen.findByRole('button', { name: 'Set up' })).toBeTruthy();
-  expect(screen.queryByRole('button', { name: 'Get started' })).toBeNull();
+  expect(screen.queryByRole('button', { name: 'Start with an example' })).toBeNull();
 });
 
 test('a saved native choice skips welcome even without a renderer preference', async () => {
   const ipc = native({ selected: 'localVm', localVm: 'starting', model: 'locked' }); render(<App />);
   expect(await screen.findByText('Starting the workspace…')).toBeTruthy();
-  expect(screen.queryByRole('button', { name: 'Get started' })).toBeNull();
+  expect(screen.queryByRole('button', { name: 'Start with an example' })).toBeNull();
   expect(ipc.mock.calls.some(([command]) => command === 'setup_select_local')).toBe(false);
 });
 
-test('someone who already runs Orka reaches their cluster from the screen after Welcome, without starting a local workspace', async () => {
+test('someone who already runs Orka reaches their cluster from Welcome, without starting a local workspace', async () => {
   const ipc = native(); const user = userEvent.setup(); render(<App />);
-  await user.click(await screen.findByRole('button', { name: 'Get started' }));
-  expect(screen.queryByRole('button', { name: 'I already run Orka on a cluster' })).toBeNull();
-  await user.click(await screen.findByRole('button', { name: 'Add a cluster' }));
+  await user.click(await screen.findByRole('button', { name: 'I already run Orka on a cluster' }));
   expect(await screen.findByRole('button', { name: 'kubectl context' })).toBeTruthy();
   expect(ipc.mock.calls.some(([command]) => command === 'setup_select_local')).toBe(false);
 });
@@ -128,15 +149,19 @@ test('debug requirements without a download retain RAM checks and disk facts wit
   await waitFor(() => expect(screen.getByRole('button', { name: 'Continue' }).matches(':disabled')).toBe(false));
 });
 
-test('release welcome exposes unavailability before Get started without replacing the workflow copy', async () => {
+test('release welcome exposes unavailability before job submission and keeps the cluster route', async () => {
   const ipc = native({ ...unselected, localVm: 'notIntegrated' }, null); render(<App />);
-  expect(await screen.findByRole('button', { name: 'Get started' })).toBeTruthy();
+  expect(await screen.findByRole('button', { name: 'Save job and set up' })).toBeTruthy();
+  // No job can start here, and Welcome says so plainly; the cluster is the way on.
+  expect(screen.getByRole('button', { name: 'Save job and set up' }).matches(':disabled')).toBe(true);
+  expect(screen.getByRole('textbox', { name: headline }).matches(':disabled')).toBe(true);
+  expect(screen.getByText("A job can't be started on this computer on this build.")).toBeTruthy();
   expect(screen.getByText("This build can't run agents here. Next, you connect a cluster you already have.")).toBeTruthy();
-  // The lede doesn't promise tests on this computer either.
-  expect(screen.getByText("Build an agent on this computer, then test it and run it on your team's Orka cluster.")).toBeTruthy();
+  expect(screen.getByRole('button', { name: 'I already run Orka on a cluster' }).classList.contains('button-secondary')).toBe(true);
+  expect(screen.queryByRole('button', { name: 'Start with an example' })).toBeNull();
   // Nothing is downloaded here, so no download line contradicts it.
   expect(screen.queryByText(/Mostly a/)).toBeNull();
-  expect(screen.getByText('Share it')).toBeTruthy();
+  expect(screen.getByText('Run your job')).toBeTruthy();
   expect(ipc.mock.calls.some(([command]) => command === 'setup_select_local')).toBe(false);
 });
 
@@ -149,7 +174,7 @@ test('release-unavailable setup stays explicit and does not invent requirements'
 test.each(['getItem', 'setItem'] as const)('denied preference %s does not prevent setup', async method => {
   native(); vi.spyOn(Storage.prototype, method).mockImplementation(() => { throw new DOMException('Denied', 'SecurityError'); });
   const user = userEvent.setup(); render(<App />);
-  await user.click(await screen.findByRole('button', { name: 'Get started' }));
+  await user.click(await screen.findByRole('button', { name: 'Start with an example' }));
   expect(await screen.findByRole('button', { name: 'Set up' })).toBeTruthy();
 });
 
@@ -181,7 +206,7 @@ test('an unseen welcome cannot hide a failed status read or overwrite its prefer
     : command === 'setup_requirements' ? requirements : Promise.reject({ kind: 'unavailable' }));
   mockIPC(ipc); const user = userEvent.setup(); render(<App />);
   expect(await screen.findByRole('alert')).toBeTruthy();
-  expect(screen.queryByRole('button', { name: 'Get started' })).toBeNull();
+  expect(screen.queryByRole('button', { name: 'Start with an example' })).toBeNull();
   expect(localStorage.getItem(preference)).toBeNull();
   failed = false;
   await user.click(screen.getByRole('button', { name: 'Check again' }));
@@ -196,10 +221,10 @@ test('a delayed initial status cannot flash welcome over an existing workspace',
   mockIPC(command => command === 'workspace_upgrade_status' ? noUpgrade : command === 'setup_status' ? new Promise(resolve => { complete = resolve; })
     : command === 'setup_requirements' ? requirements : Promise.reject({ kind: 'unavailable' }));
   render(<App />);
-  expect(screen.queryByRole('button', { name: 'Get started' })).toBeNull();
+  expect(screen.queryByRole('button', { name: 'Start with an example' })).toBeNull();
   complete({ selected: 'localVm', localVm: 'starting', model: 'locked' });
   await waitFor(() => expect(screen.getByText('Starting the workspace…')).toBeTruthy());
-  expect(screen.queryByRole('button', { name: 'Get started' })).toBeNull();
+  expect(screen.queryByRole('button', { name: 'Start with an example' })).toBeNull();
 });
 
 // Launch: Welcome whenever nothing is set up; Home once something is.
@@ -221,27 +246,28 @@ const current = () => document.querySelector('.page-tab[aria-current="page"]')?.
 
 test('a computer that dismissed Welcome before but set nothing up opens on Welcome again', async () => {
   localStorage.setItem(preference, '1'); launch(unselected); render(<App />);
-  expect(await screen.findByRole('heading', { name: 'Your agents. Your models. Your keys. Your cluster.' })).toBeTruthy();
+  expect(await screen.findByRole('heading', { name: headline })).toBeTruthy();
+  expect(screen.getByRole('textbox', { name: headline })).toBeTruthy();
   expect(current()).toBe('Clusters');
   expect(await within(screen.getByRole('navigation')).findByText('Start here')).toBeTruthy();
   expect(within(screen.getByRole('contentinfo')).getByText('Nothing is set up yet')).toBeTruthy();
 });
 
-test.each(['Get started'])('%s dismisses Welcome for the rest of the run', async name => {
+test.each(['Start with an example'])('%s dismisses Welcome for the rest of the run', async name => {
   localStorage.setItem(preference, '1'); launch(unselected); const user = userEvent.setup(); render(<App />);
   await user.click(await screen.findByRole('button', { name }));
   await user.click(screen.getByRole('button', { name: 'Overview' }));
   await user.click(screen.getByRole('button', { name: 'Clusters' }));
-  if (name !== 'Get started') await user.click(await screen.findByRole('button', { name: 'Back to clusters' }));
+  if (name !== 'Start with an example') await user.click(await screen.findByRole('button', { name: 'Back to clusters' }));
   expect(await screen.findByRole('button', { name: 'Set up' })).toBeTruthy();
-  expect(screen.queryByRole('button', { name: 'Get started' })).toBeNull();
+  expect(screen.queryByRole('button', { name: 'Start with an example' })).toBeNull();
   expect(localStorage.getItem(preference)).toBe('1');
 });
 
 test('an unreadable cluster list falls back to the stored dismissal', async () => {
   localStorage.setItem(preference, '1'); native(); render(<App />);
   expect(await screen.findByRole('button', { name: 'Set up' })).toBeTruthy();
-  expect(screen.queryByRole('button', { name: 'Get started' })).toBeNull();
+  expect(screen.queryByRole('button', { name: 'Start with an example' })).toBeNull();
   expect(current()).toBe('Clusters');
 });
 
@@ -256,14 +282,14 @@ test('a finished workspace opens on Home without first showing the Clusters list
   finish(noUpgrade);
   expect(await screen.findByRole('region', { name: 'What do you want done?' })).toBeTruthy();
   expect(current()).toBe('Home');
-  expect(screen.queryByRole('button', { name: 'Get started' })).toBeNull();
+  expect(screen.queryByRole('button', { name: 'Start with an example' })).toBeNull();
 });
 
 test('a remembered cluster without a local workspace opens on Home, even with fresh storage', async () => {
   launch(unselected, [team]); render(<App />);
   expect(await screen.findByRole('region', { name: 'What do you want done?' })).toBeTruthy();
   expect(current()).toBe('Home');
-  expect(screen.queryByRole('button', { name: 'Get started' })).toBeNull();
+  expect(screen.queryByRole('button', { name: 'Start with an example' })).toBeNull();
 });
 
 test.each([
@@ -276,7 +302,7 @@ test.each([
   await waitFor(() => expect(screen.queryByText('Checking the workspace…', { selector: 'main p' })).toBeNull());
   await new Promise(resolve => setTimeout(resolve, 50));
   expect(current()).toBe('Clusters');
-  expect(screen.queryByRole('button', { name: 'Get started' })).toBeNull();
+  expect(screen.queryByRole('button', { name: 'Start with an example' })).toBeNull();
 });
 
 test('a page chosen before the launch reads finish is kept', async () => {
@@ -294,7 +320,7 @@ const measuredMac = { memoryBytes: 6442450944, stateDiskBytes: 34359738368, down
 test('a measured image shows its setup time on Welcome and its free and kept disk on the choice', async () => {
   native(unselected, measuredMac); render(<App />);
   expect(await screen.findByText('Mostly a 2.4 GB download, then about 2 minutes to start')).toBeTruthy();
-  await userEvent.setup().click(screen.getByRole('button', { name: 'Get started' }));
+  await userEvent.setup().click(screen.getByRole('button', { name: 'Start with an example' }));
   await openLocalSetup();
   expect(await screen.findByText((_, node) => node?.tagName === 'P' && node.textContent === 'Downloads about 2.4 GB. Needs virtualization, 6.4 GB of memory and 24.3 GB of free disk.')).toBeTruthy();
   await userEvent.setup().click(screen.getByRole('button', { name: "What's inside" }));
@@ -307,4 +333,212 @@ test('Welcome claims no time or size it was not given', async () => {
   native(unselected, null); render(<App />);
   expect(await screen.findByText('Mostly a download')).toBeTruthy();
   expect(document.body.textContent).not.toMatch(/minute|\d GB/);
+});
+
+// Main's job-first setup: a job saved on Welcome is native intent that starts setup on this computer and waits there.
+test('job intake saves native intent before setup and restores it without the renderer preference', async () => {
+  const ipc = native(); const user = userEvent.setup(); const first = render(<App />);
+  expect(await screen.findByRole('heading', { name: headline })).toBeTruthy();
+  const journey = screen.getByRole('list', { name: 'What happens next' });
+  expect(within(journey).getByText('The run screen is being added separately.')).toBeTruthy();
+  expect(journey.textContent).not.toMatch(/\bruntime\b/i);
+  // The guided first run keeps its own chrome: the steps in the title bar and no sidebar.
+  expect(document.querySelector('.app-shell')?.classList.contains('guided')).toBe(true);
+  expect(within(screen.getByRole('list', { name: 'Setup progress' })).getByText('Try it')).toBeTruthy();
+  const field = screen.getByRole('textbox', { name: headline });
+  const submit = screen.getByRole('button', { name: 'Save job and set up' });
+  expect(submit.matches(':disabled')).toBe(true);
+  await user.type(field, 'Summarize the release notes');
+  await user.click(submit);
+  const heading = await screen.findByRole('heading', { name: 'Getting your workspace ready' });
+  expect(document.activeElement).toBe(heading);
+  expect(screen.getByText('Summarize the release notes')).toBeTruthy();
+  // With a job saved, the last guided step is that job.
+  expect(within(screen.getByRole('list', { name: 'Setup progress' })).getByText('Run your job')).toBeTruthy();
+  expect(localStorage.getItem(preference)).toBe('1');
+  expect(ipc.mock.calls.some(([command]) => command === 'setup_select_local')).toBe(false);
+  localStorage.clear(); first.unmount(); render(<App />);
+  expect(await screen.findByRole('heading', { name: 'Getting your workspace ready' })).toBeTruthy();
+  expect(screen.getByText('Summarize the release notes')).toBeTruthy();
+  expect(screen.queryByRole('heading', { name: headline })).toBeNull();
+  expect(ipc.mock.calls.filter(([command]) => command === 'first_job_begin')).toHaveLength(1);
+  expect(ipc.mock.calls.some(([command]) => command === 'setup_select_local')).toBe(false);
+});
+
+test('starter jobs fill and focus the box without saving or starting anything', async () => {
+  const ipc = native(); const user = userEvent.setup(); render(<App />);
+  await screen.findByRole('heading', { name: headline });
+  await user.click(screen.getByRole('button', { name: 'Compare two approaches' }));
+  const field = screen.getByRole<HTMLTextAreaElement>('textbox', { name: headline });
+  expect(field.value).toBe('Compare two approaches');
+  expect(document.activeElement).toBe(field);
+  expect(screen.getByRole('button', { name: 'Save job and set up' }).matches(':disabled')).toBe(false);
+  expect(ipc.mock.calls.some(([command]) => ['first_job_begin', 'setup_select_local'].includes(command))).toBe(false);
+});
+
+test('job setup keeps preflight authoritative and never arms the bundled first test', async () => {
+  const ipc = native(); const user = userEvent.setup(); render(<App />);
+  await user.type(await screen.findByRole('textbox', { name: headline }), 'Summarize https://example.com');
+  await user.click(screen.getByRole('button', { name: 'Save job and set up' }));
+  expect(await screen.findByRole('group', { name: 'Local workspace' })).toBeTruthy();
+  expect(screen.getByText('Job saved; setup comes first')).toBeTruthy();
+  expect(screen.queryByRole('radio', { name: 'On a cluster you already have' })).toBeNull();
+  expect(screen.getByRole('region', { name: 'Computer requirements' })).toBeTruthy();
+  const next = screen.getByRole('button', { name: 'Continue setup' });
+  await waitFor(() => expect(next.matches(':disabled')).toBe(false));
+  expect(localStorage.getItem('bridge.firstTest.v1')).toBeNull();
+  await user.click(next);
+  const steps = await screen.findByRole('list', { name: 'Setup steps' });
+  expect(within(steps).getAllByRole('listitem').map(row => row.querySelector('b')?.textContent)).toEqual(['Set up', 'Connect the AI', 'Run your job']);
+  expect(within(screen.getByRole('navigation')).getByText('Setting up, step 1 of 3')).toBeTruthy();
+  expect(screen.queryByRole('region', { name: 'Meet your first agent' })).toBeNull();
+  expect(localStorage.getItem('bridge.firstTest.v1')).toBeNull();
+  expect(ipc.mock.calls.filter(([command]) => command === 'setup_select_local')).toHaveLength(1);
+  expect(ipc.mock.calls.some(([command]) => ['setup_example', 'agent_run', 'job_run_start'].includes(command))).toBe(false);
+});
+
+test('a failed native save keeps the typed job and starts no setup side effect', async () => {
+  const ipc = native(); mockIPC((command, args) => command === 'first_job_begin' ? Promise.reject('PRIVATE_PATH') : ipc(command, args));
+  const user = userEvent.setup(); render(<App />);
+  const field = await screen.findByRole<HTMLTextAreaElement>('textbox', { name: headline });
+  await user.type(field, 'Keep this exact draft');
+  await user.click(screen.getByRole('button', { name: 'Save job and set up' }));
+  expect((await screen.findByRole('alert')).textContent).toBe('The job could not be saved. Check the text and try again.');
+  expect(field.value).toBe('Keep this exact draft');
+  expect(document.activeElement).toBe(field);
+  expect(document.body.textContent).not.toContain('PRIVATE_PATH');
+  expect(ipc.mock.calls.some(([command]) => command === 'setup_select_local')).toBe(false);
+});
+
+test('oversized UTF-8 input is explained before native save', async () => {
+  const ipc = native(); const user = userEvent.setup(); render(<App />);
+  const field = await screen.findByRole<HTMLTextAreaElement>('textbox', { name: headline });
+  fireEvent.change(field, { target: { value: '界'.repeat(3000) } });
+  await user.click(screen.getByRole('button', { name: 'Save job and set up' }));
+  expect((await screen.findByRole('alert')).textContent).toBe('This job is too long. Shorten it to 8,192 bytes or less.');
+  expect(field.getAttribute('aria-invalid')).toBe('true');
+  expect(document.activeElement).toBe(field);
+  expect(ipc.mock.calls.some(([command]) => command === 'first_job_begin')).toBe(false);
+});
+
+test('discard removes only the saved job and returns to intake without changing the workspace', async () => {
+  const firstJob = { id: jobId, prompt: 'A saved job', phase: 'setup' };
+  const ipc = native({ ...unselected, firstJob }); const user = userEvent.setup(); render(<App />);
+  expect(await screen.findByText('A saved job')).toBeTruthy();
+  await user.click(screen.getByRole('button', { name: 'Discard job' }));
+  expect(await screen.findByRole('heading', { name: headline })).toBeTruthy();
+  expect(screen.getByRole('button', { name: 'Save job and set up' }).matches(':disabled')).toBe(true);
+  expect(screen.queryByText('A saved job')).toBeNull();
+  expect(ipc.mock.calls.filter(([command]) => command === 'first_job_discard')).toEqual([['first_job_discard', { id: jobId }]]);
+  expect(ipc.mock.calls.some(([command]) => ['setup_select_local', 'setup_change_local'].includes(command))).toBe(false);
+});
+
+test('unreadable saved job does not block setup status and can be discarded with its opaque native token', async () => {
+  const ipc = native({ ...unselected, firstJobUnreadable: jobId }); const user = userEvent.setup(); render(<App />);
+  expect(await screen.findByRole('heading', { name: 'Saved job needs attention' })).toBeTruthy();
+  expect(screen.getByRole('alert').textContent).toContain('newer version');
+  expect(screen.queryByRole('heading', { name: headline })).toBeNull();
+  await user.click(screen.getByRole('button', { name: 'Discard unreadable job' }));
+  expect(await screen.findByRole('heading', { name: headline })).toBeTruthy();
+  expect(ipc.mock.calls.filter(([command]) => command === 'first_job_discard_unreadable')).toEqual([['first_job_discard_unreadable', { token: jobId }]]);
+});
+
+test('reopening local setup keeps the saved job steps instead of returning-workspace mode', async () => {
+  const firstJob = { id: jobId, prompt: 'Keep this job visible', phase: 'setup' };
+  const ipc = native({ selected: 'localVm', localVm: 'ready', model: 'available', firstJob });
+  const user = userEvent.setup(); render(<SetupHarness onOpenExample={() => {}} firstCheck="passed" />);
+  expect(await screen.findByText('Keep this job visible')).toBeTruthy();
+  expect(screen.getByRole('heading', { level: 1, name: 'Connect the AI' })).toBeTruthy();
+  expect(screen.queryByRole('heading', { level: 1, name: 'Getting your workspace ready' })).toBeNull();
+  await user.click(screen.getByRole('button', { name: 'Clusters' }));
+  const local = await screen.findByRole('region', { name: 'This computer' });
+  await user.click(within(local).getByRole('button', { name: 'Connect the AI' }));
+  await user.click(await screen.findByRole('button', { name: 'Connect the AI' }));
+  expect(await screen.findByRole('heading', { level: 1, name: 'Run your job' })).toBeTruthy();
+  expect(screen.queryByRole('heading', { level: 1, name: 'Getting your workspace ready' })).toBeNull();
+  expect(await screen.findByRole('list', { name: 'Setup steps' })).toBeTruthy();
+  expect(screen.getByText('Run your job', { selector: 'li b' })).toBeTruthy();
+  expect(screen.queryByRole('region', { name: 'Workspace' })).toBeNull();
+  expect(ipc.mock.calls.some(([command]) => command === 'job_run_start')).toBe(false);
+});
+
+test.each([
+  ['closing', 'Stopping the workspace'],
+  ['closed', 'Workspace stopped'],
+  ['cancelled', 'Setup paused'],
+  ['failed', "The workspace couldn't start"],
+] as const)('a saved job uses the %s workspace heading instead of claiming setup is still active', async (localVm, heading) => {
+  const firstJob = { id: jobId, prompt: 'Keep the state truthful', phase: 'setup' };
+  native({ selected: 'localVm', localVm, model: 'locked', firstJob });
+  render(<SetupHarness onOpenExample={() => {}} />);
+  expect(await screen.findByRole('heading', { level: 1, name: heading })).toBeTruthy();
+  expect(screen.queryByRole('heading', { level: 1, name: 'Getting your workspace ready' })).toBeNull();
+});
+
+test('a late status reply cannot erase an acknowledged saved job', async () => {
+  vi.stubGlobal('isTauri', true);
+  let status: Record<string, unknown> = { ...unselected };
+  let hold = false; let release!: () => void;
+  const ipc = vi.fn((command: string, args?: unknown) => {
+    if (command === 'workspace_upgrade_status') return noUpgrade;
+    if (command === 'setup_requirements') return requirements;
+    if (command === 'setup_status') {
+      if (!hold) return status;
+      hold = false; const stale = { ...status };
+      return new Promise(resolve => { release = () => resolve(stale); });
+    }
+    if (command === 'first_job_begin') {
+      const prompt = String(typeof args === 'object' && args !== null && !Array.isArray(args) && 'prompt' in args ? args.prompt : '');
+      const job = { id: jobId, prompt, phase: 'setup' };
+      status = { ...status, firstJob: job }; return job;
+    }
+    return Promise.reject({ kind: 'unavailable' });
+  });
+  mockIPC(ipc); const user = userEvent.setup(); render(<App />);
+  const field = await screen.findByRole('textbox', { name: headline });
+  hold = true; act(() => window.dispatchEvent(new Event('focus')));
+  await waitFor(() => expect(release).toBeTypeOf('function'));
+  await user.type(field, 'Keep the saved job');
+  await user.click(screen.getByRole('button', { name: 'Save job and set up' }));
+  expect(await screen.findByText('Keep the saved job')).toBeTruthy();
+  await act(async () => release());
+  expect(screen.getByText('Keep the saved job')).toBeTruthy();
+  expect(screen.queryByRole('heading', { name: headline })).toBeNull();
+  expect(localStorage.getItem('bridge.firstTest.v1')).toBeNull();
+});
+
+test('a late status reply cannot restore a discarded job', async () => {
+  vi.stubGlobal('isTauri', true);
+  const firstJob = { id: jobId, prompt: 'Discard this job', phase: 'setup' };
+  let status: Record<string, unknown> = { ...unselected, firstJob };
+  let hold = false; let release!: () => void;
+  mockIPC((command: string) => {
+    if (command === 'workspace_upgrade_status') return noUpgrade;
+    if (command === 'setup_requirements') return requirements;
+    if (command === 'setup_status') {
+      if (!hold) return status;
+      hold = false; const stale = { ...status };
+      return new Promise(resolve => { release = () => resolve(stale); });
+    }
+    if (command === 'first_job_discard') { status = { ...unselected }; return; }
+    return Promise.reject({ kind: 'unavailable' });
+  });
+  const user = userEvent.setup(); render(<App />);
+  expect(await screen.findByText('Discard this job')).toBeTruthy();
+  hold = true; act(() => window.dispatchEvent(new Event('focus')));
+  await waitFor(() => expect(release).toBeTypeOf('function'));
+  await user.click(screen.getByRole('button', { name: 'Discard job' }));
+  expect(await screen.findByRole('heading', { name: headline })).toBeTruthy();
+  await act(async () => release());
+  expect(screen.getByRole('heading', { name: headline })).toBeTruthy();
+  expect(screen.queryByText('Discard this job')).toBeNull();
+});
+
+test.each(['getItem', 'setItem'] as const)('denied preference %s does not prevent saving a job', async method => {
+  native(); vi.spyOn(Storage.prototype, method).mockImplementation(() => { throw new DOMException('Denied', 'SecurityError'); });
+  const user = userEvent.setup(); render(<App />);
+  await user.type(await screen.findByRole('textbox', { name: headline }), 'Explain the API');
+  await user.click(screen.getByRole('button', { name: 'Save job and set up' }));
+  expect(await screen.findByRole('heading', { name: 'Getting your workspace ready' })).toBeTruthy();
+  expect(screen.getByText('Explain the API')).toBeTruthy();
 });

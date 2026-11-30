@@ -55,7 +55,7 @@ beforeEach(() => {
 afterEach(() => { cleanup(); clearMocks(); vi.unstubAllGlobals(); });
 
 const ready: NavigatorGate = { kind: 'ready' };
-function home(gate: NavigatorGate = ready, extra: { blockedFor?: (id: string) => string | undefined } = {}) {
+function home(gate: NavigatorGate = ready, extra: { blockedFor?: (id: string) => string | undefined; draft?: { id: number; text: string } } = {}) {
   const handlers = { onOpenPage: vi.fn(), onOpenAgent: vi.fn(), onAgentCreated: vi.fn(), onThisComputer: vi.fn(), onManageClusters: vi.fn() };
   render(<main aria-labelledby="page-title"><Home active revision={0} gate={gate} {...handlers} {...extra} /></main>);
   return handlers;
@@ -77,6 +77,14 @@ test('an empty conversation offers the message box and starters, and sends to th
   await user.click(screen.getByRole('button', { name: 'Stop' }));
   expect(calls.some(call => call.command === 'navigator_stop')).toBe(true);
   expect(await screen.findByText('Stopped. Nothing was created or changed.')).toBeTruthy();
+});
+
+test('a saved job handed over is placed in the message box unsent, for the person to send', async () => {
+  home(ready, { draft: { id: 1, text: 'Summarize the release notes' } });
+  const field = await screen.findByRole<HTMLTextAreaElement>('textbox', { name: 'Message' });
+  await waitFor(() => expect(field.value).toBe('Summarize the release notes'));
+  expect(document.activeElement).toBe(field);
+  expect(calls.some(call => call.command === 'navigator_send')).toBe(false);
 });
 
 test('a starter sends its question', async () => {

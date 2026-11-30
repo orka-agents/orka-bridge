@@ -59,6 +59,10 @@
 .workspace-step-actions .muted { font: var(--type-body); color: var(--color-text-secondary); }
 .first-test-recovery { margin-top: var(--space-3); }
 .first-test-recovery > p { margin: 0 0 var(--space-2); }
+/* A saved first job, once the workspace and AI are ready: what happened to it, ruled off from the steps above. */
+.first-job-runtime { display: grid; justify-items: start; gap: var(--space-2); margin-top: var(--space-3); padding-top: var(--space-3); border-top: 1px solid var(--color-border-strong); }
+.first-job-runtime > p { margin: 0; }
+.first-job-runtime > .workspace-step-actions { margin-top: var(--space-1); }
 
 /* Meet your first agent: a label, the agent's name in mono, then facts on ruled rows. */
 .workspace-kicker { display: block; font: var(--type-label); letter-spacing: var(--tracking-label); text-transform: uppercase; color: var(--color-text-secondary); }

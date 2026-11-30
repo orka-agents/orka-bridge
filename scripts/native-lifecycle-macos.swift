@@ -287,10 +287,10 @@ var main = find(root, "main-window") { attribute($0, "AXRole") as? String == "AX
 // Nothing is set up, so Bridge opens on Welcome in the guided first run, which has no sidebar. Open Clusters
 // from the sidebar only when there is one and no Welcome.
 currentStage = "launch-page"; print("STAGE: \(currentStage)")
-wait("Neither Welcome nor the sidebar appeared") { nodes(main).contains { pressable($0, "Get started") || pressable($0, "Clusters") } }
-if !nodes(main).contains(where: { pressable($0, "Get started") }) { press(find(main, "Clusters") { pressable($0, "Clusters") }) }
-wait("Welcome or Places did not appear") { nodes(main).contains { pressable($0, "Get started") || pressableAction($0, "Set up") } }
-if let start = nodes(main).first(where: { pressable($0, "Get started") }) { press(start) }
+wait("Neither Welcome nor the sidebar appeared") { nodes(main).contains { pressable($0, "Start with an example") || pressable($0, "Clusters") } }
+if !nodes(main).contains(where: { pressable($0, "Start with an example") }) { press(find(main, "Clusters") { pressable($0, "Clusters") }) }
+wait("Welcome or Places did not appear") { nodes(main).contains { pressable($0, "Start with an example") || pressableAction($0, "Set up") } }
+if let start = nodes(main).first(where: { pressable($0, "Start with an example") }) { press(start) }
 // Places owns the local entry: this computer's Set up action beside an empty cluster list.
 let setUp = find(main, "places-set-up") {
     pressableAction($0, "Set up") && shownStrings(main).contains { $0.contains("No other clusters added yet") }

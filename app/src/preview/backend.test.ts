@@ -11,7 +11,8 @@ import { isTestDraft } from '../designer/test-definitions';
 import { checkCopilot, connectKey, connectModel, resetModel } from '../setup/modelState';
 import { readPreflight } from '../setup/preflight-state';
 import { workspaceRequirements } from '../setup/requirements';
-import { selectLocal, setupStatus } from '../setup/state';
+import { cancelLocal, selectLocal, setupStatus } from '../setup/state';
+import { beginFirstJob, discardFirstJob, discardUnreadableFirstJob } from '../setup/first-job';
 import { startFresh } from '../setup/fresh';
 import { removeModel } from '../setup/modelState';
 import { upgradeCall } from '../setup/upgrade-api';
@@ -55,6 +56,39 @@ describe('preview backend replies', () => {
     expect((await upgradeCall('status')).ok).toBe(true);
     // The workspace is still starting, so the AI cannot connect yet.
     expect(await connectModel()).toMatchObject({ ok: false, category: 'modelGuest' });
+  });
+
+  it('saves, keeps and discards a first job through the first-job and setup validators, with native refusals', async () => {
+    await preview('scenario=fresh&speed=100');
+    expect(await setupStatus()).toMatchObject({ ok: true, status: { selected: null } });
+    const saved = await beginFirstJob('  Summarize the release notes  ');
+    expect(saved).toMatchObject({ ok: true, job: { prompt: 'Summarize the release notes', phase: 'setup' } });
+    if (!saved.ok) return;
+    // The same text again is the same job; different text is refused while one is saved.
+    expect(await beginFirstJob('Summarize the release notes')).toEqual(saved);
+    expect(await beginFirstJob('Another job')).toMatchObject({ ok: false });
+    expect(await setupStatus()).toMatchObject({ ok: true, status: { firstJob: saved.job } });
+    expect(await selectLocal()).toMatchObject({ ok: true, status: { selected: 'localVm', firstJob: saved.job } });
+    expect(await cancelLocal()).toMatchObject({ ok: true, status: { firstJob: saved.job } });
+    // Only the saved job runs, by its id and exact text; and only once the AI is connected.
+    expect(await jobCall('job_run_start', saved.job.id, saved.job.prompt)).toEqual({ ok: false, message: 'Connect the AI before running the job.' });
+    expect(await discardFirstJob('12345678-1234-4abc-8def-123456789abc')).toMatchObject({ ok: false });
+    expect(await discardFirstJob(saved.job.id)).toEqual({ ok: true });
+    const status = await setupStatus();
+    expect(status.ok && 'firstJob' in status.status).toBe(false);
+    await preview('scenario=jobReady&speed=100');
+    const ready = await setupStatus();
+    expect(ready).toMatchObject({ ok: true, status: { selected: 'localVm', localVm: 'ready', firstJob: { phase: 'setup' } } });
+    if (!ready.ok || !ready.status.firstJob) return;
+    expect(await jobCall('job_run_start', '12345678-1234-4abc-8def-123456789abc', ready.status.firstJob.prompt)).toEqual({ ok: false, message: 'The job is invalid.' });
+    expect(await jobCall('job_run_start', ready.status.firstJob.id, ready.status.firstJob.prompt)).toMatchObject({ ok: true });
+    await preview('scenario=jobUnreadable&speed=100');
+    const unreadable = await setupStatus();
+    expect(unreadable).toMatchObject({ ok: true, status: { selected: null } });
+    if (!unreadable.ok || !unreadable.status.firstJobUnreadable) throw Error('expected an unreadable job');
+    expect(await beginFirstJob('A new job')).toMatchObject({ ok: false });
+    expect(await discardUnreadableFirstJob(unreadable.status.firstJobUnreadable)).toEqual({ ok: true });
+    expect(await discardUnreadableFirstJob(unreadable.status.firstJobUnreadable)).toMatchObject({ ok: false });
   });
 
   it('reports this computer as not integrated on a build without the local cluster, keeping an earlier choice as native does', async () => {
@@ -161,11 +195,16 @@ describe('preview backend replies', () => {
   });
 
   it('drafts, runs and reviews a saved job under its own id, with native\'s refusals', async () => {
-    const job = '5f0c2a1e-7b3d-4c8e-9a61-2d4f8b0e6c13';
+    const unsaved = '5f0c2a1e-7b3d-4c8e-9a61-2d4f8b0e6c13';
     await preview('scenario=ready&speed=100');
-    expect(await jobCall('job_run_start', job, 'Tell me the title of example.com')).toEqual({ ok: false, message: 'Connect the AI before running the job.' });
+    expect(await jobCall('job_run_start', unsaved, 'Tell me the title of example.com')).toEqual({ ok: false, message: 'Connect the AI before running the job.' });
     await preview('scenario=connected&speed=100');
-    for (const [id, prompt] of [[SAMPLE_DOCUMENT_ID, 'Read it'], [job, ' padded '], [job, ''], [job, 'a\u0007b'], [job, 'x'.repeat(8 * 1024 + 1)]]) {
+    // As native, only the saved first job runs: by its own id and its exact text.
+    expect(await jobCall('job_run_start', unsaved, 'Tell me the title of example.com')).toEqual({ ok: false, message: 'The job is invalid.' });
+    const saved = await beginFirstJob('Tell me the title of example.com');
+    if (!saved.ok) throw Error('expected a saved first job');
+    const job = saved.job.id;
+    for (const [id, prompt] of [[SAMPLE_DOCUMENT_ID, 'Read it'], [job, ' padded '], [job, ''], [job, 'a\u0007b'], [job, 'x'.repeat(8 * 1024 + 1)], [job, 'Tell me the title of example.org'], [unsaved, 'Tell me the title of example.com']]) {
       expect(await jobCall('job_run_start', id, prompt)).toEqual({ ok: false, message: 'The job is invalid.' });
     }
     expect(await jobCall('job_run_start', job, 'Tell me the title of example.com')).toMatchObject({ ok: true, snapshot: { state: 'running', busy: { name: 'Your job' }, report: null, job: { stage: 'draft', instructions: null, review: null, finishedAt: null } } });
