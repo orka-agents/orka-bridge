@@ -388,6 +388,44 @@ test('a lost send reply leaves the task unconfirmed, never offers Create task ag
   expect(screen.queryByRole('article', { name: 'Task web-reader: Not confirmed' })).toBeNull();
 });
 
+test('a card that remounts while its send is on its way never offers Create task for it again, and follows it once the reply lands', async () => {
+  const question = 'What does https://example.com say?';
+  nav.turns = [turn(question, `That needs the live page.\n\n${card({ kind: 'task', agent: 'web-reader', task: question })}`)];
+  let release!: () => void;
+  const landed = new Promise<void>(resolve => { release = resolve; });
+  mockIPC(async (command, raw) => {
+    const args = (raw ?? {}) as Record<string, unknown>;
+    calls.push({ command, args });
+    if (command.startsWith('navigator_')) return navSnapshot();
+    if (command === 'agents_list') return [{ id: SAMPLE_DOCUMENT_ID, name: 'web-reader', path: null, available: true }];
+    if (command === 'agent_open') return { documentId: SAMPLE_DOCUMENT_ID, name: 'web-reader', agent: webReader, tests, source: { agent: 'a'.repeat(64), tests: 'b'.repeat(64) } };
+    // Native admits the send and the Task finishes at once; the reply reaches the renderer only after the card remounts.
+    if (command === 'agent_chat_send') { task.turns.push(turn(String(args.message), 'Example Domain', { startedAt: Date.now(), finishedAt: Date.now() })); await landed; }
+    return { documentId: args.documentId, state: 'ready', busy: false, canSend: true, versions: [{ turns: task.turns }], error: null, denied: null, keptOnCluster: false, readOnly: false };
+  });
+  const user = userEvent.setup();
+  const handlers = { onOpenPage: vi.fn(), onOpenAgent: vi.fn(), onAgentCreated: vi.fn(), onThisComputer: vi.fn() };
+  const view = (gate: NavigatorGate) => <main aria-labelledby="page-title"><Home active revision={0} gate={gate} {...handlers} /></main>;
+  const { rerender } = render(view(ready));
+  const create = within(await screen.findByRole('article', { name: 'Proposed task' })).getByRole('button', { name: 'Create task' });
+  await waitFor(() => expect(create.matches(':disabled')).toBe(false));
+  await user.click(create);
+  await waitFor(() => expect(calls.some(call => call.command === 'agent_chat_send')).toBe(true));
+  // The person switches Orka and back before the reply arrives: the card and its hook remount, and see native idle.
+  rerender(view({ kind: 'ready', place: cluster }));
+  const remounted = calls.length;
+  rerender(view(ready));
+  const again = await screen.findByRole('article', { name: 'Proposed task' });
+  await waitFor(() => expect(calls.slice(remounted).some(call => call.command === 'agent_chat_status' && !('targetId' in call.args))).toBe(true));
+  await new Promise(resolve => setTimeout(resolve, 50));
+  expect(within(again).getByRole('button', { name: 'Create task' }).matches(':disabled')).toBe(true);
+  release();
+  const done = await screen.findByRole('article', { name: 'Task web-reader: Succeeded' });
+  expect(within(done).getByText('Example Domain')).toBeTruthy();
+  expect(screen.queryByRole('button', { name: 'Create task' })).toBeNull();
+  expect(calls.filter(call => call.command === 'agent_chat_send')).toHaveLength(1);
+});
+
 test('a cluster that needs reconnecting offers Reconnect and Open Clusters, not a network warning', async () => {
   const onReconnect = vi.fn(); const user = userEvent.setup(); const { onManageClusters } = home({ kind: 'reconnect', name: 'team-dev', onReconnect });
   expect(screen.queryByText(/network or VPN/)).toBeNull();

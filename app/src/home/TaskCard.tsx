@@ -127,9 +127,9 @@ function ProposedTask({ cardKey, proposal, record, actionable, agents, blockedFo
     </dl>
     {error && <div className="alert alert-failed"><p className="alert-title" role="alert">{error}</p></div>}
     {open && <div className="nav-actions">
-      <CreateTask documentId={agent?.id} message={proposal.task} reason={reason} cardKey={cardKey} agentName={agent?.name} onError={setError} place={place} />
-      <Button type="button" kind="secondary" onClick={() => update(current => ({ ...current, status: 'editing' }))}>Edit</Button>
-      <Button type="button" kind="quiet" onClick={() => { update(current => ({ ...current, status: 'dismissed' })); onAsk('Just answer here, without creating a task.'); }}>Just answer here</Button>
+      <CreateTask documentId={agent?.id} message={proposal.task} reason={reason} cardKey={cardKey} agentName={agent?.name} onError={setError} place={place} sending={!!record.sending} />
+      <Button type="button" kind="secondary" disabled={!!record.sending} onClick={() => update(current => ({ ...current, status: 'editing' }))}>Edit</Button>
+      <Button type="button" kind="quiet" disabled={!!record.sending} onClick={() => { update(current => ({ ...current, status: 'dismissed' })); onAsk('Just answer here, without creating a task.'); }}>Just answer here</Button>
     </div>}
     {open && reason && <p className="muted nav-reason">{reason}</p>}
   </article>;
@@ -137,34 +137,44 @@ function ProposedTask({ cardKey, proposal, record, actionable, agents, blockedFo
 
 type Kind = 'primary' | 'secondary' | 'quiet';
 // Create task starts the Task the way Try a task does: a fresh conversation on that agent, then one message.
-function CreateTask({ documentId, message, reason, cardKey, agentName, onError, label = 'Create task', kind = 'primary', place }: {
+function CreateTask({ documentId, message, reason, cardKey, agentName, onError, label = 'Create task', kind = 'primary', place, sending = false }: {
   documentId?: string; message: string; reason?: string; cardKey: string; agentName?: string; onError: (message?: string) => void;
-  label?: string; kind?: Kind; place?: TaskPlace;
+  label?: string; kind?: Kind; place?: TaskPlace; sending?: boolean;
 }) {
   if (!documentId || !agentName) return <Button type="button" kind={kind} disabled title={reason}>{label}</Button>;
-  return <CreateTaskOn documentId={documentId} message={message} reason={reason} cardKey={cardKey} agentName={agentName} onError={onError} label={label} kind={kind} place={place} />;
+  return <CreateTaskOn documentId={documentId} message={message} reason={reason} cardKey={cardKey} agentName={agentName} onError={onError} label={label} kind={kind} place={place} sending={sending} />;
 }
-function CreateTaskOn({ documentId, message, reason, cardKey, agentName, onError, label, kind, place }: {
+function CreateTaskOn({ documentId, message, reason, cardKey, agentName, onError, label, kind, place, sending }: {
   documentId: string; message: string; reason?: string; cardKey: string; agentName: string; onError: (message?: string) => void; label: string; kind: Kind;
-  place?: TaskPlace;
+  place?: TaskPlace; sending: boolean;
 }) {
   const { snapshot, act, command, error, pending } = useTurn(documentId, reason, { place: place && { targetId: place.targetId, providerId: place.providerId } });
   const update = useCardUpdate(cardKey);
   const conversation = useContext(ConversationKey);
-  const busy = !snapshot || snapshot.busy || !!command || !snapshot.canSend && snapshot.state !== 'contextUnavailable';
+  const busy = sending || !snapshot || snapshot.busy || !!command || !snapshot.canSend && snapshot.state !== 'contextUnavailable';
   const why = reason ?? (busy ? 'Wait for this agent’s current task or test to finish.' : undefined);
   useEffect(() => { onError(error?.message); }, [error, onError]);
   const create = async () => {
     if (why) return;
     const requestedAt = Date.now();
     if (await act('agent_chat_new') !== true) return;
-    const sent = await act('agent_chat_send', message);
-    // A lost reply may still have created the Task: the card follows it rather than offer Create task again.
-    const unconfirmed = sent === false && !!pending.current?.uncertain;
-    if (sent !== true && !unconfirmed) return;
-    update(current => ({ ...current, status: 'created', task: { documentId, agent: agentName, message, requestedAt, conversation, ...(place && { where: place.name }), ...(unconfirmed && { unconfirmed: true as const }) } }));
+    const waiting = pending.current;
+    const sent = act('agent_chat_send', message);
+    // The hook records a send as pending when it dispatches it; without a new record nothing was sent.
+    const submitted = pending.current;
+    if (!submitted || submitted === waiting) return;
+    // Recorded before the reply is awaited, outside the hook: a card that leaves the page drops its hook and that reply,
+    // not this record, so the card never offers Create task for this send again.
+    update(current => ({ ...current, sending: true }));
+    const result = await sent;
+    // Refused: nothing was created, and the card offers Create task again with why.
+    if (result === false && !submitted.uncertain) { update(current => ({ ...current, sending: undefined })); return; }
+    // A lost reply, or one dropped with the card that sent it, may still have created the Task: the card follows it
+    // rather than offer Create task again.
+    const unconfirmed = result !== true;
+    update(current => ({ ...current, sending: undefined, status: 'created', task: { documentId, agent: agentName, message, requestedAt, conversation, ...(place && { where: place.name }), ...(unconfirmed && { unconfirmed: true as const }) } }));
   };
-  return <Button type="button" kind={kind} disabled={!!why} aria-busy={command ? 'true' : undefined} title={why} onClick={() => { void create(); }}>{label}</Button>;
+  return <Button type="button" kind={kind} disabled={!!why} aria-busy={command || sending ? 'true' : undefined} title={why} onClick={() => { void create(); }}>{label}</Button>;
 }
 
 function EditTask({ cardKey, proposal, record, agents, place }: Props) {
@@ -250,7 +260,7 @@ function UnconfirmedTaskRun({ run, onOpenAgent }: { run: TaskRun; onOpenAgent: (
   </article>;
 }
 
-function TaskRunCard({ cardKey, run, live = false, stopping, onStop, onReconnect, error, blockedFor, onOpenAgent, place }: Props & {
+function TaskRunCard({ cardKey, record, run, live = false, stopping, onStop, onReconnect, error, blockedFor, onOpenAgent, place }: Props & {
   run: TaskRun & { outcome?: TaskOutcome }; live?: boolean; stopping?: boolean; onStop?: () => void; onReconnect?: () => void; error?: string;
 }) {
   const outcome = run.outcome!;
@@ -285,14 +295,14 @@ function TaskRunCard({ cardKey, run, live = false, stopping, onStop, onReconnect
       </>}
       {end === 'Succeeded' && <>
         <Button type="button" kind="secondary" onClick={() => onOpenAgent(run.documentId)}>See in Designer</Button>
-        <Rerun cardKey={cardKey} run={run} blocked={blocked} kind="quiet" label="Run again" onError={setFailure} place={place} />
+        <Rerun cardKey={cardKey} run={run} blocked={blocked} kind="quiet" label="Run again" onError={setFailure} place={place} sending={!!record.sending} />
       </>}
       {end === 'Failed' && <>
-        <Rerun cardKey={cardKey} run={run} blocked={blocked} kind="primary" label="Try again" onError={setFailure} place={place} />
+        <Rerun cardKey={cardKey} run={run} blocked={blocked} kind="primary" label="Try again" onError={setFailure} place={place} sending={!!record.sending} />
         <Button type="button" kind="secondary" onClick={() => onOpenAgent(run.documentId)}>Open {run.agent}</Button>
       </>}
       {(end === 'Cancelled' || end === 'Unknown') && <>
-        <Rerun cardKey={cardKey} run={run} blocked={blocked} kind="secondary" label="Run again" onError={setFailure} place={place} />
+        <Rerun cardKey={cardKey} run={run} blocked={blocked} kind="secondary" label="Run again" onError={setFailure} place={place} sending={!!record.sending} />
         <Button type="button" kind="quiet" onClick={() => onOpenAgent(run.documentId)}>See in Designer</Button>
       </>}
     </div>
@@ -301,6 +311,6 @@ function TaskRunCard({ cardKey, run, live = false, stopping, onStop, onReconnect
 
 // Running again replaces this card's Task with a new one on the same agent and message.
 // It runs on the selected place, which may differ from where the first one ran.
-function Rerun({ cardKey, run, blocked, kind, label, onError, place }: { cardKey: string; run: TaskRun; blocked?: string; kind: Kind; label: string; onError: (message?: string) => void; place?: TaskPlace }) {
-  return <CreateTask documentId={run.documentId} message={run.message} reason={blocked} cardKey={cardKey} agentName={run.agent} onError={onError} label={label} kind={kind} place={place} />;
+function Rerun({ cardKey, run, blocked, kind, label, onError, place, sending }: { cardKey: string; run: TaskRun; blocked?: string; kind: Kind; label: string; onError: (message?: string) => void; place?: TaskPlace; sending: boolean }) {
+  return <CreateTask documentId={run.documentId} message={run.message} reason={blocked} cardKey={cardKey} agentName={run.agent} onError={onError} label={label} kind={kind} place={place} sending={sending} />;
 }

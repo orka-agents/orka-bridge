@@ -15,6 +15,9 @@ export type CardRecord = {
   agentId?: string;
   task?: TaskRun;
   agent?: { documentId: string; name: string };
+  // A Create task or Run again whose send is on its way. It is kept here, not in the card, so a card that remounts
+  // before the reply (another place, then back) never offers it again; the send records its result when the reply lands.
+  sending?: true;
 };
 export type ConversationState = {
   // Versions of the native conversation before this index belong to earlier conversations.
