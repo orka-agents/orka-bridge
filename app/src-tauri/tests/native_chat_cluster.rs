@@ -186,6 +186,68 @@ async fn new_conversation_deletes_the_previous_conversations_resources() {
     assert!(!owner.status_on(id, &channel).kept_on_cluster);
 }
 
+// Forgetting a cluster forgets its conversations: an idle one is cleaned up at once, a working
+// one when its turn ends, and then nothing here holds the place's access.
+#[tokio::test]
+async fn forgetting_a_place_cleans_up_its_conversations_and_releases_its_access() {
+    let (orka, open) = serve().await;
+    let access = Arc::downgrade(&open);
+    let channel = Channel::Cluster(Arc::new(
+        ClusterChannel::new("place-key".into(), NAMESPACE.into(), PROVIDER.into(), open).unwrap(),
+    ));
+    let (_home, folder) = folder();
+    let id = folder.document_id();
+    let owner = ChatOwner::new(tokio::runtime::Handle::current());
+    owner
+        .send_on(channel.clone(), folder, "First".into())
+        .unwrap();
+    assert_eq!(settled(&owner, &channel, id).await.state, ChatState::Ready);
+    orka.lock().unwrap().hold = true;
+    owner
+        .send_navigator_on(channel.clone(), String::new(), "Long one".into())
+        .unwrap();
+    until(&owner, &channel, navigator(), |s| {
+        s.state == ChatState::Working
+    })
+    .await;
+
+    owner.forget_place("place-key");
+    assert!(owner.status_on(id, &channel).versions.is_empty());
+    assert!(owner.status_on(navigator(), &channel).busy);
+    orka.lock().unwrap().hold = false;
+    until(&owner, &channel, navigator(), |s| {
+        s.versions.is_empty() && !s.busy
+    })
+    .await;
+    drop(channel);
+    for _ in 0..400 {
+        if access.upgrade().is_none() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    assert!(
+        access.upgrade().is_none(),
+        "the forgotten access is still held"
+    );
+    let o = orka.lock().unwrap();
+    let deletes = o.requests("DELETE");
+    assert!(
+        deletes
+            .iter()
+            .any(|l| l.contains("/agents/bridge-chat-agent-")),
+        "{:?}",
+        o.log
+    );
+    assert!(
+        deletes
+            .iter()
+            .any(|l| l.contains("/agents/bridge-nav-agent-")),
+        "{:?}",
+        o.log
+    );
+}
+
 // A role without delete leaves everything and says so once.
 #[tokio::test]
 async fn refused_cleanup_keeps_resources_and_latches_one_notice() {

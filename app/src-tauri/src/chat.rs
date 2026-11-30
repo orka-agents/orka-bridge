@@ -127,6 +127,8 @@ struct Entry {
     /// The model this conversation last thought with, and whether on a cluster. Display only.
     thinks: Option<(ModelSelection, bool)>,
     used: u64,
+    /// Its cluster was forgotten while this turn worked: the conversation is forgotten when it ends.
+    forgotten: bool,
 }
 impl Entry {
     fn new(id: DocumentId) -> Self {
@@ -148,6 +150,7 @@ impl Entry {
             stop: watch::channel(false).0,
             thinks: None,
             used: 0,
+            forgotten: false,
         }
     }
     /// The view for a selected AI connection: a cluster conversation started on another one is
@@ -603,6 +606,26 @@ impl ChatOwner {
         e.view.denied = None;
         Ok(e.view.clone())
     }
+    /// Forgetting a cluster forgets its conversations here. Each one's resources are cleaned up
+    /// as New would, through the access it already holds, and one still working is forgotten
+    /// when its turn ends; after that nothing here keeps that access.
+    pub fn forget_place(self: &Arc<Self>, key: &str) {
+        let place = Place::Cluster(key.to_owned());
+        let mut entries = self.0.lock().unwrap();
+        let keys: Vec<Key> = entries.keys().filter(|k| k.1 == place).cloned().collect();
+        let mut cleanups = Vec::new();
+        for key in keys {
+            if entries[&key].view.busy {
+                entries.get_mut(&key).unwrap().forgotten = true;
+            } else if let Some(context) = entries.remove(&key).and_then(|e| e.context) {
+                cleanups.push((key, context));
+            }
+        }
+        drop(entries);
+        for (key, context) in cleanups {
+            self.clean_up(key, context);
+        }
+    }
     /// Deletes what a replaced cluster conversation created, when the role allows. Each
     /// resource is identified by its generated name and, for the Task and Agent, the UID
     /// acknowledged at creation; a refusal leaves everything and is said once. Local
@@ -747,6 +770,14 @@ impl ChatOwner {
                 Some(worker.lease)
             };
             e.finish(worker.safe, result.is_ok() || refused);
+            if e.forgotten {
+                let context = e.context.take();
+                entries.remove(&id);
+                drop(entries);
+                if let Some(context) = context {
+                    owner.clean_up(id, context);
+                }
+            }
         });
     }
 }

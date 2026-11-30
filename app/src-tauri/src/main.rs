@@ -804,8 +804,14 @@ async fn cluster_select(
 async fn cluster_forget(
     key: String,
     state: tauri::State<'_, bridge_engine::clusters::commands::ClusterSession>,
+    chat: tauri::State<'_, Arc<ChatOwner>>,
+    navigator: tauri::State<'_, NavigatorChat>,
 ) -> Result<(), &'static str> {
-    state.forget(&key).await
+    state.forget(&key).await?;
+    // Its conversations go too, so none keeps the forgotten access.
+    chat.forget_place(&key);
+    navigator.0.forget_place(&key);
+    Ok(())
 }
 /// Native-selected only: the renderer never supplies a path, image URL,
 /// source identity or restore/removal target beyond an opaque transaction id.
