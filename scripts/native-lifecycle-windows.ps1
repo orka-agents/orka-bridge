@@ -639,7 +639,7 @@ assertions: []
             Press $selector
             Start-Sleep -Milliseconds 300
             [System.Windows.Forms.SendKeys]::SendWait('{HOME}{ENTER}')
-            try { $restored = Wait-For 'Original sample selection was not restored' { Find-Control $script:window 'Saved on this computer with local Git history. Nothing is uploaded.' $null } 40; break } catch { if ($attempt -eq 3) { throw } }
+            try { $restored = Wait-For 'Original sample selection was not restored' { Find-Control $script:window 'Saved on this computer with local Git history. Nothing is uploaded.' $null }; break } catch { if ($attempt -eq 3) { throw } }
         }
         $commands = Tray-Menu
         Capture 'menu-stop' $true
