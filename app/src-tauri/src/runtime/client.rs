@@ -24,6 +24,8 @@ pub struct VmClient {
 /// does not say, so the installed image's guest build does. The image pin update adds a build
 /// here once its guest handles keys; none of the pinned images does yet.
 const MODEL_KEY_GUESTS: &[&str] = &[];
+// The runtime crates' harnesses compile this file without the callers that read the guest build.
+#[allow(dead_code)]
 pub(crate) fn model_key_guest(build: &str) -> bool {
     MODEL_KEY_GUESTS.contains(&build)
 }
@@ -72,6 +74,7 @@ impl VmClient {
         self.navigator_chat
     }
     /// From the installed image's guest build, never a probe that could poison the channel.
+    #[allow(dead_code)]
     pub(crate) fn with_guest_build(mut self, build: &str) -> Self {
         self.model_keys = model_key_guest(build);
         self
@@ -81,6 +84,7 @@ impl VmClient {
         self.model_keys
     }
     #[cfg(test)]
+    #[allow(dead_code)]
     pub(crate) fn allow_model_keys(&mut self) {
         self.model_keys = true;
     }

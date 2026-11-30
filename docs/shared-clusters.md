@@ -197,6 +197,12 @@ leaves the earlier conversation's resources on the cluster, and Bridge says so
 once. Quitting Bridge deletes nothing: the last conversation's Agent, Tasks and
 Session stay in the namespace.
 
+Anyone who can read Agents in the namespace can read a conversation's Agent. The
+Navigator's Agent on a cluster carries only Bridge's bundled instructions and
+documentation: Bridge never sends a cluster the names or descriptions of the
+agents saved on this computer, so on a cluster the Navigator asks which agent to
+use.
+
 Each place keeps its own conversation, for Try a task and for the Navigator:
 this computer has one, and each cluster has one by its remembered place.
 Switching the selected place shows that place's conversation, or an empty one,

@@ -165,10 +165,6 @@ type Doc = { name: string; agent: string; tests: string };
 const docs = new Map<string, Doc>([[SAMPLE_DOCUMENT_ID, { name: 'web-reader', agent: agentSource, tests: testSource }]]);
 let selectedDocument = SAMPLE_DOCUMENT_ID;
 const source = (doc: Doc) => ({ agent: digest(doc.agent), tests: digest(doc.tests) });
-const blankTests = (name: string) => `---\nschemaVersion: 1\n---\n\n# ${name} tests\n`;
-function blankAgent(name: string, model = 'gpt-5.6-terra') {
-  return `---\nname: ${name}\ndescription: ""\nmodel: ${model}\nkmx:\n  schemaVersion: 1\n  runtime: orka\n  tools: []\n---\n`;
-}
 
 type Phase = { localVm: 'idle' | 'preparing' | 'installing' | 'starting' | 'ready' | 'failed' | 'cancelled' | 'closed'; progress: object | null };
 function phase(): Phase {
@@ -871,7 +867,8 @@ async function commandReply(command: string, args?: Record<string, unknown>): Pr
       const name = String(args?.name ?? '');
       if (!/^[a-z0-9][a-z0-9-]{0,62}$/.test(name) || [...docs.values()].some(doc => doc.name === name)) throw 'invalid';
       const id = uuid(`doc-${name}`);
-      docs.set(id, { name, agent: blankAgent(name, typeof args?.model === 'string' ? args.model : undefined), tests: blankTests(name) });
+      // The pair native creation writes, so Designer sees the first test as a draft, as in the app.
+      docs.set(id, { name, ...createdSeed(name, typeof args?.model === 'string' ? args.model : undefined) });
       return id;
     }
     case 'agent_open': return pair(documentId(args));

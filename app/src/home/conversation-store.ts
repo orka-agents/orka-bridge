@@ -1,14 +1,18 @@
-import { useSyncExternalStore } from 'react';
+import { createContext, useContext, useSyncExternalStore } from 'react';
 import type { AgentProposal, TaskProposal } from './cards';
 
 // What the person did with each card in the current conversation, kept for this run of Bridge so Home can be left
 // and reopened. The Navigator's turns themselves stay in native memory; a card stores only the id of what it created.
 export type TaskOutcome = { phase: string; answer: string | null; tools: string[]; startedAt: number; finishedAt: number | null; stopped: boolean; reached: number };
-// `where` names the cluster a task was created on; absent means this computer.
-export type TaskRun = { documentId: string; agent: string; message: string; requestedAt: number; where?: string; outcome?: TaskOutcome };
+// `where` names the cluster a task was created on; absent means this computer. `conversation` is the conversation (and so
+// the place) it was created in: the card follows and stops it only there, never on another place.
+// `unconfirmed`: the send's reply was lost, so Bridge doesn't know yet whether the Task exists; it is never created again.
+export type TaskRun = { documentId: string; agent: string; message: string; requestedAt: number; where?: string; conversation: string; unconfirmed?: true; outcome?: TaskOutcome };
 export type CardRecord = {
   status: 'proposed' | 'editing' | 'dismissed' | 'created';
   edited?: TaskProposal | AgentProposal;
+  // The saved agent a task card runs, by document id: names can repeat across folders and repositories.
+  agentId?: string;
   task?: TaskRun;
   agent?: { documentId: string; name: string };
 };
@@ -30,12 +34,22 @@ export function selectConversationPlace(key: string) {
   if (key === selected) return;
   selected = key; notify();
 }
-export function updateConversation(change: (current: ConversationState) => ConversationState) {
-  places = { ...places, [selected]: change(conversationState()) };
+// Every change names its conversation: what a card does finishes in the conversation it started in, even when
+// another place is selected by then. Cards read theirs from ConversationKey when they act.
+export function updateConversation(conversation: string, change: (current: ConversationState) => ConversationState) {
+  places = { ...places, [conversation]: change(places[conversation] ?? empty) };
   notify();
 }
-export function updateCard(key: string, change: (current: CardRecord) => CardRecord) {
-  updateConversation(current => ({ ...current, cards: { ...current.cards, [key]: change(current.cards[key] ?? { status: 'proposed' }) } }));
+export function updateCard(conversation: string, key: string, change: (current: CardRecord) => CardRecord) {
+  updateConversation(conversation, current => ({ ...current, cards: { ...current.cards, [key]: change(current.cards[key] ?? { status: 'proposed' }) } }));
+}
+// The conversation the cards on screen belong to; Home provides it for the place it shows.
+export const ConversationKey = createContext('');
+// Updates one card in the conversation it was rendered in. An action that awaits keeps the update from the render that
+// started it, so its result reaches that conversation and never the one selected when it finishes.
+export function useCardUpdate(cardKey: string) {
+  const conversation = useContext(ConversationKey);
+  return (change: (current: CardRecord) => CardRecord) => updateCard(conversation, cardKey, change);
 }
 // Tests start each case from an empty conversation on this computer.
 export function resetConversation() { places = {}; selected = ''; notify(); }

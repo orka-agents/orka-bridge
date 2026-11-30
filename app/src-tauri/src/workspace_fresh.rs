@@ -900,14 +900,35 @@ pub(crate) fn admit(local: &Path) -> Result<(), RuntimeError> {
     }
     Err(RuntimeError::RetainedState)
 }
-/// What a panic during the transaction left, judged as the launch gate judges it.
-pub(crate) fn after_panic(local: &Path) -> Failure {
-    if admit(local).is_ok() {
-        return Failure::Refused(Refusal::Unavailable);
-    }
-    match stored_intent(local) {
-        Ok(Some(intent)) => Failure::Interrupted(intent.transaction),
-        _ => Failure::Conflict(vec![INTENT.into()]),
+/// The transaction of a settled intent already on disk, read before an action starts, so that a
+/// panic can tell that action's own steps from an earlier fresh workspace's record.
+pub(crate) fn settled_transaction(local: &Path) -> Option<Uuid> {
+    stored_intent(local)
+        .ok()
+        .flatten()
+        .filter(|intent| intent.phase == Phase::Settled)
+        .map(|intent| intent.transaction)
+}
+/// What a panic during the transaction left. It is a refusal only when nothing moved: no intent,
+/// the settled record of an earlier fresh workspace (`settled_before`) untouched, or an intent
+/// whose directory is still in place with nothing retired. Any later step, settling included, may
+/// have set the workspace aside or removed the saved sign-in, so it is interrupted, never
+/// unchanged; finishing it again is safe.
+pub(crate) fn after_panic(local: &Path, settled_before: Option<Uuid>) -> Failure {
+    let intent = match stored_intent(local) {
+        Ok(None) => return Failure::Refused(Refusal::Unavailable),
+        Ok(Some(intent)) => intent,
+        Err(_) => return Failure::Conflict(vec![INTENT.into()]),
+    };
+    let untouched = match intent.phase {
+        Phase::Settled => settled_before == Some(intent.transaction),
+        Phase::Intent => admit(local).is_ok(),
+        _ => false,
+    };
+    if untouched {
+        Failure::Refused(Refusal::Unavailable)
+    } else {
+        Failure::Interrupted(intent.transaction)
     }
 }
 fn unsettled(local: &Path) -> bool {

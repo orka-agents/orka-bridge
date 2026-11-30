@@ -25,7 +25,7 @@ import FirstPass from './FirstPass';
 import { workspaceRecovery } from './recovery-info';
 import SetUpLater from '../firstrun/SetUpLater';
 import FreshWorkspace from './FreshWorkspace';
-import { type FreshStatus, freshDetails, startFresh } from './fresh';
+import { type FreshShown, freshDetails, freshKey, startFresh } from './fresh';
 
 // A size and its unit stay on one line: "34.4 GB." never wraps to leave "GB." alone.
 function KeepUnits({ text }: { text: string }) {
@@ -91,7 +91,9 @@ export default function Setup({ ref, onOpenExample, onOpenAgent, onStatus, onMod
   // Start a fresh workspace: asked from the stuck AI card, a failure the ordinary recovery can't pass, or Manage.
   const [freshAsk, setFreshAsk] = useState(false);
   const [freshWorking, setFreshWorking] = useState(false);
-  const [freshReply, setFreshReply] = useState<FreshStatus>();
+  const [freshReply, setFreshReply] = useState<FreshShown>();
+  // A reply that couldn't be read: native's status settles it, by a change from what it showed before the action.
+  const freshWatch = useRef<{ before?: string; sawReplacing: boolean }>(undefined);
   // While Start a fresh workspace replaces the workspace, native holds the workspace's lock: that busy is this action's own.
   const freshReplacing = freshWorking || (status?.workspaceFresh ?? freshReply)?.state === 'replacing';
   const upgrading = upgradeBusy || !!upgrade?.busy && !!upgrade.canCancel && !upgradeObservation.pending;
@@ -226,6 +228,14 @@ export default function Setup({ ref, onOpenExample, onOpenAgent, onStatus, onMod
         if (fresh?.state === 'replaced' && rearmFirstTestForFresh(fresh.transaction)) {
           returningSession.current = false;
           if (!initialStatus.current) setWorkspace(false);
+        }
+        const watch = freshWatch.current;
+        if (watch && fresh) {
+          if (fresh.state === 'replacing') { watch.sawReplacing = true; setFreshReply(undefined); }
+          else if (watch.sawReplacing || freshKey(fresh) !== watch.before) {
+            freshWatch.current = undefined; setFreshReply(undefined);
+            if (fresh.state === 'replaced') replacedWorkspace(fresh.transaction);
+          }
         }
         if (initialStatus.current) {
           // A saved choice also exists mid-setup. Only a retired first-test intent proves a returning session.
@@ -419,9 +429,10 @@ export default function Setup({ ref, onOpenExample, onOpenAgent, onStatus, onMod
   }
 
   const changing = sending || upgradeBusy || !!upgrade?.busy || upgradeObservation.pending || freshWorking;
-  const freshStatus = status?.workspaceFresh ?? freshReply;
-  const freshKey = !freshStatus ? undefined : freshStatus.state === 'replaced' ? `replaced/${freshStatus.transaction}/${!freshStatus.cleaning && freshStatus.reclaimable.length > 0}` : freshStatus.state === 'refused' ? `refused/${freshStatus.reason}/${freshStatus.reclaimable?.length ?? 0}` : freshStatus.state;
-  const freshShown = freshStatus && freshKey !== freshDismissed ? freshStatus : undefined;
+  // An unconfirmed reply stays in view until native's status shows what happened.
+  const freshStatus = freshReply?.state === 'unconfirmed' ? freshReply : status?.workspaceFresh ?? freshReply;
+  const shownKey = freshKey(freshStatus);
+  const freshShown = freshStatus && shownKey !== freshDismissed ? freshStatus : undefined;
   // Native says when the action can't start (a workspace update's history); then it isn't offered.
   const freshPlan = status?.workspaceFreshPlan;
   const freshBlocked = freshPlan?.blocked;
@@ -442,18 +453,23 @@ export default function Setup({ ref, onOpenExample, onOpenAgent, onStatus, onMod
     clearTimeout(timer.current); ++epoch.current;
     mutation.current = true;
     onWorkspaceAction?.(true, true);
+    const before = freshKey(status?.workspaceFresh);
+    freshWatch.current = undefined;
     const result = await startFresh();
     mutation.current = false;
     if (!mounted.current) return;
     onWorkspaceAction?.(false);
-    setFreshWorking(false); setFreshReply(result);
-    if (result.state === 'replaced') {
-      // The new workspace sets up as on a new computer: the ordinary first-setup screen, its AI card ready to connect.
-      setWorkspace(false); setRetriedFailure(undefined); setFreshGeneration(value => value + 1);
-      // A new workspace runs its first test automatically again, once the AI is connected; once per replacement.
-      if (!rearmFirstTestForFresh(result.transaction)) rearmFirstTest();
-    }
+    setFreshWorking(false); setFreshReply(result ?? { state: 'unconfirmed' });
+    // A lost reply is not a refusal: the replacement may have run. The status reads that follow settle it.
+    if (!result) freshWatch.current = { before, sawReplacing: false };
+    else if (result.state === 'replaced') replacedWorkspace(result.transaction);
     setCheck(value => value + 1);
+  }
+  // The new workspace sets up as on a new computer: the ordinary first-setup screen, its AI card ready to connect.
+  function replacedWorkspace(transaction: string) {
+    setWorkspace(false); setRetriedFailure(undefined); setFreshGeneration(value => value + 1);
+    // A new workspace runs its first test automatically again, once the AI is connected; once per replacement.
+    if (!rearmFirstTestForFresh(transaction)) rearmFirstTest();
   }
   const upgradePanel = upgrade && upgrade.state !== 'none' ? <Upgrade status={upgrade} savedConnectionInAiCard={workspace} ordinaryRestartEpoch={ordinaryRestartEpoch.current} observation={upgradeObservation} canUseCredential={status?.localVm === 'ready' || upgrade.state === 'consumed'} disabled={sending || (!!status && pending(status.localVm)) || !!error || !upgradeKnown} onBusy={upgradeAction} onChange={value => { observeUpgrade(value); setCheck(check => check + 1); }} onCheck={() => { void checkWorkspace(); }} /> : undefined;
   const continueAction = <Button type="button" kind="primary" aria-describedby={location === 'local' && requirements ? 'preflight-reason' : undefined} disabled={busy || !status || !!error || (location === 'local' && (changing || !ordinaryRecovery || status.localVm !== 'notIntegrated' && requirements !== null && preflightBlocked))} onClick={() => { if (location === 'cluster') chooseCluster(); else void chooseLocal(); }}>Continue</Button>;
@@ -550,7 +566,7 @@ export default function Setup({ ref, onOpenExample, onOpenAgent, onStatus, onMod
           </section>
         </>}
         <div className="setup-column setup-main">
-        <FreshWorkspace asking={freshAsk} working={freshWorking} status={freshShown} plan={freshPlan} onConfirm={() => { void confirmFresh(); }} onCancel={() => setFreshAsk(false)} onDismiss={() => setFreshDismissed(freshKey)} />
+        <FreshWorkspace asking={freshAsk} working={freshWorking} status={freshShown} plan={freshPlan} onConfirm={() => { void confirmFresh(); }} onCancel={() => setFreshAsk(false)} onDismiss={() => setFreshDismissed(shownKey)} />
         {!workspace && !selected && upgradePanel}
         {workspace && status && !freshUnfinished && <Workspace replacing={freshReplacing} ordinaryRecovery={ordinaryRecovery} updating={upgrading} updateBlocked={!!notice && (notice !== 'unknown' || !!status.workspaceReplaced)} upgrade={upgradePanel} status={status} busy={changing || recoveryOnly} stopping={sending && pendingAction !== 'start'} starting={sending && pendingAction === 'start'} error={error} onStart={() => { void chooseLocal(); }} onCancel={() => { void chooseLocal('cancel'); }} onCluster={() => chooseCluster()} active={active && view === 'local'} onFresh={freshBlocked ? undefined : askFresh} freshOffered={freshOffered} helpLines={freshLines} memoryBytes={requirements?.memoryBytes} />}
         {!workspace && selected && status && !freshUnfinished && <SetupProgress job={!!firstJob} onJobToNavigator={firstJob ? onJobToNavigator : undefined} replacing={freshReplacing} ordinaryRecovery={ordinaryRecovery} updating={upgrading} updateBlocked={!!notice && (notice !== 'unknown' || !!status.workspaceReplaced)} upgrade={upgradePanel} modelUnavailable={modelUnavailable} onChooseProvider={() => setProviderChange(value => value + 1)} status={status} firstCheck={firstJob ? undefined : firstCheck} firstTestResult={firstJob ? undefined : firstTestResult} initialAutomatic={firstJob ? false : initialAutomatic} onCheckFirstTest={firstJob ? undefined : onCheckFirstTest} busy={sending || upgradeBusy || !!upgrade?.busy && !ordinaryStarting || upgradeObservation.pending || recoveryOnly} stopping={sending && pendingAction !== 'start'} error={error} modelState={modelMounted ? modelState : 'idle'} onCancel={() => { void chooseLocal('cancel'); }} onRestart={() => { void chooseLocal(); }} onCluster={() => chooseCluster()} onOpenExample={openExample} guided={guided} onSetUpLater={onSetUpLater} cards={twoCards} onFresh={freshOffered ? askFresh : undefined} helpLines={freshLines} onFreshWorkspace={freshBlocked ? undefined : askFresh} memoryBytes={requirements?.memoryBytes} />}

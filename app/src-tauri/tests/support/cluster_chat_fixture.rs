@@ -37,6 +37,8 @@ pub struct Orka {
     /// Hold Session reads until notified, after the Task has finished: the last moment of a turn.
     pub session_gate: Option<Arc<tokio::sync::Notify>>,
     pub session_waiting: bool,
+    /// The confirmed access can no longer authenticate: every request is refused as lost.
+    pub lost: bool,
 }
 impl Orka {
     pub fn requests(&self, method: &str) -> Vec<&String> {
@@ -280,6 +282,9 @@ struct Opener {
     orka: Arc<Mutex<Orka>>,
 }
 impl ClusterOpen for Opener {
+    fn lost(&self) -> bool {
+        self.orka.lock().unwrap().lost
+    }
     fn open(&self) -> WireFuture<'_, Result<Arc<dyn ClusterWire>, ChatError>> {
         {
             let mut orka = self.orka.lock().unwrap();
@@ -310,6 +315,9 @@ struct Wire {
 impl ClusterWire for Wire {
     fn exchange(&self, request: WireRequest) -> WireFuture<'_, Result<(u16, Vec<u8>), ChatError>> {
         Box::pin(async move {
+            if self.orka.lock().unwrap().lost {
+                return Err(ChatError::AccessLost);
+            }
             let gate = request
                 .uri
                 .starts_with("/api/v1/sessions/")

@@ -48,6 +48,9 @@ struct Opener {
     provider: ProviderId,
 }
 impl ClusterOpen for Opener {
+    fn lost(&self) -> bool {
+        self.access.lost()
+    }
     /// A fresh kubeconfig read and destination revalidation for every worker run, as Send does.
     fn open(&self) -> WireFuture<'_, Result<Arc<dyn ClusterWire>, ChatError>> {
         Box::pin(async move {

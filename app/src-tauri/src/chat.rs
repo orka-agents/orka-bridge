@@ -552,6 +552,21 @@ impl ChatOwner {
             self.make_room(&mut entries, &key);
         }
         let e = entries.entry(key.clone()).or_insert_with(|| Entry::new(id));
+        // A turn held on a cluster access that can no longer authenticate can't be reconnected
+        // or stopped through it, and acting with another identity is never done. New forgets it
+        // without touching the cluster: its resources, a Task that may still run included, are
+        // kept there and said so.
+        let stranded = !e.view.busy
+            && e.lease.is_some()
+            && e.context
+                .as_ref()
+                .and_then(|c| c.cluster.as_ref())
+                .is_some_and(|cluster| cluster.open.lost());
+        if stranded {
+            e.lease = None;
+            e.context = None;
+            e.view.kept_on_cluster = true;
+        }
         if e.view.busy || e.lease.is_some() {
             return Err(ChatError::Busy);
         }
@@ -933,9 +948,11 @@ impl Worker {
                             Binding::Local { connection, .. } => {
                                 crate::navigator::agent_source(&connection.selection.model, &saved)
                             }
-                            Binding::Cluster { .. } => {
-                                crate::navigator::agent_source(&self.default_model().await?, &saved)
-                            }
+                            // Never this computer's saved agents: see `navigator::ON_A_CLUSTER`.
+                            Binding::Cluster { .. } => crate::navigator::agent_source(
+                                &self.default_model().await?,
+                                crate::navigator::ON_A_CLUSTER,
+                            ),
                         },
                     }
                 }

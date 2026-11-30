@@ -53,6 +53,36 @@ fn navigator() -> bridge_engine::agent_folder::DocumentId {
     bridge_engine::navigator::CONVERSATION
 }
 
+// This computer's saved agents never reach a cluster: not in the Agent's prompt, nor anywhere else.
+#[tokio::test]
+async fn a_cluster_navigator_is_never_told_this_computers_saved_agents() {
+    let (orka, channel) = place().await;
+    let owner = ChatOwner::new(tokio::runtime::Handle::current());
+    let saved = "- private-helper: Reads the finance share at \\\\corp\\ledger";
+    owner
+        .send_navigator_on(channel.clone(), saved.into(), "What is a Task?".into())
+        .unwrap();
+    let s = settled(&owner, &channel, navigator()).await;
+    assert_eq!(s.state, ChatState::Ready, "{s:?}");
+    let o = orka.lock().unwrap();
+    assert!(!o.bodies.is_empty());
+    for body in &o.bodies {
+        let text = body.to_string();
+        assert!(
+            !text.contains("private-helper") && !text.contains("ledger"),
+            "{text}"
+        );
+    }
+    let agent = o
+        .bodies
+        .iter()
+        .find(|b| b["name"].as_str().unwrap().starts_with("bridge-nav-agent-"))
+        .unwrap();
+    assert!(agent
+        .to_string()
+        .contains("doesn't share the saved agents on this computer"));
+}
+
 // Two Navigator turns keep one Agent and one Session; the second Task appends without create.
 #[tokio::test]
 async fn navigator_turns_on_a_cluster_share_one_session_and_the_default_model() {
@@ -219,6 +249,33 @@ async fn stop_deletes_the_running_task() {
     let o = orka.lock().unwrap();
     assert_eq!(o.requests("DELETE").len(), 1);
     assert!(o.requests("DELETE")[0].starts_with("DELETE /api/v1/tasks/bridge-chat-task-"));
+}
+
+// A turn held when its access stops authenticating is never left stuck: New forgets it without
+// acting on the cluster, and says its resources are kept there.
+#[tokio::test]
+async fn new_forgets_a_turn_held_on_an_access_that_can_no_longer_authenticate() {
+    let (orka, channel) = place().await;
+    orka.lock().unwrap().hold = true;
+    let (_home, folder) = folder();
+    let id = folder.document_id();
+    let owner = ChatOwner::new(tokio::runtime::Handle::current());
+    owner
+        .send_on(channel.clone(), folder.clone(), "Long task".into())
+        .unwrap();
+    until(&owner, &channel, id, |s| s.state == ChatState::Working).await;
+    orka.lock().unwrap().lost = true;
+    let held = settled(&owner, &channel, id).await;
+    assert!(!held.can_send, "{held:?}");
+    let logged = orka.lock().unwrap().log.len();
+    let fresh = owner.new_conversation_on(&channel, id).unwrap();
+    assert!(fresh.can_send && fresh.kept_on_cluster, "{fresh:?}");
+    assert_eq!(fresh.state, ChatState::Ready);
+    // Nothing was sent with the lost access, and nothing was deleted.
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    let o = orka.lock().unwrap();
+    assert_eq!(o.log.len(), logged);
+    assert!(o.requests("DELETE").is_empty());
 }
 
 // Stop pressed after the worker's last request is never lost: the turn says its Task had finished.

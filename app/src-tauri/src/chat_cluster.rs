@@ -28,6 +28,11 @@ pub trait ClusterWire: Send + Sync {
 /// Opens a fresh connection for one conversation step, revalidating the confirmed access.
 pub trait ClusterOpen: Send + Sync {
     fn open(&self) -> WireFuture<'_, Result<Arc<dyn ClusterWire>, ChatError>>;
+    /// The confirmed access behind this channel can no longer authenticate: nothing it opens
+    /// would reach the cluster as the person confirmed it.
+    fn lost(&self) -> bool {
+        false
+    }
 }
 /// Where a cluster conversation runs. Built natively from the confirmed access for the
 /// renderer's opaque target and AI connection ids; never from renderer names or paths.

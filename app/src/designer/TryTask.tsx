@@ -216,7 +216,7 @@ export default function TryTask({ documentId, agentName, model, blocked, place, 
       {failure && <div className="alert alert-failed"><p role="alert" className="alert-title">{failure}</p></div>}
       {place && snapshot?.readOnly && <p className="muted">This task ran with another AI connection on {place.name}. The next task starts fresh with the one chosen now.</p>}
       {!recoveryOnCard && (canStop || canReconnect) && <div className="try-recovery">{recovery}</div>}
-      {place && snapshot?.keptOnCluster && <p className="muted">Earlier tasks stay on {place.name}: your access there doesn’t allow Bridge to delete them.</p>}
+      {place && snapshot?.keptOnCluster && <p className="muted">Earlier tasks stay on {place.name}: Bridge couldn’t delete them.</p>}
     </form>
     {current ? <Result label="Task result" turn={current} live={live} lost={snapshot?.error === 'accessLost' ? chatErrors.accessLost : undefined} waiting={waiting} model={models.current.get(turns.length - 1)}
       actions={recoveryOnCard ? recovery : <Button type="button" kind="secondary" disabled={!!reason} title={reason} onClick={() => { void run(current.message); }}>Run again</Button>} />

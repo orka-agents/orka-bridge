@@ -272,6 +272,55 @@ fn a_crash_at_every_point_leaves_the_old_workspace_or_a_state_recovery_finishes(
 }
 
 #[test]
+fn a_panic_is_reported_as_unchanged_only_when_nothing_moved() {
+    for point in [
+        "intent",
+        "rename",
+        "renamed",
+        "retired-recorded",
+        "ai",
+        "settled",
+    ] {
+        let scene = Scene::new();
+        let store = Store::default();
+        let before = settled_transaction(&scene.local);
+        assert_eq!(before, None, "{point}");
+        assert!(scene.replace(&store, Some(point)).is_err(), "{point}");
+        // Past the rename the workspace is set aside, and from "ai" on its sign-in is gone,
+        // even once the intent says settled.
+        match after_panic(&scene.local, before) {
+            Failure::Refused(Refusal::Unavailable) => {
+                assert!(matches!(point, "intent" | "rename"), "{point}")
+            }
+            Failure::Interrupted(transaction) => {
+                assert!(!matches!(point, "intent" | "rename"), "{point}");
+                assert_eq!(transaction, scene.intent().unwrap().transaction, "{point}");
+            }
+            other => panic!("{point}: {other:?}"),
+        }
+    }
+    // An earlier fresh workspace's settled record is not this action's: a panic before the
+    // action wrote its own intent moved nothing.
+    let scene = Scene::new();
+    let settled = scene.replace(&Store::default(), None).unwrap();
+    let before = settled_transaction(&scene.local);
+    assert_eq!(before, Some(settled.transaction));
+    assert!(matches!(
+        after_panic(&scene.local, before),
+        Failure::Refused(Refusal::Unavailable)
+    ));
+    assert!(matches!(
+        after_panic(&scene.local, None),
+        Failure::Interrupted(transaction) if transaction == settled.transaction
+    ));
+    // Nothing on disk at all is nothing moved.
+    assert!(matches!(
+        after_panic(&Scene::new().local, None),
+        Failure::Refused(Refusal::Unavailable)
+    ));
+}
+
+#[test]
 fn a_rename_lost_with_an_unflushed_directory_is_undone_and_the_workspace_kept() {
     let scene = Scene::new();
     let before = scene.intact();

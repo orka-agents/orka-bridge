@@ -1,11 +1,11 @@
 import { useEffect, useRef, useState } from 'react';
 import { Button } from '../components/Button';
 import { StatusPill } from '../components/DesignSystem';
-import { type FreshPlan, type FreshStatus, downloadLine, freshDetails, refusalCopy } from './fresh';
+import { type FreshPlan, type FreshShown, downloadLine, freshDetails, refusalCopy } from './fresh';
 
 // One confirmation and one outcome for Start a fresh workspace, whichever card asked for it.
 export default function FreshWorkspace({ asking, working, status, plan, onConfirm, onCancel, onDismiss }: {
-  asking: boolean; working: boolean; status?: FreshStatus; plan?: FreshPlan;
+  asking: boolean; working: boolean; status?: FreshShown; plan?: FreshPlan;
   onConfirm: () => void; onCancel: () => void; onDismiss: () => void;
 }) {
   const heading = useRef<HTMLHeadingElement>(null);
@@ -78,6 +78,16 @@ export default function FreshWorkspace({ asking, working, status, plan, onConfir
     </div>
     <div className="workspace-step-actions">{copyAction}</div></div>
     {folders(status.found, `To continue, quit Bridge and move ${status.found.length > 1 ? 'these' : 'this'} out of Bridge's folder, for example to your desktop, then reopen Bridge. Keep ${status.found.length > 1 ? 'them' : 'it'} until the new workspace works:`)}
+    {notice && <p role="status">{notice}</p>}
+  </section>;
+  // The reply was lost, so the replacement may have run: never "nothing changed" until native says so.
+  if (status?.state === 'unconfirmed') return <section className="card workspace-fresh" aria-labelledby="fresh-title">
+    <div className="workspace-failure" role="alert"><div className="workspace-failure-explanation">
+      <h2 id="fresh-title" ref={heading} tabIndex={-1} className="failure-summary">Bridge couldn't confirm the fresh workspace</h2>
+      <p>Bridge didn't get an answer from Start a fresh workspace, so it may have stopped the workspace and set it aside. Your agent files are kept.</p>
+      <p className="muted">Bridge shows what happened as soon as the workspace says. If this stays, quit Bridge and reopen it: Bridge finishes or undoes an unfinished fresh workspace when it opens.</p>
+    </div>
+    <div className="workspace-step-actions">{copyAction}</div></div>
     {notice && <p role="status">{notice}</p>}
   </section>;
   if (status?.state !== 'replaced') return null;

@@ -45,13 +45,22 @@ export function validCard(value: unknown): value is Card {
 }
 
 const block = /^```navigator-card[ \t]*\r?\n([\s\S]*?)\r?\n```[ \t]*$/gm;
+// The digest pages one `Sources:` line names, when every one is in the bundled digest.
+function citedSources(line: string): string[] | undefined {
+  const match = /^Sources?:\s*(.+)$/.exec(line.trim());
+  const cited = match?.[1].split(',').map(source => source.trim().replace(/^`|`$/g, '')).filter(Boolean);
+  return cited?.length && cited.every(source => digestSources.has(source)) ? [...new Set(cited)] : undefined;
+}
 // Splits a reply into prose, at most one validated card and the digest pages it cites.
 export function parseReply(answer: string): Reply {
   let prose = answer.replace(/\r\n/g, '\n');
   let card: Card | undefined;
   const blocks = [...prose.matchAll(block)];
+  // A card ends the reply, as the instructions say: only its Sources line may follow. Anything after it, such as
+  // "don't create this", leaves the block as written.
+  const last = blocks.length === 1 ? prose.slice(blocks[0].index! + blocks[0][0].length).trim() : '';
   // One proposal per reply: two blocks, or one that fails validation, are shown as written.
-  if (blocks.length === 1) {
+  if (blocks.length === 1 && (!last || !last.includes('\n') && citedSources(last))) {
     let value: unknown;
     try { value = JSON.parse(blocks[0][1]); } catch { value = undefined; }
     if (validCard(value)) {
@@ -61,13 +70,10 @@ export function parseReply(answer: string): Reply {
   }
   let sources: string[] = [];
   const lines = prose.trimEnd().split('\n');
-  const last = /^Sources?:\s*(.+)$/.exec(lines.at(-1)?.trim() ?? '');
-  if (last) {
-    const cited = last[1].split(',').map(source => source.trim().replace(/^`|`$/g, '')).filter(Boolean);
-    if (cited.length && cited.every(source => digestSources.has(source))) {
-      sources = [...new Set(cited)];
-      prose = lines.slice(0, -1).join('\n').trimEnd();
-    }
+  const cited = citedSources(lines.at(-1) ?? '');
+  if (cited) {
+    sources = cited;
+    prose = lines.slice(0, -1).join('\n').trimEnd();
   }
   return { prose: prose.trim(), card, sources };
 }

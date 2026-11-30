@@ -1493,6 +1493,9 @@ impl LocalVm {
             }
         }
         let was_running = self.status() == LocalVmStatus::Ready;
+        // An earlier fresh workspace's settled record, so a panic below is never read as this one's.
+        let settled_before = crate::workspace_fresh::settled_transaction(&local);
+        let judged = local.clone();
         self.publish_fresh(Fresh::Replacing);
         let vm = self.clone();
         tokio::spawn(async move {
@@ -1513,7 +1516,12 @@ impl LocalVm {
             })
             .await
             // Whatever a panic interrupted, the launch gate decides what may start.
-            .unwrap_or_else(|_| Err(crate::workspace_fresh::after_panic(&worker_local)));
+            .unwrap_or_else(|_| {
+                Err(crate::workspace_fresh::after_panic(
+                    &worker_local,
+                    settled_before,
+                ))
+            });
             let (settled, reclaimable) = match result {
                 Ok(value) => value,
                 Err(Failure::Refused(reason)) => {
@@ -1580,7 +1588,22 @@ impl LocalVm {
             dto
         })
         .await
-        .unwrap_or_else(|_| Fresh::refused(Refusal::Unavailable))
+        // A panic past the stop is judged from disk as above: unchanged only when nothing moved.
+        .unwrap_or_else(|_| {
+            match crate::workspace_fresh::after_panic(&judged, settled_before) {
+                Failure::Refused(reason) => self.publish_refusal(reason, false, None),
+                Failure::Interrupted(transaction) => {
+                    self.block_fresh();
+                    self.publish_fresh(Fresh::Interrupted { transaction })
+                }
+                Failure::Conflict(found) => {
+                    self.block_fresh();
+                    self.publish_fresh(Fresh::Conflict {
+                        found: crate::workspace_fresh::display_names(&judged, &found),
+                    })
+                }
+            }
+        })
     }
     /// Delete retired workspaces in the background. What cannot be deleted stays reported as
     /// reclaimable space, whichever fresh-workspace status is showing; it never fails the

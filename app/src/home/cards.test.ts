@@ -36,6 +36,18 @@ test('unknown kinds, unknown or missing fields and bad values stay plain text', 
   expect(parseReply(broken).card).toBeUndefined();
 });
 
+test('a block followed by more than its Sources line stays plain text', () => {
+  const [source] = [...digestSources];
+  for (const after of ['Actually, don’t create this task.', `Sources: ${source}\nOne more thing.`, 'Sources: orka:secret.md']) {
+    const answer = `Here.\n\n${block(task)}\n\n${after}`;
+    expect(parseReply(answer).card).toBeUndefined();
+    expect(parseReply(answer).prose).toContain(block(task));
+  }
+  // The block may close the reply, or come just before its Sources line.
+  expect(parseReply(`Here.\n\n${block(task)}\n\n`).card).toEqual(task);
+  expect(parseReply(`Here.\n\n${block(task)}\n\nSources: ${source}`)).toEqual({ prose: 'Here.', card: task, sources: [source] });
+});
+
 test('two proposals in one reply are both shown as written', () => {
   const answer = `${block(task)}\n\n${block({ ...task, agent: 'other' })}`;
   expect(parseReply(answer)).toEqual({ prose: answer, card: undefined, sources: [] });

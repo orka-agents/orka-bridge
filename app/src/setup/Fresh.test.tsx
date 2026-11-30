@@ -161,6 +161,48 @@ test('a stop that cannot be confirmed refuses and says the workspace is as it wa
   expect(screen.queryByRole('heading', { name: "Bridge didn't start a fresh workspace" })).toBeNull();
 });
 
+test.each([
+  ['a lost reply', () => { throw Error('IPC reply lost'); }],
+  ['an unreadable reply', () => ({ state: 'refused', reason: 'unavailable', restarted: false, path: '/x' })],
+])('%s is unconfirmed, never nothing changed, until native status shows the replacement and its reset', async (_, reply) => {
+  const user = await stuck();
+  // The workspace is replaced natively although its reply never arrives.
+  fresh = async () => {
+    status = { selected: 'localVm', localVm: 'installing', model: 'locked', modelSupported: true, workspaceProgress: { phase: 'verifying', bytes: null, totalBytes: null, elapsedMs: 1000, remainingMs: null },
+      workspaceFresh: { state: 'replacing' } };
+    return reply() as FreshStatus;
+  };
+  await user.click(screen.getByRole('button', { name: 'Start a fresh workspace' }));
+  await user.click(within(await screen.findByRole('region', { name: 'Start a fresh workspace?' })).getByRole('button', { name: 'Start a fresh workspace' }));
+  await waitFor(() => expect(screen.queryByText('Nothing was moved or deleted', { exact: false })).toBeNull());
+  expect(screen.queryByRole('heading', { name: "Bridge didn't start a fresh workspace" })).toBeNull();
+  await observe({ ...status, workspaceFresh: { state: 'replaced', transaction, ai: 'removed', reclaimable: [retired], cleaning: true } });
+  // Reconciled from status: the ordinary first-setup screen, as for a reply that arrived.
+  expect(await screen.findByRole('region', { name: 'Workspace setup' })).toBeTruthy();
+  expect(within(screen.getByRole('region', { name: 'Fresh workspace' })).getByRole('status').textContent).toBe('Fresh workspace started. Your agent files are kept. Connect the AI again when the workspace is ready.');
+  expect(screen.queryByText('Nothing was moved or deleted', { exact: false })).toBeNull();
+  // The new workspace's AI card starts over: nothing the stuck one learned applies to it.
+  expect(screen.queryByText("Bridge couldn't remove the previous AI connection from the workspace.", { exact: false })).toBeNull();
+  expect(localStorage.getItem('bridge.firstTest.v1')).toBe('pending');
+});
+
+test('a lost reply with no change natively stays unconfirmed and says how Bridge settles it', async () => {
+  const user = await stuck();
+  fresh = async () => { throw Error('IPC reply lost'); };
+  await user.click(screen.getByRole('button', { name: 'Start a fresh workspace' }));
+  await user.click(within(await screen.findByRole('region', { name: 'Start a fresh workspace?' })).getByRole('button', { name: 'Start a fresh workspace' }));
+  const heading = await screen.findByRole('heading', { name: "Bridge couldn't confirm the fresh workspace" });
+  const card = heading.closest('section')!;
+  expect(card.textContent).toContain('it may have stopped the workspace and set it aside');
+  expect(card.textContent).toContain('quit Bridge and reopen it');
+  expect(card.textContent).not.toContain('Nothing was moved');
+  // An unchanged status is no answer: it stays unconfirmed.
+  await observe({ ...status });
+  expect(screen.getByRole('heading', { name: "Bridge couldn't confirm the fresh workspace" })).toBeTruthy();
+  await user.click(within(card).getByRole('button', { name: 'Copy details for help' }));
+  expect(clipboard).toBe('Bridge fresh workspace\nFresh workspace: reply not confirmed');
+});
+
 test('a workspace with different cluster files offers a fresh workspace beside Open the matching Bridge version', async () => {
   status = { selected: 'localVm', localVm: 'failed', model: 'locked', localVmError: 'Image(WorkspaceVersionUnsupported)', workspaceFailure: { operation: 'verify', cause: 'workspaceVersionUnsupported', codes: [] } };
   const user = userEvent.setup();

@@ -1,6 +1,8 @@
 /* Home is the Navigator. Before a conversation: the mark, the headline, one line, the message box and starters, in
    one centred column. During one: the turns, newest last, with the message box held at the bottom of the page. */
 .home { display: grid; gap: var(--space-4); width: 100%; max-width: 700px; margin-inline: auto; }
+/* Home stays mounted while another page is shown; its own display rules must not show it. */
+.home[hidden] { display: none; }
 .home-hero { display: grid; justify-items: center; gap: var(--space-2-5); text-align: center; }
 .home-hero h1 { margin: 0; font: var(--type-display); letter-spacing: var(--tracking-display); }
 .home-hero p { max-width: 60ch; margin: 0; font: 400 16px/24px var(--font-ui); }
@@ -41,7 +43,7 @@
 .home-start:has(.nav-gate) .art-orca { opacity: .5; }
 
 .home-conversation { max-width: 720px; flex: 1 0 auto; display: flex; flex-direction: column; gap: var(--space-3); }
-.page-content:has(> .home-conversation) { display: flex; flex-direction: column; }
+.page-content:has(> .home-conversation:not([hidden])) { display: flex; flex-direction: column; }
 .nav-turns { flex: 1 0 auto; display: grid; align-content: start; gap: var(--space-4); margin: 0; padding: 0; list-style: none; }
 .nav-turn { display: grid; gap: var(--space-3); min-width: 0; }
 .nav-user { justify-self: end; max-width: 78%; margin: 0; padding: var(--space-2-5) 14px; border-radius: var(--radius-card); background: var(--color-chrome); font: 400 15px/21px var(--font-ui); overflow-wrap: anywhere; white-space: pre-wrap; }
