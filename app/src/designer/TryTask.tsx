@@ -141,10 +141,14 @@ export default function TryTask({ documentId, agentName, model, blocked, place, 
   const earlier = turns.slice(0, -1).map((turn, index) => ({ turn, index })).reverse();
   const live = snapshot?.state;
   const held = !!snapshot && !snapshot.busy && !snapshot.canSend && snapshot.state !== 'contextUnavailable';
+  const unchecked = held && ['observationLost', 'stopUnconfirmed'].includes(snapshot.state);
+  // A task held on cluster access that can no longer authenticate keeps that access, even after the cluster is connected
+  // again, so it can't be checked or stopped. A new task is the way out: native forgets the held one and leaves it there.
+  const stranded = unchecked && snapshot.error === 'accessLost';
   // A conversation from another AI connection is only shown; running a task starts a new one first.
-  const runnable = !!snapshot && !snapshot.busy && (snapshot.canSend || snapshot.readOnly || snapshot.state === 'contextUnavailable');
+  const runnable = !!snapshot && !snapshot.busy && (snapshot.canSend || snapshot.readOnly || snapshot.state === 'contextUnavailable' || stranded);
   const reason = blocked ?? (command ? 'Wait for this action to finish.' : awaitingTurn ? 'Wait for this task to be accepted.' : !snapshot ? 'Opening Try a task…'
-    : held && ['observationLost', 'stopUnconfirmed'].includes(snapshot.state) ? 'Check the last task first: reconnect or stop it.'
+    : unchecked && !stranded ? 'Check the last task first: reconnect or stop it.'
     : !runnable ? 'Wait for the current task or test to finish.' : undefined);
   // When a command settles, the control used may be disabled or gone. Hand focus back to the task field, unless the
   // person moved it somewhere else while the command was in flight.
@@ -209,7 +213,7 @@ export default function TryTask({ documentId, agentName, model, blocked, place, 
           }
         }} />
       <div className="try-composer-foot">
-        <p className="muted" id={hintId}>{reason ?? `Runs once on ${where}. It does not change test results.`}<span className="sr-only"> Enter runs the task · Shift+Enter for a new line</span></p>
+        <p className="muted" id={hintId}>{reason ?? (stranded ? `A new task starts fresh. The last one stays on ${where} and may still be running there.` : `Runs once on ${where}. It does not change test results.`)}<span className="sr-only"> Enter runs the task · Shift+Enter for a new line</span></p>
         <Button type="submit" kind="primary" size="large" disabled={!!reason || !draft.trim()} title={reason ?? (!draft.trim() ? 'Describe the task first.' : undefined)}>Run task</Button>
       </div>
       <p className={`try-status${routine ? ' sr-only' : ''}`} role="status" aria-live="polite" aria-atomic="true">{routine && !current ? undefined : status}</p>

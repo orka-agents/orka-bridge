@@ -1038,17 +1038,51 @@ fn the_status_plan_reads_update_history_without_taking_any_lock() {
 }
 
 #[test]
-fn the_cached_image_and_download_sizes_come_from_the_pinned_release() {
-    use crate::runtime::image_types::ImageTarget;
+fn a_cached_image_counts_only_when_its_markers_and_manifest_are_the_caches_own() {
+    use sha2::{Digest, Sha256};
     let temp = tempfile::tempdir().unwrap();
     let cache = temp.path().join("image-cache-v1");
-    let sha = "a".repeat(64);
-    assert!(!image_cached(&cache, &sha));
-    fs::create_dir_all(cache.join("images/v2").join(&sha)).unwrap();
-    assert!(!image_cached(&cache, &sha));
-    fs::write(cache.join("images/v2").join(&sha).join("ready.json"), b"{}").unwrap();
-    assert!(image_cached(&cache, &sha));
+    let manifest = br#"{"imageId":"fixture"}"#;
+    let sha = format!("{:x}", Sha256::digest(manifest));
+    let record = |kind: &str, generation: u64| {
+        serde_json::to_string(&serde_json::json!({"schemaVersion":"bridge-image-cache/v1", "kind":kind, "manifestSha256":sha, "generation":generation})).unwrap()
+    };
+    let entry = cache.join("images/v2").join(&sha);
+    let stage = entry.join("generation-1");
+    let judged = |cache: &Path| (image_cached(cache, &sha), cached_check(cache, &sha));
+    // Nothing kept yet: first install downloads it, so the download is checked.
+    assert_eq!(judged(&cache), (false, None));
+    fs::create_dir_all(&stage).unwrap();
+    assert_eq!(judged(&cache), (false, None));
+    // A ready marker the cache would refuse, or whose generation or manifest is not the cache's
+    // own, is refused before anything moves: first install could neither use nor replace it.
+    let damaged = (false, Some(Err(Refusal::Unavailable)));
+    fs::write(entry.join("ready.json"), b"{}").unwrap();
+    assert_eq!(judged(&cache), damaged);
+    fs::write(entry.join("ready.json"), record("ready", 1)).unwrap();
+    assert_eq!(judged(&cache), damaged, "no generation marker");
+    fs::write(stage.join("generation.json"), record("generation", 2)).unwrap();
+    assert_eq!(judged(&cache), damaged, "another generation");
+    fs::write(stage.join("generation.json"), record("generation", 1)).unwrap();
+    assert_eq!(judged(&cache), damaged, "no manifest");
+    fs::write(stage.join("manifest.json"), br#"{"imageId":"other"}"#).unwrap();
+    assert_eq!(judged(&cache), damaged, "another manifest");
+    fs::write(stage.join("manifest.json"), manifest).unwrap();
+    assert_eq!(judged(&cache), (true, Some(Ok(()))));
+    // Another release's marker vouches for nothing here.
+    fs::write(
+        entry.join("ready.json"),
+        record("ready", 1).replace(&sha, &"a".repeat(64)),
+    )
+    .unwrap();
+    assert_eq!(judged(&cache), damaged);
     assert!(!image_cached(&cache, "../a"));
+    assert_eq!(cached_check(&cache, "../a"), None);
+}
+
+#[test]
+fn the_download_sizes_come_from_the_pinned_release() {
+    use crate::runtime::image_types::ImageTarget;
     for (target, manifest, disk) in [
         (
             ImageTarget::MacosArm64,

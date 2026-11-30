@@ -3,11 +3,15 @@ import type { AgentProposal, TaskProposal } from './cards';
 
 // What the person did with each card in the current conversation, kept for this run of Bridge so Home can be left
 // and reopened. The Navigator's turns themselves stay in native memory; a card stores only the id of what it created.
-export type TaskOutcome = { phase: string; answer: string | null; tools: string[]; startedAt: number; finishedAt: number | null; stopped: boolean; reached: number };
+// `notCreated`: native ended the send before its Task existed, with why when native said ('' when it can't be told).
+export type TaskOutcome = { phase: string; answer: string | null; tools: string[]; startedAt: number; finishedAt: number | null; stopped: boolean; reached: number; notCreated?: string };
 // `where` names the cluster a task was created on; absent means this computer. `conversation` is the conversation (and so
 // the place) it was created in: the card follows and stops it only there, never on another place.
 // `unconfirmed`: the send's reply was lost, so Bridge doesn't know yet whether the Task exists; it is never created again.
-export type TaskRun = { documentId: string; agent: string; message: string; requestedAt: number; where?: string; conversation: string; unconfirmed?: true; outcome?: TaskOutcome };
+// `turn` and `attempt` identify the send in its native conversation, which adds one turn per admitted send, in order, and
+// counts every send it receives: its turn is the one at `turn`, the conversation's turn count when it was sent, and the
+// count reaches `attempt` with it when no other send arrives first.
+export type TaskRun = { documentId: string; agent: string; message: string; requestedAt: number; turn: number; attempt?: number; where?: string; conversation: string; unconfirmed?: true; outcome?: TaskOutcome };
 export type CardRecord = {
   status: 'proposed' | 'editing' | 'dismissed' | 'created';
   edited?: TaskProposal | AgentProposal;
@@ -15,6 +19,9 @@ export type CardRecord = {
   agentId?: string;
   task?: TaskRun;
   agent?: { documentId: string; name: string };
+  // A Create task or Run again whose send is on its way. It is kept here, not in the card, so a card that remounts
+  // before the reply (another place, then back) never offers it again; the send records its result when the reply lands.
+  sending?: true;
 };
 export type ConversationState = {
   // Versions of the native conversation before this index belong to earlier conversations.

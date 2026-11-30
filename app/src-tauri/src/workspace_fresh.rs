@@ -980,25 +980,40 @@ pub(crate) fn blocked(local: &Path) -> Option<Refusal> {
     )),
     allow(dead_code)
 )]
-/// Whether the cache already holds the image with this manifest, ready to install. The cache
-/// verifies it again before use; this only decides the confirmation's wording and whether to
-/// check the download first.
+/// Whether the cache already holds the image with this manifest, ready to install: its ready and
+/// generation markers and its manifest are exactly what the cache wrote. The cache hashes the
+/// image again before use; this decides the confirmation's wording.
 pub(crate) fn image_cached(cache: &Path, manifest_sha256: &str) -> bool {
+    cached_image(cache, manifest_sha256) == image_cache::Retained::Ready
+}
+fn cached_image(cache: &Path, manifest_sha256: &str) -> image_cache::Retained {
     if manifest_sha256.len() != 64
         || !manifest_sha256
             .bytes()
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
     {
-        return false;
+        return image_cache::Retained::Absent;
     }
-    fs::symlink_metadata(
-        cache
-            .join("images")
-            .join("v2")
-            .join(manifest_sha256)
-            .join("ready.json"),
-    )
-    .is_ok_and(|m| m.is_file())
+    image_cache::retained(cache, manifest_sha256)
+}
+// Used by the native factory, which is built only for the shipping platforms.
+#[cfg_attr(
+    not(any(
+        all(windows, target_arch = "x86_64"),
+        all(target_os = "macos", target_arch = "aarch64")
+    )),
+    allow(dead_code)
+)]
+/// Before a fresh workspace stops or retires anything, what the cached image settles: a ready
+/// image needs no download check; a ready marker the cache would refuse is refused now, while the
+/// workspace is still in place, because first install could neither use nor replace it. `None`
+/// means first install downloads the image, so the download must be checked.
+pub(crate) fn cached_check(cache: &Path, manifest_sha256: &str) -> Option<Result<(), Refusal>> {
+    match cached_image(cache, manifest_sha256) {
+        image_cache::Retained::Ready => Some(Ok(())),
+        image_cache::Retained::Damaged => Some(Err(Refusal::Unavailable)),
+        image_cache::Retained::Absent => None,
+    }
 }
 // Used by the native factory, which is built only for the shipping platforms.
 #[cfg_attr(

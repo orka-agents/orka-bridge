@@ -341,7 +341,7 @@ test('a cluster card follows its task on the cluster, and its Stop never reaches
 
 test('a task card from another place follows nothing and acts on nothing here', async () => {
   nav.turns = [turn('Check a page', 'Here is a task.\n\n' + card({ kind: 'task', agent: 'web-reader', task: 'Read https://example.com' }))];
-  updateConversation('', () => ({ startVersion: 0, cards: { [String(nav.turns[0].startedAt)]: { status: 'created', task: { documentId: SAMPLE_DOCUMENT_ID, agent: 'web-reader', message: 'Read https://example.com', requestedAt: Date.now(), where: 'team-dev', conversation: 'elsewhere' } } } }));
+  updateConversation('', () => ({ startVersion: 0, cards: { [String(nav.turns[0].startedAt)]: { status: 'created', task: { documentId: SAMPLE_DOCUMENT_ID, agent: 'web-reader', message: 'Read https://example.com', requestedAt: Date.now(), turn: 0, where: 'team-dev', conversation: 'elsewhere' } } } }));
   home();
   const elsewhere = await screen.findByRole('article', { name: 'Task web-reader: On team-dev' });
   expect(within(elsewhere).queryByRole('button')).toBeNull();
@@ -363,7 +363,7 @@ test('a lost send reply leaves the task unconfirmed, never offers Create task ag
     if (command === 'agent_open') return { documentId: SAMPLE_DOCUMENT_ID, name: 'web-reader', agent: webReader, tests, source: { agent: 'a'.repeat(64), tests: 'b'.repeat(64) } };
     // The Task is created natively, but its reply never arrives, and the first reads miss it.
     if (command === 'agent_chat_send') { created.push(turn(String(args.message), null, { phase: 'Pending', startedAt: Date.now() })); throw Error('reply lost'); }
-    return { documentId: args.documentId, state: 'ready', busy: false, canSend: true, versions: [{ turns: seen ? created : [] }], error: null, denied: null, keptOnCluster: false, readOnly: false };
+    return { documentId: args.documentId, state: seen ? 'working' : 'ready', busy: seen, canSend: !seen, versions: [{ turns: seen ? created : [] }], error: null, denied: null, keptOnCluster: false, readOnly: false };
   });
   const created: Turn[] = []; let seen = false;
   await user.click(create);
@@ -378,6 +378,157 @@ test('a lost send reply leaves the task unconfirmed, never offers Create task ag
   expect(await screen.findByRole('article', { name: 'Task web-reader: Running' }, { timeout: 3000 })).toBeTruthy();
   expect(screen.getByText('Created. It is running on this computer.')).toBeTruthy();
   expect(screen.queryByRole('article', { name: 'Task web-reader: Not confirmed' })).toBeNull();
+});
+
+test('a card that remounts while its send is on its way never offers Create task for it again, and follows it once the reply lands', async () => {
+  const question = 'What does https://example.com say?';
+  nav.turns = [turn(question, `That needs the live page.\n\n${card({ kind: 'task', agent: 'web-reader', task: question })}`)];
+  let release!: () => void;
+  const landed = new Promise<void>(resolve => { release = resolve; });
+  mockIPC(async (command, raw) => {
+    const args = (raw ?? {}) as Record<string, unknown>;
+    calls.push({ command, args });
+    if (command.startsWith('navigator_')) return navSnapshot();
+    if (command === 'agents_list') return [{ id: SAMPLE_DOCUMENT_ID, name: 'web-reader', path: null, available: true }];
+    if (command === 'agent_open') return { documentId: SAMPLE_DOCUMENT_ID, name: 'web-reader', agent: webReader, tests, source: { agent: 'a'.repeat(64), tests: 'b'.repeat(64) } };
+    // Native admits the send and the Task finishes at once; the reply reaches the renderer only after the card remounts.
+    if (command === 'agent_chat_send') { task.turns.push(turn(String(args.message), 'Example Domain', { startedAt: Date.now(), finishedAt: Date.now() })); await landed; }
+    return { documentId: args.documentId, state: 'ready', busy: false, canSend: true, versions: [{ turns: task.turns }], error: null, denied: null, keptOnCluster: false, readOnly: false };
+  });
+  const user = userEvent.setup();
+  const handlers = { onOpenPage: vi.fn(), onOpenAgent: vi.fn(), onAgentCreated: vi.fn(), onThisComputer: vi.fn() };
+  const view = (gate: NavigatorGate) => <main aria-labelledby="page-title"><Home active revision={0} gate={gate} {...handlers} /></main>;
+  const { rerender } = render(view(ready));
+  const create = within(await screen.findByRole('article', { name: 'Proposed task' })).getByRole('button', { name: 'Create task' });
+  await waitFor(() => expect(create.matches(':disabled')).toBe(false));
+  await user.click(create);
+  await waitFor(() => expect(calls.some(call => call.command === 'agent_chat_send')).toBe(true));
+  // The person switches Orka and back before the reply arrives: the card and its hook remount, and see native idle.
+  rerender(view({ kind: 'ready', place: cluster }));
+  const remounted = calls.length;
+  rerender(view(ready));
+  const again = await screen.findByRole('article', { name: 'Proposed task' });
+  await waitFor(() => expect(calls.slice(remounted).some(call => call.command === 'agent_chat_status' && !('targetId' in call.args))).toBe(true));
+  await new Promise(resolve => setTimeout(resolve, 50));
+  expect(within(again).getByRole('button', { name: 'Create task' }).matches(':disabled')).toBe(true);
+  release();
+  const done = await screen.findByRole('article', { name: 'Task web-reader: Succeeded' });
+  expect(within(done).getByText('Example Domain')).toBeTruthy();
+  expect(screen.queryByRole('button', { name: 'Create task' })).toBeNull();
+  expect(calls.filter(call => call.command === 'agent_chat_send')).toHaveLength(1);
+});
+
+// A Try a task conversation as native reports it, counting every send it received.
+const chat = (turns: Turn[], extra: Record<string, unknown> = {}) => ({ documentId: SAMPLE_DOCUMENT_ID, state: 'ready', busy: false, canSend: true, versions: [{ turns }], error: null, denied: null, keptOnCluster: false, readOnly: false, attempts: turns.length, ...extra });
+function taskIPC(native: (command: string, args: Record<string, unknown>) => unknown) {
+  mockIPC((command, raw) => {
+    const args = (raw ?? {}) as Record<string, unknown>;
+    calls.push({ command, args });
+    if (command.startsWith('navigator_')) return navSnapshot();
+    if (command === 'agents_list') return [{ id: SAMPLE_DOCUMENT_ID, name: 'web-reader', path: null, available: true }];
+    if (command === 'agent_open') return { documentId: SAMPLE_DOCUMENT_ID, name: 'web-reader', agent: webReader, tests, source: { agent: 'a'.repeat(64), tests: 'b'.repeat(64) } };
+    return native(command, args);
+  });
+}
+
+test('Run again is never settled by the earlier task with the same message', async () => {
+  const question = 'What does https://example.com say?';
+  nav.turns = [turn(question, `That needs the live page.\n\n${card({ kind: 'task', agent: 'web-reader', task: question })}`)];
+  const earlier = turn(question, 'The earlier answer', { startedAt: Date.now(), finishedAt: Date.now() });
+  updateConversation('', () => ({ startVersion: 0, cards: { [String(nav.turns[0].startedAt)]: { status: 'created', task: { documentId: SAMPLE_DOCUMENT_ID, agent: 'web-reader', message: question, requestedAt: Date.now(), turn: 0, attempt: 1, conversation: '',
+    outcome: { phase: 'Succeeded', answer: 'The earlier answer', tools: [], startedAt: earlier.startedAt, finishedAt: earlier.finishedAt, stopped: false, reached: 4 } } } } }));
+  // The rerun is admitted, then ends before it becomes a turn; the earlier identical turn is still the newest.
+  let sent = false;
+  taskIPC(command => command === 'agent_chat_send' ? (sent = true, chat([earlier], { state: 'preparing', busy: true, canSend: false, attempts: 2 }))
+    : chat([earlier], sent ? { attempts: 2, error: 'source' } : {}));
+  const user = userEvent.setup(); home();
+  const done = await screen.findByRole('article', { name: 'Task web-reader: Succeeded' });
+  const again = within(done).getByRole('button', { name: 'Run again' });
+  await waitFor(() => expect(again.matches(':disabled')).toBe(false));
+  await user.click(again);
+  await waitFor(() => expect(calls.some(call => call.command === 'agent_chat_send')).toBe(true));
+  const after = calls.length;
+  await waitFor(() => expect(calls.slice(after).filter(call => call.command === 'agent_chat_status').length).toBeGreaterThan(1), { timeout: 3000 });
+  expect(screen.queryByRole('article', { name: 'Task web-reader: Succeeded' })).toBeNull();
+  expect(screen.queryByText('The earlier answer')).toBeNull();
+});
+
+test('a newer turn with the same message is never the card\'s, and its Stop never reaches it', async () => {
+  const question = 'What does https://example.com say?';
+  nav.turns = [turn(question, `That needs the live page.\n\n${card({ kind: 'task', agent: 'web-reader', task: question })}`)];
+  // This card's Task finishes and, before the card reads again, a newer send with the same message is running.
+  const ours = turn(question, 'Our answer', { startedAt: Date.now(), finishedAt: Date.now() });
+  let sent = false;
+  taskIPC(command => command === 'agent_chat_send' ? (sent = true, chat([turn(question, null, { phase: 'Pending', startedAt: Date.now() })], { state: 'working', busy: true, canSend: false }))
+    : sent ? chat([ours, turn(question, null, { startedAt: Date.now() + 1000 })], { state: 'working', busy: true, canSend: false }) : chat([]));
+  const user = userEvent.setup(); home();
+  const create = within(await screen.findByRole('article', { name: 'Proposed task' })).getByRole('button', { name: 'Create task' });
+  await waitFor(() => expect(create.matches(':disabled')).toBe(false));
+  await user.click(create);
+  const done = await screen.findByRole('article', { name: 'Task web-reader: Succeeded' });
+  expect(within(done).getByText('Our answer')).toBeTruthy();
+  expect(screen.queryByRole('button', { name: 'Stop task' })).toBeNull();
+  expect(calls.some(call => call.command === 'agent_chat_stop')).toBe(false);
+});
+
+test('a send native ends before its Task exists says why and offers Try again, instead of Running forever', async () => {
+  const question = 'What does https://example.com say?';
+  nav.turns = [turn(question, `That needs the live page.\n\n${card({ kind: 'task', agent: 'web-reader', task: question })}`)];
+  // Preparing, then a refused preflight: native settles with its error and no turn.
+  let sends = 0;
+  taskIPC(command => command === 'agent_chat_send' ? (sends++, chat([], { state: 'preparing', busy: true, canSend: false, attempts: sends }))
+    : chat([], { attempts: sends, error: sends ? 'source' : null }));
+  const user = userEvent.setup(); home();
+  const create = within(await screen.findByRole('article', { name: 'Proposed task' })).getByRole('button', { name: 'Create task' });
+  await waitFor(() => expect(create.matches(':disabled')).toBe(false));
+  await user.click(create);
+  const failed = await screen.findByRole('article', { name: 'Task web-reader: Not created' });
+  expect(within(failed).getByText('The task wasn’t created.')).toBeTruthy();
+  expect(within(failed).getByText('Check your saved agent file before trying again.')).toBeTruthy();
+  expect(screen.getByText('It wasn’t created on this computer. Nothing ran.')).toBeTruthy();
+  const again = within(failed).getByRole('button', { name: 'Try again' });
+  await waitFor(() => expect(again.matches(':disabled')).toBe(false));
+  await user.click(again);
+  await waitFor(() => expect(calls.filter(call => call.command === 'agent_chat_send')).toHaveLength(2));
+});
+
+test('a send whose Task create native refused after its turn appeared is not created, naming the refused permission', async () => {
+  const question = 'What does https://example.com say?';
+  nav.turns = [turn(question, `That needs the live page.\n\n${card({ kind: 'task', agent: 'web-reader', task: question })}`)];
+  let sent = false;
+  taskIPC(command => command === 'agent_chat_send' ? (sent = true, chat([], { state: 'preparing', busy: true, canSend: false, attempts: 1 }))
+    : sent ? chat([turn(question, null, { phase: '', startedAt: Date.now() })], { error: 'permission', denied: 'createTasks' }) : chat([]));
+  const user = userEvent.setup(); home({ kind: 'ready', place: cluster });
+  const create = within(await screen.findByRole('article', { name: 'Proposed task' })).getByRole('button', { name: 'Create task' });
+  await waitFor(() => expect(create.matches(':disabled')).toBe(false));
+  await user.click(create);
+  const failed = await screen.findByRole('article', { name: 'Task web-reader: Not created' });
+  expect(within(failed).getByText('Your access to this cluster doesn’t allow “create tasks” in its namespace. Ask the cluster’s administrator to add it.')).toBeTruthy();
+  expect(screen.getByText('It wasn’t created on team-dev. Nothing ran.')).toBeTruthy();
+});
+
+test('a stop Orka accepted without confirming the Task ended says Stop requested, never Cancelled', async () => {
+  const question = 'What does https://example.com say?';
+  nav.turns = [turn(question, `That needs the live page.\n\n${card({ kind: 'task', agent: 'web-reader', task: question })}`)];
+  let state: 'idle' | 'running' | 'stopped' = 'idle';
+  const running = () => turn(question, null, { phase: 'Running', startedAt: 1_700_000_100_000 });
+  taskIPC(command => {
+    if (command === 'agent_chat_send') state = 'running';
+    if (command === 'agent_chat_stop') state = 'stopped';
+    // The Task was deleted, so its phase stays as last seen and termination is unconfirmed.
+    return state === 'idle' ? chat([]) : state === 'running' ? chat([running()], { state: 'working', busy: true, canSend: false })
+      : chat([{ ...running(), terminationUnconfirmed: true }]);
+  });
+  const user = userEvent.setup(); home();
+  const create = within(await screen.findByRole('article', { name: 'Proposed task' })).getByRole('button', { name: 'Create task' });
+  await waitFor(() => expect(create.matches(':disabled')).toBe(false));
+  await user.click(create);
+  await user.click(within(await screen.findByRole('article', { name: 'Task web-reader: Running' })).getByRole('button', { name: 'Stop task' }));
+  const stopped = await screen.findByRole('article', { name: 'Task web-reader: Stop requested' });
+  expect(within(stopped).getByText('Orka accepted it, but Bridge couldn’t confirm the task stopped running', { exact: false })).toBeTruthy();
+  expect(screen.getByText('Stop requested. Bridge couldn’t confirm it stopped.')).toBeTruthy();
+  expect(screen.queryByText('Cancelled')).toBeNull();
+  expect(screen.queryByText('You stopped this task', { exact: false })).toBeNull();
 });
 
 test('a cluster that needs reconnecting offers Reconnect and Open Clusters, not a network warning', async () => {

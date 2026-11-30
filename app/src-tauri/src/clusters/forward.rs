@@ -150,6 +150,13 @@ impl OrkaStreamTransport {
             other => other,
         }
     }
+    /// What a reply sent with `bearer` must not carry: that bearer, the creator's credential, and
+    /// every token of this access the server may still accept, a renewed one's predecessor too.
+    fn guarded(&self, bearer: &str) -> Vec<String> {
+        let mut known = vec![bearer.to_owned(), self.creator_bearer.clone()];
+        known.extend(self.bearer.echo_guard());
+        known
+    }
 }
 impl RemoteAccess {
     /// `current` must be freshly read at admission, not a cached context-name check.
@@ -250,12 +257,14 @@ impl RunTransport for OrkaStreamTransport {
             self.authorized(|bearer| {
                 let (path, body) = (&path, &body);
                 async move {
+                    let guarded = self.guarded(&bearer);
+                    let known: Vec<&str> = guarded.iter().map(String::as_str).collect();
                     self.connection
                         .request(
                             path,
                             &self.namespace,
                             &bearer,
-                            &[&bearer, &self.creator_bearer],
+                            &known,
                             None,
                             Some(body),
                             deadline,
@@ -320,12 +329,14 @@ impl RunTransport for OrkaStreamTransport {
             self.authorized(|bearer| {
                 let after = after.as_deref();
                 async move {
+                    let guarded = self.guarded(&bearer);
+                    let known: Vec<&str> = guarded.iter().map(String::as_str).collect();
                     self.connection
                         .request(
                             path,
                             &self.namespace,
                             &bearer,
-                            &[&bearer, &self.creator_bearer],
+                            &known,
                             after,
                             body,
                             deadline,
@@ -380,7 +391,7 @@ impl OrkaStreamTransport {
                 .connection
                 .exchange(method, uri, &bearer, body, deadline)
                 .await?;
-            if echoes(&bytes, &[&bearer, &self.creator_bearer]) {
+            if echoes(&bytes, &self.guarded(&bearer)) {
                 return Err(ErrorKind::Response);
             }
             // A rejected credential is the access's to renew, not a reply to judge.
@@ -395,9 +406,10 @@ impl OrkaStreamTransport {
 
 /// Whether a reply carries a credential: as raw bytes, or once decoded, where a JSON escape such
 /// as `e` turns back into the bearer itself. The reply is decoded before it is read.
-fn echoes(bytes: &[u8], secrets: &[&str]) -> bool {
+fn echoes(bytes: &[u8], secrets: &[impl AsRef<str>]) -> bool {
     let decoded = serde_json::from_slice::<Value>(bytes).ok();
     secrets.iter().any(|secret| {
+        let secret: &str = secret.as_ref();
         !secret.is_empty()
             && (bytes.windows(secret.len()).any(|w| w == secret.as_bytes())
                 || decoded

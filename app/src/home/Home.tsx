@@ -10,7 +10,7 @@ import { type CardRecord, ConversationKey, selectConversationPlace, updateConver
 import { NAVIGATOR_ID, type NavigatorResult, type ThinksWith, navigatorCall, navigatorErrors } from './navigator-api';
 import Prose from './Prose';
 import { unavailableCopy } from '../setup/availability';
-import TaskCard, { runLine, type TaskPlace } from './TaskCard';
+import TaskCard, { ending, runLine, type TaskPlace } from './TaskCard';
 import './home.css';
 
 // What stands between the person and the Navigator. It thinks with the model of the selected place: the workspace on
@@ -347,8 +347,7 @@ function Answer({ cardKey, reply, record, actionable, agents, onAsk, onOpenPage,
   const task = card?.kind === 'task' && record.status === 'created' ? record.task : undefined;
   // Once a task exists, Bridge's own line about it replaces the proposal's words: the card now shows the Task.
   const outcome = task?.outcome;
-  const words = task?.unconfirmed ? 'Bridge couldn’t confirm the task was created.' : task ? runLine(!outcome ? 'Running' : outcome.stopped || outcome.phase === 'Cancelled' ? 'Cancelled'
-    : outcome.phase === 'Succeeded' ? 'Succeeded' : outcome.phase === 'Failed' ? 'Failed' : 'Unknown', task.where) : reply.prose;
+  const words = task?.unconfirmed ? 'Bridge couldn’t confirm the task was created.' : task ? runLine(ending(outcome, false), task.where) : reply.prose;
   return <>
     <div className="nav-reply">
       <p className="section-label">Navigator</p>

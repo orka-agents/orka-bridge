@@ -12,10 +12,11 @@ const focusFindAbove = 6;
 type Row = { id: string; kind: 'computer' } | { id: string; kind: 'cluster'; place: Place; connected: boolean } | { id: string; kind: 'add' } | { id: string; kind: 'manage' } | { id: string; kind: 'quit' };
 
 /** The footer's place button and its menu. Choosing never reconnects a cluster: one not confirmed in this run opens in Clusters. */
-export default function OrkaSwitcher({ children, title, place, accessLost = false, computerLine, computerTone, onPlace, onClusters, onManage, placeEpoch, onQuit }: {
+export default function OrkaSwitcher({ children, title, place, accessLost = false, computerLine, computerTone, onPlace, onClusters, onManage, placeChoice, onQuit }: {
   children: ReactNode; title?: string; place: SelectedPlace; computerLine?: string; computerTone?: string;
-  /** Changes with every place choice, here or anywhere else: a selection that replies after a newer choice is dropped. */
-  placeEpoch?: () => number;
+  /** The place choice generation every surface shares. A selection advances it when it starts and every place choice
+   * advances it, so a selection that replies after a newer one, here or anywhere else, is dropped. */
+  placeChoice?: { current: number };
   /** The cluster in use can no longer authenticate and needs reconnecting. */
   accessLost?: boolean;
   onPlace: (place: SelectedPlace) => void;
@@ -108,8 +109,9 @@ export default function OrkaSwitcher({ children, title, place, accessLost = fals
     if (current(row) && !(row.kind === 'cluster' && !row.connected)) return;
     if (row.kind === 'computer') return onPlace({ kind: 'thisComputer' });
     if (row.connected) {
-      const epoch = placeEpoch?.();
-      const superseded = () => placeEpoch !== undefined && placeEpoch() !== epoch;
+      // Advanced now, not when it replies: two choices in flight never share one, so only the newer can apply.
+      const epoch = placeChoice ? ++placeChoice.current : undefined;
+      const superseded = () => placeChoice !== undefined && placeChoice.current !== epoch;
       try {
         const selected = await selectCluster(row.place.key);
         confirmed.add(row.place.key);

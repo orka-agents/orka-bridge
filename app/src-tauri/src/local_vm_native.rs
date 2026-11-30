@@ -449,15 +449,15 @@ impl LocalFactory for NativeFactory {
         }
     }
     fn fresh_download_check(&self) -> crate::local_vm::FreshCheck<'_> {
-        use crate::workspace_fresh::{download_check, download_sizes, image_cached};
+        use crate::workspace_fresh::{cached_check, download_check, download_sizes};
         Box::pin(async move {
             let profile = match &self.source {
                 image::ImageSource::Pinned { profile, .. } => profile,
                 #[cfg(debug_assertions)]
                 image::ImageSource::Development => return Ok(()),
             };
-            if image_cached(&self.cache, &profile.pin.manifest_sha256) {
-                return Ok(());
+            if let Some(cached) = cached_check(&self.cache, &profile.pin.manifest_sha256) {
+                return cached.map_err(|reason| (reason, None));
             }
             let needed = download_sizes(&profile.manifest).map(|(_, needed)| needed);
             download_check(&self.cache, &profile.pin, needed.unwrap_or(0))
