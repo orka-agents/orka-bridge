@@ -448,15 +448,35 @@ test('a pre-existing attempt marker is never bypassed while the workspace is bus
   expect(screen.queryByRole('button', { name: 'Start job now' })).toBeNull();
 });
 
-test('confirmed cancellation in a still-owned running snapshot is shown as stopped', async () => {
+test.each([
+  ['poll', 'review'], ['first load', 'review'], ['poll', 'cancellation'], ['first load', 'cancellation'],
+] as const)('a still-owned %s %s keeps polling for the released result', async (path, kind) => {
   vi.stubGlobal('isTauri', true);
-  const confirmed = { ...running, cancellation: 'cancelled', canCancel: false, job: { ...outcome, finishedAt: 3 } };
-  mockIPC(command => command === 'agent_run_status' ? confirmed : Promise.reject(Error(`Unexpected ${command}`)));
+  const review = { verdict: 'done', summary: 'The job is done.', gaps: [] } as const;
+  const intermediate = kind === 'review'
+    ? { ...running, canCancel: false, job: { ...outcome, stage: 'review', finishedAt: 3, review } }
+    : { ...running, cancellation: 'cancelled', canCancel: false, job: { ...outcome, answer: null, finishedAt: 3 } };
+  const released = { ...base, ...(kind === 'cancellation' ? { cancellation: 'cancelled' } : {}), job: kind === 'review' ? intermediate.job : { ...outcome, finishedAt: 3 } };
+  let finishRelease!: (value: unknown) => void;
+  let reads = 0;
+  mockIPC(command => {
+    if (command !== 'agent_run_status') return Promise.reject(Error(`Unexpected ${command}`));
+    reads++;
+    if (path === 'poll' && reads === 1) return running;
+    if (path === 'poll' && reads === 2 || path === 'first load' && reads === 1) return intermediate;
+    return new Promise(resolve => { finishRelease = resolve; });
+  });
 
   render(<JobRun job={job} onDiscard={() => {}} />);
 
-  expect(await screen.findByRole('heading', { level: 1, name: 'Job stopped.' })).toBeTruthy();
-  expect(screen.queryByRole('button', { name: 'Stop the job' })).toBeNull();
+  expect(await screen.findByRole('heading', { level: 1, name: kind === 'review' ? 'Done.' : 'Job stopped.' })).toBeTruthy();
+  await waitFor(() => expect(finishRelease).toBeTypeOf('function'));
+  expect(screen.queryByRole('button', { name: 'Check job status' })).toBeNull();
+  expect(screen.queryByRole('button', { name: 'Back to workspace' })).toBeNull();
+  expect(screen.queryByRole('button', { name: 'Discard job' })).toBeNull();
+  finishRelease(released);
+  expect(await screen.findByText(outcome.answer)).toBeTruthy();
+  expect(await screen.findByRole('button', { name: 'Run again' })).toBeTruthy();
 });
 
 test('an unreadable poll removes stale Running and offers a status check', async () => {

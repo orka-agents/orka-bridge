@@ -29,7 +29,7 @@ const visibleText = (value: string) => [...value].map(character => {
   const point = character.codePointAt(0)!;
   return point < 32 && point !== 9 && point !== 10 || point >= 127 && point <= 159 || [0x200b, 0x200f, 0x202a, 0x202b, 0x202c, 0x202d, 0x202e, 0x2060, 0x2066, 0x2067, 0x2068, 0x2069, 0xfeff].includes(point) ? '�' : character;
 }).join('');
-export default function JobRun({ job, onDiscard, onManageConnection = () => {}, active = true, discarding = false, discardError }: { job: FirstJob; onDiscard: () => void; onManageConnection?: () => void; active?: boolean; discarding?: boolean; discardError?: string }) {
+export default function JobRun({ job, onDiscard, onManageConnection = () => {}, onResultAvailable = () => {}, active = true, discarding = false, discardError }: { job: FirstJob; onDiscard: () => void; onManageConnection?: () => void; onResultAvailable?: () => void; active?: boolean; discarding?: boolean; discardError?: string }) {
   const [snapshot, setSnapshot] = useState<RunSnapshot>();
   const [keptAnswer, setKeptAnswer] = useState<string>();
   const [message, setMessage] = useState<string>();
@@ -177,11 +177,15 @@ export default function JobRun({ job, onDiscard, onManageConnection = () => {}, 
 
   const outcome = snapshot?.job;
   useEffect(() => { if (outcome?.answer) setKeptAnswer(outcome.answer); }, [outcome?.answer]);
+  useEffect(() => {
+    if (snapshot?.state !== 'running' && (outcome?.review || snapshot?.cancellation === 'cancelled' || snapshot?.cancellation === 'beforeStart')) onResultAvailable();
+  }, [snapshot?.state, outcome?.review, snapshot?.cancellation, onResultAvailable]);
   const prompt = visibleText(job.prompt);
   const confirmedCancellation = snapshot?.cancellation === 'cancelled' || snapshot?.cancellation === 'beforeStart';
   const settledReview = !!outcome?.review && outcome.finishedAt !== null;
   const cancelling = action === 'cancel' || snapshot?.cancellation === 'cancelling';
   const running = action === 'start' || waitingToStart || cancelling || snapshot?.state === 'running' && !confirmedCancellation && !settledReview;
+  const awaitingRelease = snapshot?.state === 'running' && snapshotSettled;
   const terminalKey = snapshot && !running ? `${snapshot.job?.startedAt ?? 0}:${snapshot.state}:${snapshot.cancellation ?? 'none'}:${snapshot.error ?? 'none'}:${outcome?.review?.verdict ?? 'none'}` : undefined;
   const lastTerminal = useRef<string | undefined>(undefined);
   useEffect(() => {
@@ -243,15 +247,15 @@ export default function JobRun({ job, onDiscard, onManageConnection = () => {}, 
           {(outcome?.answer ?? keptAnswer) && <><p className="section-label">Last answer received, result unknown</p><p className="reading">{visibleText((outcome?.answer ?? keptAnswer)!)}</p></>}
         </section>}
         {!running && <div className="workspace-step-actions job-run-actions">
-          {(recheckStart || uncertainTask || !snapshot && !!visibleError || snapshot && !running && !snapshot.canRun) && <Button type="button" kind="primary" disabled={!!action || discarding} onClick={() => { void admit(true); }}>Check job status</Button>}
+          {(recheckStart || uncertainTask || !snapshot && !!visibleError || snapshot && !running && !snapshot.canRun && !awaitingRelease) && <Button type="button" kind="primary" disabled={!!action || discarding} onClick={() => { void admit(true); }}>Check job status</Button>}
           {manualStartAvailable && <Button type="button" kind="primary" disabled={!!action || discarding} onClick={() => { void admit(false); }}>Start job now</Button>}
           {snapshot?.canRun && !recheckStart && !unconfirmed && !uncertainTask && snapshot.modelConnected !== false && <Button type="button" kind="primary" disabled={!!action || discarding} onClick={() => { void admit(false); }}>Run again</Button>}
           {snapshot?.modelConnected === false && <Button type="button" kind="primary" disabled={!!action || discarding} onClick={onManageConnection}>Reconnect the AI</Button>}
           {unconfirmed && snapshot?.canRetryCancellation && <Button type="button" kind="primary" disabled={!!action} onClick={() => { void cancellation('agent_run_cancel'); }}>Retry stop</Button>}
           {unconfirmed && snapshot?.canCheckCancellation && <Button type="button" kind="secondary" disabled={!!action} onClick={() => { void cancellation('agent_run_check_cancellation'); }}>Check stop</Button>}
           {unconfirmed && snapshot?.error === 'session' && !snapshot.canRetryCancellation && !snapshot.canCheckCancellation && <Button type="button" kind="secondary" onClick={() => { void invoke('quit_bridge').catch(() => setMessage("Couldn't quit Bridge. Use Quit Bridge from its menu.")); }}>Quit Bridge</Button>}
-          {!running && !unconfirmed && <Button type="button" kind="quiet" disabled={!!action || discarding} onClick={onManageConnection}>Back to workspace</Button>}
-          {!unconfirmed && snapshot && !recheckStart && !uncertainTask && <Button type="button" kind="quiet" disabled={!!action || discarding} onClick={onDiscard}>{discarding ? 'Discarding…' : 'Discard job'}</Button>}
+          {!running && !unconfirmed && !awaitingRelease && <Button type="button" kind="quiet" disabled={!!action || discarding} onClick={onManageConnection}>Back to workspace</Button>}
+          {!unconfirmed && !awaitingRelease && snapshot && !recheckStart && !uncertainTask && <Button type="button" kind="quiet" disabled={!!action || discarding} onClick={onDiscard}>{discarding ? 'Discarding…' : 'Discard job'}</Button>}
         </div>}
         {visibleError && <p role="alert" className="job-run-error">{visibleError}</p>}
       </div>
