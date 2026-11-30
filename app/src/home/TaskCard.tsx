@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState } from 'react';
+import { useContext, useEffect, useId, useRef, useState } from 'react';
 import { Button } from '../components/Button';
 import { type Status, StatusIcon, StatusPill } from '../components/DesignSystem';
 import { agentCall } from '../designer/agent-api';
@@ -10,7 +10,7 @@ import { testDefinitions } from '../designer/test-definitions';
 import { duration } from '../designer/TryTask';
 import { useTurn } from '../designer/use-turn';
 import type { TaskProposal } from './cards';
-import { type CardRecord, type TaskOutcome, type TaskRun, useCardUpdate } from './conversation-store';
+import { type CardRecord, ConversationKey, type TaskOutcome, type TaskRun, useCardUpdate } from './conversation-store';
 
 // A proposed task runs exactly as Try a task does: one new conversation on the chosen saved agent, on the selected
 // place. The card then follows that Task: Pending, Scheduled, Running, Finalizing, then how it ended.
@@ -135,8 +135,9 @@ function CreateTaskOn({ documentId, message, reason, cardKey, agentName, onError
   documentId: string; message: string; reason?: string; cardKey: string; agentName: string; onError: (message?: string) => void; label: string; kind: Kind;
   place?: TaskPlace;
 }) {
-  const { snapshot, act, command, error } = useTurn(documentId, reason, { place: place && { targetId: place.targetId, providerId: place.providerId } });
+  const { snapshot, act, command, error, pending } = useTurn(documentId, reason, { place: place && { targetId: place.targetId, providerId: place.providerId } });
   const update = useCardUpdate(cardKey);
+  const conversation = useContext(ConversationKey);
   const busy = !snapshot || snapshot.busy || !!command || !snapshot.canSend && snapshot.state !== 'contextUnavailable';
   const why = reason ?? (busy ? 'Wait for this agent’s current task or test to finish.' : undefined);
   useEffect(() => { onError(error?.message); }, [error, onError]);
@@ -144,8 +145,11 @@ function CreateTaskOn({ documentId, message, reason, cardKey, agentName, onError
     if (why) return;
     const requestedAt = Date.now();
     if (await act('agent_chat_new') !== true) return;
-    if (await act('agent_chat_send', message) !== true) return;
-    update(current => ({ ...current, status: 'created', task: { documentId, agent: agentName, message, requestedAt, ...(place && { where: place.name }) } }));
+    const sent = await act('agent_chat_send', message);
+    // A lost reply may still have created the Task: the card follows it rather than offer Create task again.
+    const unconfirmed = sent === false && !!pending.current?.uncertain;
+    if (sent !== true && !unconfirmed) return;
+    update(current => ({ ...current, status: 'created', task: { documentId, agent: agentName, message, requestedAt, conversation, ...(place && { where: place.name }), ...(unconfirmed && { unconfirmed: true as const }) } }));
   };
   return <Button type="button" kind={kind} disabled={!!why} aria-busy={command ? 'true' : undefined} title={why} onClick={() => { void create(); }}>{label}</Button>;
 }
@@ -181,14 +185,32 @@ function EditTask({ cardKey, proposal, agents, place }: Props) {
   </article>;
 }
 
-// Follows the agent's conversation until the Task this card created settles, then keeps how it ended.
+// A task is followed, stopped and reconnected only in the conversation it was created in, on that place: never on
+// this computer for a cluster's task. The selected place's ids are used, so reconnecting the same place keeps it.
 function LiveTaskRun(props: Props & { run: TaskRun }) {
-  const { run, cardKey, blockedFor } = props;
-  const { snapshot, act, command, error } = useTurn(run.documentId, blockedFor?.(run.documentId));
+  const conversation = useContext(ConversationKey);
+  if (props.run.conversation !== conversation) return <ElsewhereTaskRun run={props.run} />;
+  return <FollowTaskRun {...props} />;
+}
+function ElsewhereTaskRun({ run }: { run: TaskRun }) {
+  const where = run.where ?? 'this computer';
+  return <article className="card nav-card" aria-label={`Task ${run.agent}: On ${where}`}>
+    <header className="nav-card-head"><h3 className="section-label">Task <b className="nav-agent-name">{run.agent}</b></h3><StatusPill state="not-started">On {where}</StatusPill></header>
+    <p className="nav-card-section">This task was created on {where}. Choose {where} in the Orka switcher to follow or stop it; nothing here acts on it.</p>
+  </article>;
+}
+// Follows the agent's conversation until the Task this card created settles, then keeps how it ended.
+function FollowTaskRun(props: Props & { run: TaskRun }) {
+  const { run, cardKey, blockedFor, place } = props;
+  const { snapshot, act, command, error } = useTurn(run.documentId, blockedFor?.(run.documentId), { place: place && { targetId: place.targetId, providerId: place.providerId } });
   const reached = useRef(0);
   const update = useCardUpdate(cardKey);
   const turns = snapshot?.versions.flatMap(version => version.turns) ?? [];
   const turn = [...turns].reverse().find(item => item.message === run.message && item.startedAt >= run.requestedAt - 5000);
+  // Seen on the place: the lost reply's Task exists after all.
+  useEffect(() => {
+    if (run.unconfirmed && turn) update(current => current.task?.unconfirmed ? { ...current, task: { ...current.task, unconfirmed: undefined } } : current);
+  });
   const last = turns.at(-1);
   const live = !!snapshot && !!turn && turn === last && (snapshot.busy || snapshot.state === 'working');
   // A Task that used a tool or answered was running, even when a poll never caught that phase.
@@ -198,10 +220,20 @@ function LiveTaskRun(props: Props & { run: TaskRun }) {
   useEffect(() => {
     if (settled && outcome) update(current => current.task && !current.task.outcome ? { ...current, task: { ...current.task, outcome } } : current);
   });
+  if (run.unconfirmed && !turn) return <UnconfirmedTaskRun run={run} onOpenAgent={props.onOpenAgent} />;
   const held = !!snapshot && !snapshot.busy && ['observationLost', 'stopUnconfirmed'].includes(snapshot.state);
   return <TaskRunCard {...props} run={{ ...run, outcome: outcome ?? { phase: '', answer: null, tools: [], startedAt: run.requestedAt, finishedAt: null, stopped: false, reached: 0 } }} live={!settled}
     stopping={command === 'agent_chat_stop' || snapshot?.state === 'requestingStop'}
     onStop={() => { void act('agent_chat_stop'); }} onReconnect={held ? () => { void act('agent_chat_reconnect'); } : undefined} error={error?.message} />;
+}
+
+function UnconfirmedTaskRun({ run, onOpenAgent }: { run: TaskRun; onOpenAgent: (documentId: string) => void }) {
+  const where = run.where ?? 'this computer';
+  return <article className="card nav-card" aria-label={`Task ${run.agent}: Not confirmed`}>
+    <header className="nav-card-head"><h3 className="section-label">Task <b className="nav-agent-name">{run.agent}</b></h3><StatusPill state="stale">Not confirmed</StatusPill></header>
+    <p className="nav-card-section">Bridge couldn’t confirm this task was created on {where}. It isn’t created again from this card, and it shows here as soon as {where} reports it.</p>
+    <div className="nav-actions"><Button type="button" kind="secondary" onClick={() => onOpenAgent(run.documentId)}>See in Designer</Button></div>
+  </article>;
 }
 
 function TaskRunCard({ cardKey, run, live = false, stopping, onStop, onReconnect, error, blockedFor, onOpenAgent, place }: Props & {

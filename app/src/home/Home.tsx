@@ -341,7 +341,7 @@ function Answer({ cardKey, reply, record, actionable, agents, onAsk, onOpenPage,
   const task = card?.kind === 'task' && record.status === 'created' ? record.task : undefined;
   // Once a task exists, Bridge's own line about it replaces the proposal's words: the card now shows the Task.
   const outcome = task?.outcome;
-  const words = task ? runLine(!outcome ? 'Running' : outcome.stopped || outcome.phase === 'Cancelled' ? 'Cancelled'
+  const words = task?.unconfirmed ? 'Bridge couldn’t confirm the task was created.' : task ? runLine(!outcome ? 'Running' : outcome.stopped || outcome.phase === 'Cancelled' ? 'Cancelled'
     : outcome.phase === 'Succeeded' ? 'Succeeded' : outcome.phase === 'Failed' ? 'Failed' : 'Unknown', task.where) : reply.prose;
   return <>
     <div className="nav-reply">

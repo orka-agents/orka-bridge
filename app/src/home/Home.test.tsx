@@ -265,6 +265,71 @@ test('on a cluster a proposed task runs there, while the agent card still writes
   expect(await screen.findByText('Created. It is running on team-dev.')).toBeTruthy();
 });
 
+test('a cluster card follows its task on the cluster, and its Stop never reaches This computer', async () => {
+  nav.turns = [turn('Check a page', 'Here is a task.\n\n' + card({ kind: 'task', agent: 'web-reader', task: 'Read https://example.com' }))];
+  const user = userEvent.setup(); home({ kind: 'ready', place: cluster });
+  const create = within(await screen.findByRole('article', { name: 'Proposed task' })).getByRole('button', { name: 'Create task' });
+  await waitFor(() => expect(create.matches(':disabled')).toBe(false));
+  await user.click(create);
+  const running = await screen.findByRole('article', { name: 'Task web-reader: Running' });
+  const reads = () => calls.filter(call => call.command === 'agent_chat_status').slice(-1)[0]?.args;
+  await waitFor(() => expect(reads()).toEqual({ documentId: SAMPLE_DOCUMENT_ID, targetId: cluster.targetId, providerId: cluster.providerId }));
+  calls.length = 0;
+  task.turns.at(-1)!.terminationUnconfirmed = false;
+  mockIPC((command, raw) => {
+    const args = (raw ?? {}) as Record<string, unknown>;
+    calls.push({ command, args });
+    if (command.startsWith('navigator_')) return navSnapshot();
+    if (command === 'agents_list') return [{ id: SAMPLE_DOCUMENT_ID, name: 'web-reader', path: null, available: true }];
+    if (command === 'agent_open') return { documentId: SAMPLE_DOCUMENT_ID, name: 'web-reader', agent: webReader, tests, source: { agent: 'a'.repeat(64), tests: 'b'.repeat(64) } };
+    return { documentId: args.documentId, state: 'working', busy: true, canSend: false, versions: [{ turns: task.turns }], error: null, denied: null, keptOnCluster: false, readOnly: false };
+  });
+  await user.click(within(running).getByRole('button', { name: 'Stop task' }));
+  await waitFor(() => expect(calls.some(call => call.command === 'agent_chat_stop')).toBe(true));
+  for (const call of calls.filter(item => item.command.startsWith('agent_chat_'))) expect(call.args).toMatchObject({ targetId: cluster.targetId, providerId: cluster.providerId });
+});
+
+test('a task card from another place follows nothing and acts on nothing here', async () => {
+  nav.turns = [turn('Check a page', 'Here is a task.\n\n' + card({ kind: 'task', agent: 'web-reader', task: 'Read https://example.com' }))];
+  updateConversation('', () => ({ startVersion: 0, cards: { [String(nav.turns[0].startedAt)]: { status: 'created', task: { documentId: SAMPLE_DOCUMENT_ID, agent: 'web-reader', message: 'Read https://example.com', requestedAt: Date.now(), where: 'team-dev', conversation: 'elsewhere' } } } }));
+  home();
+  const elsewhere = await screen.findByRole('article', { name: 'Task web-reader: On team-dev' });
+  expect(within(elsewhere).queryByRole('button')).toBeNull();
+  await new Promise(resolve => setTimeout(resolve, 600));
+  expect(calls.some(call => call.command.startsWith('agent_chat_'))).toBe(false);
+});
+
+test('a lost send reply leaves the task unconfirmed, never offers Create task again, and follows it once seen', async () => {
+  const question = 'What does https://example.com say?';
+  nav.turns = [turn(question, `That needs the live page.\n\n${card({ kind: 'task', agent: 'web-reader', task: question })}`)];
+  const user = userEvent.setup(); home();
+  const create = within(await screen.findByRole('article', { name: 'Proposed task' })).getByRole('button', { name: 'Create task' });
+  await waitFor(() => expect(create.matches(':disabled')).toBe(false));
+  mockIPC((command, raw) => {
+    const args = (raw ?? {}) as Record<string, unknown>;
+    calls.push({ command, args });
+    if (command.startsWith('navigator_')) return navSnapshot();
+    if (command === 'agents_list') return [{ id: SAMPLE_DOCUMENT_ID, name: 'web-reader', path: null, available: true }];
+    if (command === 'agent_open') return { documentId: SAMPLE_DOCUMENT_ID, name: 'web-reader', agent: webReader, tests, source: { agent: 'a'.repeat(64), tests: 'b'.repeat(64) } };
+    // The Task is created natively, but its reply never arrives, and the first reads miss it.
+    if (command === 'agent_chat_send') { created.push(turn(String(args.message), null, { phase: 'Pending', startedAt: Date.now() })); throw Error('reply lost'); }
+    return { documentId: args.documentId, state: 'ready', busy: false, canSend: true, versions: [{ turns: seen ? created : [] }], error: null, denied: null, keptOnCluster: false, readOnly: false };
+  });
+  const created: Turn[] = []; let seen = false;
+  await user.click(create);
+  // Not seen yet: not "Created", and no way to create it twice.
+  const pending = await screen.findByRole('article', { name: 'Task web-reader: Not confirmed' });
+  expect(screen.getByText('Bridge couldn’t confirm the task was created.')).toBeTruthy();
+  expect(within(pending).queryByRole('button', { name: 'Create task' })).toBeNull();
+  expect(screen.queryByRole('button', { name: 'Create task' })).toBeNull();
+  expect(calls.filter(call => call.command === 'agent_chat_send')).toHaveLength(1);
+  seen = true;
+  // Seen on the place: it is the task this card created.
+  expect(await screen.findByRole('article', { name: 'Task web-reader: Running' }, { timeout: 3000 })).toBeTruthy();
+  expect(screen.getByText('Created. It is running on this computer.')).toBeTruthy();
+  expect(screen.queryByRole('article', { name: 'Task web-reader: Not confirmed' })).toBeNull();
+});
+
 test('a cluster that needs reconnecting offers Reconnect and Open Clusters, not a network warning', async () => {
   const onReconnect = vi.fn(); const user = userEvent.setup(); const { onManageClusters } = home({ kind: 'reconnect', name: 'team-dev', onReconnect });
   expect(screen.queryByText(/network or VPN/)).toBeNull();
