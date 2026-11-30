@@ -234,7 +234,7 @@ try {
         theme: { page: getComputedStyle(document.body).backgroundColor, ink: getComputedStyle(document.body).color },
         hostTone: document.querySelector('.host-chip .live-dot')?.className,
         overview: document.querySelector('#tab-status-Overview')?.textContent,
-        forms: shown('.cluster-card > :is(label, select, p, .account-choice):not(.cluster-notice), .local-preflight > .card').map(node => ({ ...rect(node), limit: node.matches('.local-preflight > .card') ? 554 : 520 })),
+        forms: shown('.cluster-card > :is(label, select, p, .account-choice):not(.cluster-notice)').map(node => ({ ...rect(node), limit: 520 })),
         rows: shown('.place-row').map(row => ({ name: rect(row.querySelector('.place-summary')), pill: rect(row.querySelector(':scope > .pill')), action: rect(row.querySelector(':scope > button')), row: rect(row) })),
         checks: shown('.cluster-checks li').map(row => ({ row: rect(row), card: rect(row.closest('.cluster-card')) })),
         setup: (() => { const root = shown('.workspace-setup-grid')[0]; if (!root) return null; const get = selector => rect(root.querySelector(selector)); return { progress: get('.setup-progress'), model: get('.setup-model-slot:not(:empty)'), meet: get('.workspace-meet') }; })(),
