@@ -371,7 +371,7 @@ test('a lost send reply leaves the task unconfirmed, never offers Create task ag
     if (command === 'agent_open') return { documentId: SAMPLE_DOCUMENT_ID, name: 'web-reader', agent: webReader, tests, source: { agent: 'a'.repeat(64), tests: 'b'.repeat(64) } };
     // The Task is created natively, but its reply never arrives, and the first reads miss it.
     if (command === 'agent_chat_send') { created.push(turn(String(args.message), null, { phase: 'Pending', startedAt: Date.now() })); throw Error('reply lost'); }
-    return { documentId: args.documentId, state: 'ready', busy: false, canSend: true, versions: [{ turns: seen ? created : [] }], error: null, denied: null, keptOnCluster: false, readOnly: false };
+    return { documentId: args.documentId, state: seen ? 'working' : 'ready', busy: seen, canSend: !seen, versions: [{ turns: seen ? created : [] }], error: null, denied: null, keptOnCluster: false, readOnly: false };
   });
   const created: Turn[] = []; let seen = false;
   await user.click(create);
@@ -477,6 +477,42 @@ test('a newer turn with the same message is never the card\'s, and its Stop neve
   expect(within(done).getByText('Our answer')).toBeTruthy();
   expect(screen.queryByRole('button', { name: 'Stop task' })).toBeNull();
   expect(calls.some(call => call.command === 'agent_chat_stop')).toBe(false);
+});
+
+test('a send native ends before its Task exists says why and offers Try again, instead of Running forever', async () => {
+  const question = 'What does https://example.com say?';
+  nav.turns = [turn(question, `That needs the live page.\n\n${card({ kind: 'task', agent: 'web-reader', task: question })}`)];
+  // Preparing, then a refused preflight: native settles with its error and no turn.
+  let sends = 0;
+  taskIPC(command => command === 'agent_chat_send' ? (sends++, chat([], { state: 'preparing', busy: true, canSend: false, attempts: sends }))
+    : chat([], { attempts: sends, error: sends ? 'source' : null }));
+  const user = userEvent.setup(); home();
+  const create = within(await screen.findByRole('article', { name: 'Proposed task' })).getByRole('button', { name: 'Create task' });
+  await waitFor(() => expect(create.matches(':disabled')).toBe(false));
+  await user.click(create);
+  const failed = await screen.findByRole('article', { name: 'Task web-reader: Not created' });
+  expect(within(failed).getByText('The task wasn’t created.')).toBeTruthy();
+  expect(within(failed).getByText('Check your saved agent file before trying again.')).toBeTruthy();
+  expect(screen.getByText('It wasn’t created on this computer. Nothing ran.')).toBeTruthy();
+  const again = within(failed).getByRole('button', { name: 'Try again' });
+  await waitFor(() => expect(again.matches(':disabled')).toBe(false));
+  await user.click(again);
+  await waitFor(() => expect(calls.filter(call => call.command === 'agent_chat_send')).toHaveLength(2));
+});
+
+test('a send whose Task create native refused after its turn appeared is not created, naming the refused permission', async () => {
+  const question = 'What does https://example.com say?';
+  nav.turns = [turn(question, `That needs the live page.\n\n${card({ kind: 'task', agent: 'web-reader', task: question })}`)];
+  let sent = false;
+  taskIPC(command => command === 'agent_chat_send' ? (sent = true, chat([], { state: 'preparing', busy: true, canSend: false, attempts: 1 }))
+    : sent ? chat([turn(question, null, { phase: '', startedAt: Date.now() })], { error: 'permission', denied: 'createTasks' }) : chat([]));
+  const user = userEvent.setup(); home({ kind: 'ready', place: cluster });
+  const create = within(await screen.findByRole('article', { name: 'Proposed task' })).getByRole('button', { name: 'Create task' });
+  await waitFor(() => expect(create.matches(':disabled')).toBe(false));
+  await user.click(create);
+  const failed = await screen.findByRole('article', { name: 'Task web-reader: Not created' });
+  expect(within(failed).getByText('Your access to this cluster doesn’t allow “create tasks” in its namespace. Ask the cluster’s administrator to add it.')).toBeTruthy();
+  expect(screen.getByText('It wasn’t created on team-dev. Nothing ran.')).toBeTruthy();
 });
 
 test('a cluster that needs reconnecting offers Reconnect and Open Clusters, not a network warning', async () => {

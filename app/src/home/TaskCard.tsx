@@ -4,7 +4,7 @@ import { type Status, StatusIcon, StatusPill } from '../components/DesignSystem'
 import { agentCall } from '../designer/agent-api';
 import { readForm } from '../designer/agent-form';
 import { builtInTools } from '../designer/built-in-tools';
-import type { ChatPlace, ChatSnapshot, ChatTurn } from '../designer/chat-api';
+import { type ChatPlace, type ChatSnapshot, type ChatTurn, snapshotErrorMessage } from '../designer/chat-api';
 import type { AgentEntry } from '../designer/documents-api';
 import { testDefinitions } from '../designer/test-definitions';
 import { duration } from '../designer/TryTask';
@@ -22,16 +22,17 @@ function stepIndex(phase: string) {
   if (phase === 'Finalizing') return 3;
   return -1;
 }
-type Ending = 'Running' | 'Succeeded' | 'Failed' | 'Cancelled' | 'Unknown';
-function ending(outcome: TaskOutcome | undefined, live: boolean): Ending {
+type Ending = 'Running' | 'Succeeded' | 'Failed' | 'Cancelled' | 'NotCreated' | 'Unknown';
+export function ending(outcome: TaskOutcome | undefined, live: boolean): Ending {
   if (!outcome || live) return 'Running';
+  if (outcome.notCreated !== undefined) return 'NotCreated';
   if (outcome.stopped || outcome.phase === 'Cancelled') return 'Cancelled';
   if (outcome.phase === 'Succeeded') return 'Succeeded';
   if (outcome.phase === 'Failed') return 'Failed';
   return 'Unknown';
 }
 const pill: Record<Ending, [Status, string]> = {
-  Running: ['running', 'Running'], Succeeded: ['passed', 'Succeeded'], Failed: ['failed', 'Failed'], Cancelled: ['stale', 'Cancelled'], Unknown: ['stale', 'Result unknown'],
+  Running: ['running', 'Running'], Succeeded: ['passed', 'Succeeded'], Failed: ['failed', 'Failed'], Cancelled: ['stale', 'Cancelled'], NotCreated: ['failed', 'Not created'], Unknown: ['stale', 'Result unknown'],
 };
 // The words Bridge says above the card once the task exists. They describe the Task, not the Navigator's view of it.
 // `where` is the cluster it was created on, or undefined for this computer.
@@ -42,6 +43,7 @@ export function runLine(end: Ending, where?: string) {
     Succeeded: `Created. It ran on ${on} and finished.`,
     Failed: 'It failed. Your agent file and its test results are unchanged.',
     Cancelled: 'Stopped.',
+    NotCreated: `It wasn’t created on ${on}. Nothing ran.`,
     Unknown: 'Created. Bridge could not confirm how it ended.',
   }[end];
 }
@@ -237,7 +239,17 @@ function followedSend(run: TaskRun, snapshot: ChatSnapshot | undefined) {
   const turn = at?.message === run.message ? at : undefined;
   const newest = !!turn && turn === turns.at(-1);
   const ours = newest || !turn && !replaced && turns.length <= run.turn && (!counted || counted.now === counted.sent);
-  return { turn, newest, replaced, ours };
+  const idle = !!snapshot && !snapshot.busy;
+  // Native ended the send before its Task existed: it counted the send and its turn's place stayed empty once idle (a
+  // refused preflight) or went to another send; or the turn holds no Task and native says why it refused.
+  const notCreated = !replaced && !!snapshot && (!turn
+    ? !!counted && counted.now >= counted.sent && (idle || turns.length > run.turn)
+    : newest && idle && snapshot.state === 'ready' && snapshot.error !== null && turn.phase === '' && turn.answer === null && !turn.terminationUnconfirmed);
+  // Native's reason belongs to this send only while no other send has reached the conversation since.
+  const reason = notCreated && (!counted || counted.now === counted.sent) ? snapshotErrorMessage(snapshot) : undefined;
+  // Native no longer works on its newest turn: what it shows is how it ended.
+  const released = newest && idle && ['ready', 'contextUnavailable'].includes(snapshot.state);
+  return { turn, newest, replaced, ours, notCreated, reason, released };
 }
 // Follows the agent's conversation until the Task this card created settles, then keeps how it ended.
 function FollowTaskRun(props: Props & { run: TaskRun }) {
@@ -245,7 +257,7 @@ function FollowTaskRun(props: Props & { run: TaskRun }) {
   const { snapshot, act, command, error } = useTurn(run.documentId, blockedFor?.(run.documentId), { place: place && { targetId: place.targetId, providerId: place.providerId } });
   const reached = useRef(0);
   const update = useCardUpdate(cardKey);
-  const { turn, newest, replaced, ours } = followedSend(run, snapshot);
+  const { turn, newest, replaced, ours, notCreated, reason, released } = followedSend(run, snapshot);
   // Seen on the place: the lost reply's Task exists after all.
   useEffect(() => {
     if (run.unconfirmed && turn) update(current => current.task?.unconfirmed ? { ...current, task: { ...current.task, unconfirmed: undefined } } : current);
@@ -254,15 +266,16 @@ function FollowTaskRun(props: Props & { run: TaskRun }) {
   // A Task that used a tool or answered was running, even when a poll never caught that phase.
   if (turn) reached.current = Math.max(reached.current, stepIndex(turn.phase), turn.tools.length || turn.answer ? 2 : 0);
   const waiting: TaskOutcome = { phase: '', answer: null, tools: [], startedAt: run.requestedAt, finishedAt: null, stopped: false, reached: 0 };
-  const outcome: TaskOutcome | undefined = turn ? { phase: turn.phase, answer: turn.answer, tools: toolNames(turn.tools), startedAt: turn.startedAt, finishedAt: turn.finishedAt, stopped: turn.terminationUnconfirmed, reached: Math.max(reached.current, 0) }
+  const outcome: TaskOutcome | undefined = notCreated ? { ...waiting, notCreated: reason ?? '' }
+    : turn ? { phase: turn.phase, answer: turn.answer, tools: toolNames(turn.tools), startedAt: turn.startedAt, finishedAt: turn.finishedAt, stopped: turn.terminationUnconfirmed, reached: Math.max(reached.current, 0) }
     : replaced ? waiting : undefined;
-  // Settled once its Task ended, or once native follows it no more: a newer send's turn is the newest, so this one stays
-  // as last seen, or the conversation was replaced and how it ended can't be confirmed.
-  const settled = !!snapshot && (replaced || !!turn && (!newest || !live && !snapshot.busy && (['Succeeded', 'Failed', 'Cancelled'].includes(turn.phase) || turn.terminationUnconfirmed || turn.answer !== null)));
+  // Settled once its Task ended, or once native follows it no more: it ended before its Task existed, native released
+  // its turn, a newer send's turn is the newest so this one stays as last seen, or the conversation was replaced.
+  const settled = !!snapshot && (replaced || notCreated || !!turn && (!newest || !live && !snapshot.busy && (released || ['Succeeded', 'Failed', 'Cancelled'].includes(turn.phase) || turn.terminationUnconfirmed || turn.answer !== null)));
   useEffect(() => {
-    if (settled && outcome) update(current => current.task && !current.task.outcome ? { ...current, task: { ...current.task, outcome } } : current);
+    if (settled && outcome) update(current => current.task && !current.task.outcome ? { ...current, task: { ...current.task, outcome, unconfirmed: undefined } } : current);
   });
-  if (run.unconfirmed && !turn) return <UnconfirmedTaskRun run={run} onOpenAgent={props.onOpenAgent} />;
+  if (run.unconfirmed && !turn && !notCreated) return <UnconfirmedTaskRun run={run} onOpenAgent={props.onOpenAgent} />;
   const held = ours && !!snapshot && !snapshot.busy && ['observationLost', 'stopUnconfirmed'].includes(snapshot.state);
   // Stop and Reconnect act on the conversation's newest turn, so they are offered only while that work is this card's.
   return <TaskRunCard {...props} run={{ ...run, outcome: outcome ?? waiting }} live={!settled}
@@ -291,7 +304,7 @@ function TaskRunCard({ cardKey, record, run, live = false, stopping, onStop, onR
   const plain = !!outcome.answer && !/\s/.test(outcome.answer.trim()) && outcome.answer.trim().length <= 200;
   return <article className="card nav-card" aria-label={`Task ${run.agent}: ${word}`}>
     <header className="nav-card-head"><h3 className="section-label">Task <b className="nav-agent-name">{run.agent}</b></h3><StatusPill state={state}>{word}</StatusPill></header>
-    <Phases outcome={outcome} end={end} />
+    {end !== 'NotCreated' && <Phases outcome={outcome} end={end} />}
     {end === 'Running' && <div className="nav-card-section">
       <h4 className="section-label">So far</h4>
       {outcome.tools.length ? <p><UsedTools names={outcome.tools} /></p> : <p className="muted">No tools used yet.</p>}
@@ -303,6 +316,7 @@ function TaskRunCard({ cardKey, record, run, live = false, stopping, onStop, onR
       {!!outcome.tools.length && <p className="muted"><UsedTools names={outcome.tools} /></p>}
     </div>}
     {end === 'Failed' && <div className="alert alert-failed" role="alert"><p className="alert-title">The task failed while running.</p><p>{outcome.answer?.trim() || 'The agent stopped without answering.'}</p></div>}
+    {end === 'NotCreated' && <div className="alert alert-failed" role="alert"><p className="alert-title">The task wasn’t created.</p>{outcome.notCreated && <p>{outcome.notCreated}</p>}</div>}
     {end === 'Cancelled' && <p className="nav-card-section">You stopped this task{took ? ` after ${took}` : ''}. Orka was asked to stop it; a step already taken is not undone.</p>}
     {end === 'Unknown' && <p className="nav-card-section">Bridge could not confirm how this task ended. Open the agent’s Try a task view to check.</p>}
     {(error || failure) && <div className="alert alert-failed"><p className="alert-title" role="alert">{error ?? failure}</p></div>}
@@ -316,7 +330,7 @@ function TaskRunCard({ cardKey, record, run, live = false, stopping, onStop, onR
         <Button type="button" kind="secondary" onClick={() => onOpenAgent(run.documentId)}>See in Designer</Button>
         <Rerun cardKey={cardKey} run={run} blocked={blocked} kind="quiet" label="Run again" onError={setFailure} place={place} sending={!!record.sending} />
       </>}
-      {end === 'Failed' && <>
+      {(end === 'Failed' || end === 'NotCreated') && <>
         <Rerun cardKey={cardKey} run={run} blocked={blocked} kind="primary" label="Try again" onError={setFailure} place={place} sending={!!record.sending} />
         <Button type="button" kind="secondary" onClick={() => onOpenAgent(run.documentId)}>Open {run.agent}</Button>
       </>}
