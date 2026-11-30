@@ -251,6 +251,33 @@ async fn stop_deletes_the_running_task() {
     assert!(o.requests("DELETE")[0].starts_with("DELETE /api/v1/tasks/bridge-chat-task-"));
 }
 
+// A turn held when its access stops authenticating is never left stuck: New forgets it without
+// acting on the cluster, and says its resources are kept there.
+#[tokio::test]
+async fn new_forgets_a_turn_held_on_an_access_that_can_no_longer_authenticate() {
+    let (orka, channel) = place().await;
+    orka.lock().unwrap().hold = true;
+    let (_home, folder) = folder();
+    let id = folder.document_id();
+    let owner = ChatOwner::new(tokio::runtime::Handle::current());
+    owner
+        .send_on(channel.clone(), folder.clone(), "Long task".into())
+        .unwrap();
+    until(&owner, &channel, id, |s| s.state == ChatState::Working).await;
+    orka.lock().unwrap().lost = true;
+    let held = settled(&owner, &channel, id).await;
+    assert!(!held.can_send, "{held:?}");
+    let logged = orka.lock().unwrap().log.len();
+    let fresh = owner.new_conversation_on(&channel, id).unwrap();
+    assert!(fresh.can_send && fresh.kept_on_cluster, "{fresh:?}");
+    assert_eq!(fresh.state, ChatState::Ready);
+    // Nothing was sent with the lost access, and nothing was deleted.
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    let o = orka.lock().unwrap();
+    assert_eq!(o.log.len(), logged);
+    assert!(o.requests("DELETE").is_empty());
+}
+
 // Stop pressed after the worker's last request is never lost: the turn says its Task had finished.
 #[tokio::test]
 async fn a_stop_that_arrives_as_the_task_finishes_says_it_had_already_finished() {

@@ -603,7 +603,7 @@ test.each([
 test('a cluster that kept earlier tasks says so once, and About names what Quit leaves', async () => {
   snapshot = { ...idle, keptOnCluster: true, versions: [{ turns: [turn] }] };
   render(<TryTask documentId={id} agentName="web-reader" place={place} />); await settle();
-  expect(screen.getAllByText('Earlier tasks stay on team-dev: your access there doesn’t allow Bridge to delete them.')).toHaveLength(1);
+  expect(screen.getAllByText('Earlier tasks stay on team-dev: Bridge couldn’t delete them.')).toHaveLength(1);
   const about = screen.getByText('About tasks here').closest('details')!;
   expect(about.textContent).toContain('Quitting Bridge leaves the last task there.');
 });
