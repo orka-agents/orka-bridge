@@ -51,6 +51,6 @@ export default function Welcome({ titleId, onStart, onCluster, onExample, unavai
     </ol>
     <div className="job-starters"><span className="muted">Or try</span>{starters.map(starter => <Button key={starter} size="small" type="button" disabled={busy || !!unavailable} onClick={() => { setPrompt(starter); setError(undefined); field.current?.focus(); }}>{starter}</Button>)}</div>
     <Button kind="quiet" type="button" disabled={busy} onClick={onExample}>See an example first</Button>
-    <p className="welcome-privacy">SETUP STAYS ON THIS COMPUTER. CONNECTING AI SENDS YOUR SAVED JOB TO THE SELECTED PROVIDER. NO ACCOUNT IS CREATED.</p>
+    <p className="welcome-privacy">NOTHING LEAVES THIS COMPUTER DURING SETUP. NO ACCOUNT IS CREATED.</p>
   </section>;
 }
