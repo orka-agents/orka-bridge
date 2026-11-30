@@ -62,8 +62,16 @@ export function useTurn(documentId: string, blocked: string | undefined, options
     latest.current = value; setSnapshot(value);
   };
   const receiveRef = useRef(receive); receiveRef.current = receive;
+  // Another agent is another conversation: forget this one's command, turn and draft. A reply still on its way is
+  // dropped by the epoch; without this its command would stay in progress and keep every read and command waiting.
+  const shownDocument = useRef(documentId);
   useEffect(() => {
     alive.current = true; let mounted = true; let timer: ReturnType<typeof setTimeout>;
+    if (shownDocument.current !== documentId) {
+      shownDocument.current = documentId; mutation.current = false;
+      pending.current = undefined; latest.current = undefined; draftRef.current = ''; setDraftState('');
+      setSnapshot(undefined); setAwaitingTurn(false); setFailed(undefined); setError(undefined); setReadError(undefined); setCommand(undefined);
+    }
     const observe = async () => {
       if (!mounted) return;
       if (!mutation.current) {
