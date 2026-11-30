@@ -15,6 +15,9 @@ test('a Navigator reply is exact: no unknown key at any level and only the Navig
   const turn = chat.versions[0].turns[0];
   expect(isNavigatorSnapshot({ ...reply, chat: { ...chat, versions: [{ turns: [{ ...turn, finishedBeforeStop: true }] }] } })).toBe(true);
   expect(isNavigatorSnapshot({ ...reply, chat: { ...chat, versions: [{ turns: [{ ...turn, finishedBeforeStop: 'yes' }] }] } })).toBe(false);
+  // The send count is a whole number when present.
+  expect(isNavigatorSnapshot({ ...reply, chat: { ...chat, attempts: 4 } })).toBe(true);
+  for (const attempts of [-1, 1.5, '4', null]) expect(isNavigatorSnapshot({ ...reply, chat: { ...chat, attempts } })).toBe(false);
   for (const bad of [
     { ...reply, extra: 1 }, { chat }, { ...reply, chat: { ...chat, documentId: SAMPLE_DOCUMENT_ID } }, { ...reply, chat: { ...chat, extra: 1 } },
     { ...reply, chat: { ...chat, versions: [{ turns: [{ ...chat.versions[0].turns[0], extra: 1 }] }] } },

@@ -2,7 +2,8 @@ import { useEffect, useRef, useState } from 'react';
 import { type ChatCall, type ChatCommand, type ChatPlace, type ChatSnapshot, chatCall, chatErrors, snapshotErrorMessage } from './chat-api';
 
 // A submitted message waiting to appear as a turn. scrollTop and readerMovedAway belong to the caller's scrolling.
-export type PendingTurn = { message: string; count: number; scrollTop?: number; uncertain?: boolean; readerMovedAway?: boolean };
+// `attempts` is the conversation's send count when it was submitted; a later count says native answered this send.
+export type PendingTurn = { message: string; count: number; attempts?: number; scrollTop?: number; uncertain?: boolean; readerMovedAway?: boolean };
 // A message that was refused or ended before it became a turn. It stays on screen with why, until the next send or New.
 export type FailedSend = { message: string; reason: string };
 const notSent = 'The message wasn’t sent. Nothing was created or changed.';
@@ -51,8 +52,10 @@ export function useTurn(documentId: string, blocked: string | undefined, options
         submitted.uncertain = false;
       }
       // A lost IPC reply is not a rejection. An idle snapshot alone may precede
-      // admission; retain acknowledgement until a turn or its busy→idle is seen.
-      if (!value.busy && (value.state === 'contextUnavailable' || !submitted.uncertain && value.state === 'ready')) {
+      // admission; retain acknowledgement until a turn, its busy→idle, or a send count past the one it was
+      // submitted at is seen: that last one is native answering it, even when it ended before any read saw it work.
+      const answered = submitted.attempts !== undefined && value.attempts !== undefined && value.attempts > submitted.attempts;
+      if (!value.busy && (value.state === 'contextUnavailable' || (!submitted.uncertain || answered) && value.state === 'ready')) {
         pending.current = undefined; setAwaitingTurn(false);
         // It ended before it became a turn: keep it on screen with why.
         setFailed({ message: submitted.message, reason: snapshotErrorMessage(value, hooks.current.errors) ?? notSent });
@@ -106,7 +109,7 @@ export function useTurn(documentId: string, blocked: string | undefined, options
     mutation.current = true; const request = ++epoch.current; setCommand(action); setError(undefined);
     if (action === 'agent_chat_send' || action === 'agent_chat_new') setFailed(undefined);
     if (action === 'agent_chat_send') {
-      pending.current = { message: text, count: current.versions.reduce((n, version) => n + version.turns.length, 0), scrollTop: hooks.current.scrollTop?.() };
+      pending.current = { message: text, count: current.versions.reduce((n, version) => n + version.turns.length, 0), attempts: current.attempts, scrollTop: hooks.current.scrollTop?.() };
       setAwaitingTurn(true);
     }
     const operation = action === 'agent_chat_reconnect' && pending.current?.uncertain ? 'agent_chat_status' : action;

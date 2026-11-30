@@ -38,6 +38,7 @@ impl ChatFixture {
                 denied: None,
                 kept_on_cluster: false,
                 read_only: false,
+                attempts: 0,
             },
             started: None,
             fresh: true,

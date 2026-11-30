@@ -41,7 +41,7 @@ const exactKeys = (value: Record<string, unknown>, keys: string[]) => Object.key
 export function isNavigatorSnapshot(value: unknown): value is NavigatorSnapshot {
   if (!object(value) || !exactKeys(value, ['chat', 'thinksWith', 'workspaceTooOld']) || typeof value.workspaceTooOld !== 'boolean') return false;
   const { chat, thinksWith } = value;
-  return object(chat) && exactKeys(chat, ['documentId', 'state', 'busy', 'canSend', 'versions', 'error', 'denied', 'keptOnCluster', 'readOnly']) && isChatSnapshot(chat)
+  return object(chat) && exactKeys(chat, ['documentId', 'state', 'busy', 'canSend', 'versions', 'error', 'denied', 'keptOnCluster', 'readOnly', ...(Object.hasOwn(chat, 'attempts') ? ['attempts'] : [])]) && isChatSnapshot(chat)
     && chat.documentId === NAVIGATOR_ID
     && chat.versions.every(version => exactKeys(version, ['turns']) && version.turns.every(turn => exactKeys(turn, ['message', 'answer', 'phase', 'tools', 'contextRetained', 'terminationUnconfirmed', 'stopUnconfirmed', 'startedAt', 'finishedAt', ...(Object.hasOwn(turn, 'finishedBeforeStop') ? ['finishedBeforeStop'] : [])])
       && turn.tools.every(tool => exactKeys(tool, ['name', 'callId', 'phase']))))

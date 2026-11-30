@@ -114,6 +114,10 @@ pub struct ChatSnapshot {
     pub kept_on_cluster: bool,
     /// The conversation was started on another AI connection of this cluster: shown, not continued.
     pub read_only: bool,
+    /// How many sends reached this conversation, admitted or refused. A renderer whose send
+    /// reply was lost sees it move and knows that send was answered, even when it ended before
+    /// any turn appeared and before a status read caught it working.
+    pub attempts: u64,
 }
 struct Entry {
     view: ChatSnapshot,
@@ -137,6 +141,7 @@ impl Entry {
                 denied: None,
                 kept_on_cluster: false,
                 read_only: false,
+                attempts: 0,
             },
             context: None,
             lease: None,
@@ -401,6 +406,14 @@ impl ChatOwner {
         }
         let mut entries = self.0.lock().unwrap();
         let key = (id, channel.place());
+        // Counted before any refusal, so a refused send whose reply is lost is answered too.
+        let existed = match entries.get_mut(&key) {
+            Some(e) => {
+                e.view.attempts += 1;
+                true
+            }
+            None => false,
+        };
         if entries
             .get(&key)
             .is_some_and(|e| e.snapshot(channel.provider()).read_only)
@@ -427,6 +440,9 @@ impl ChatOwner {
             self.make_room(&mut entries, &key);
         }
         let e = entries.entry(key.clone()).or_insert_with(|| Entry::new(id));
+        if !existed {
+            e.view.attempts = 1;
+        }
         if e.view.busy || e.lease.is_some() {
             return Err(ChatError::Busy);
         }

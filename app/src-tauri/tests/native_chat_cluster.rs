@@ -278,6 +278,36 @@ async fn new_forgets_a_turn_held_on_an_access_that_can_no_longer_authenticate() 
     assert!(o.requests("DELETE").is_empty());
 }
 
+// Every send that reaches a conversation is counted, admitted or refused, so a renderer whose
+// reply was lost can tell that native answered it.
+#[tokio::test]
+async fn every_send_that_reaches_a_conversation_is_counted() {
+    let (orka, channel) = place().await;
+    orka.lock().unwrap().hold = true;
+    let (_home, folder) = folder();
+    let id = folder.document_id();
+    let owner = ChatOwner::new(tokio::runtime::Handle::current());
+    assert_eq!(owner.status_on(id, &channel).attempts, 0);
+    owner
+        .send_on(channel.clone(), folder.clone(), "Long task".into())
+        .unwrap();
+    assert_eq!(owner.status_on(id, &channel).attempts, 1);
+    until(&owner, &channel, id, |s| s.state == ChatState::Working).await;
+    // Refused while the first one runs: still answered, so still counted.
+    assert_eq!(
+        owner
+            .send_on(channel.clone(), folder.clone(), "Another".into())
+            .unwrap_err(),
+        ChatError::Busy
+    );
+    assert_eq!(owner.status_on(id, &channel).attempts, 2);
+    // New starts another conversation but keeps counting.
+    owner.stop_on(channel.clone(), id).unwrap();
+    settled(&owner, &channel, id).await;
+    owner.new_conversation_on(&channel, id).unwrap();
+    assert_eq!(owner.status_on(id, &channel).attempts, 2);
+}
+
 // Stop pressed after the worker's last request is never lost: the turn says its Task had finished.
 #[tokio::test]
 async fn a_stop_that_arrives_as_the_task_finishes_says_it_had_already_finished() {

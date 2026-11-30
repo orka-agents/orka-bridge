@@ -288,6 +288,8 @@ type Chat = { versions: Turn[][]; fresh: boolean };
 // A cluster whose access this run confirmed, so Try a task and the Navigator can run on it.
 let clusterConfirmed = scenario === 'clusterReady';
 const chats = new Map<string, Chat>();
+// Every send that reaches a conversation is counted, refused or not, as native counts them.
+const attempts = new Map<string, number>();
 // '' is this computer; a cluster is its target and AI connection ids, as the app passes them.
 const placeOf = (args?: Record<string, unknown>) => typeof args?.targetId === 'string' && typeof args?.providerId === 'string' ? `${args.targetId}/${args.providerId}` : '';
 const chatKey = (id: string, place: string) => `${id}|${place}`;
@@ -326,7 +328,7 @@ function chatSnapshot(documentId: string, place = '') {
   const busy = turns.some(working);
   const canSend = place ? clusterConfirmed && !busy : ready() && modelConnected && !anyWorking();
   return {
-    documentId, state: busy ? 'working' : 'ready', busy, canSend, error: null, denied: null, keptOnCluster: false, readOnly: false,
+    documentId, state: busy ? 'working' : 'ready', busy, canSend, error: null, denied: null, keptOnCluster: false, readOnly: false, attempts: attempts.get(chatKey(documentId, place)) ?? 0,
     versions: chat.versions.map(version => ({ turns: version.map(turn => ({ message: turn.message, answer: turn.answer, phase: turn.phase, tools: turn.tools, contextRetained: turn.contextRetained, terminationUnconfirmed: turn.terminationUnconfirmed, stopUnconfirmed: turn.stopUnconfirmed, startedAt: turn.startedAt, finishedAt: turn.finishedAt })) })),
   };
 }
@@ -398,6 +400,7 @@ function chatStop(id: string, args?: Record<string, unknown>) {
 // A send names a cluster by its target and AI connection ids, as the app passes them; none means this computer.
 function chatSend(id: string, message: string, args?: Record<string, unknown>) {
   const place = placeOf(args);
+  attempts.set(chatKey(id, place), (attempts.get(chatKey(id, place)) ?? 0) + 1);
   if (place && !clusterConfirmed) throw 'clusterUnavailable';
   if (!place && id === NAVIGATOR_ID && tooOld) throw 'workspaceOutdated';
   if (!place && !(ready() && modelConnected)) throw 'busy';

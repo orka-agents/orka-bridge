@@ -53,3 +53,34 @@ test('another agent forgets a command still on its way, so its own reads and com
   expect(created).toBe(true);
   expect(calls).toContainEqual(['agent_chat_new', second]);
 });
+
+test('a lost send reply is answered by a later send count, even when it ended before any read saw it work', async () => {
+  let attempts = 3; let error: ChatSnapshot['error'] = null;
+  const call = vi.fn(async (command: ChatCommand, documentId: string): Promise<ChatResult> => {
+    if (command === 'agent_chat_send') {
+      // Native admits it and its preflight refuses it at once; the reply never arrives.
+      attempts += 1; error = 'model';
+      return { ok: false, uncertain: true, message: 'Task information could not be confirmed.' };
+    }
+    return { ok: true, snapshot: { ...idle(documentId), attempts, error } };
+  });
+  const view = renderHook(() => useTurn(first, undefined, { call }));
+  await waitFor(() => expect(view.result.current.snapshot?.attempts).toBe(3));
+  await act(async () => { await view.result.current.act('agent_chat_send', 'Read the page.'); });
+  // The next read is ready, with no turn and nothing busy, but the count moved: the send was answered.
+  await waitFor(() => expect(view.result.current.failed?.message).toBe('Read the page.'), { timeout: 2000 });
+  expect(view.result.current.failed?.reason).toBe('Connect the AI in Clusters and check the model in your agent file.');
+  expect(view.result.current.awaitingTurn).toBe(false);
+});
+
+test('a lost send reply with the count unchanged stays pending: the send may not have arrived yet', async () => {
+  const call = vi.fn(async (command: ChatCommand, documentId: string): Promise<ChatResult> => command === 'agent_chat_send'
+    ? { ok: false, uncertain: true, message: 'Task information could not be confirmed.' }
+    : { ok: true, snapshot: { ...idle(documentId), attempts: 3 } });
+  const view = renderHook(() => useTurn(first, undefined, { call }));
+  await waitFor(() => expect(view.result.current.snapshot).toBeDefined());
+  await act(async () => { await view.result.current.act('agent_chat_send', 'Read the page.'); });
+  await new Promise(resolve => setTimeout(resolve, 1200));
+  expect(view.result.current.failed).toBeUndefined();
+  expect(view.result.current.awaitingTurn).toBe(true);
+});
