@@ -66,14 +66,15 @@ function UsedTools({ names }: { names: string[] }) {
   return <>{names.map((name, index) => <span key={name}>{index ? ', ' : 'Used '}{Object.hasOwn(builtInTools, name) && <>{builtInTools[name]} </>}<code>{name}</code></span>)}</>;
 }
 
-// The saved agent's description and first test title, as the proposal shows them.
+// The saved agent's description and first test title, as the proposal shows them, and whether it has instructions.
 function useAgentFacts(documentId: string | undefined) {
-  const [facts, setFacts] = useState<{ id: string; description?: string; test?: string }>();
+  const [facts, setFacts] = useState<{ id: string; description?: string; test?: string; noInstructions?: boolean }>();
   useEffect(() => {
     if (!documentId) return;
     let live = true;
     void agentCall('agent_open', undefined, documentId).then(pair => {
-      if (live) setFacts({ id: documentId, description: readForm(pair.agent).description || undefined, test: testDefinitions(pair.tests)?.find(test => test.title)?.title });
+      const form = readForm(pair.agent);
+      if (live) setFacts({ id: documentId, description: form.description || undefined, test: testDefinitions(pair.tests)?.find(test => test.title)?.title, noInstructions: !form.instructions.trim() });
     }, () => { if (live) setFacts({ id: documentId }); });
     return () => { live = false; };
   }, [documentId]);
@@ -95,19 +96,31 @@ export default function TaskCard(props: Props) {
   return <ProposedTask {...props} />;
 }
 
-function chosenAgent(agents: AgentEntry[], name: string) { return agents.find(agent => agent.name === name); }
+// A proposal names an agent; a name that more than one saved agent has is not a choice, so it runs none until one
+// is chosen by Edit, which keeps that agent's document id.
+function chosenAgent(agents: AgentEntry[], name: string, id?: string) {
+  if (id) return { agent: agents.find(agent => agent.id === id), ambiguous: false };
+  const named = agents.filter(agent => agent.name === name);
+  return { agent: named.length === 1 ? named[0] : undefined, ambiguous: named.length > 1 };
+}
+// Where a saved agent is kept, when its name alone doesn't tell it apart (as Designer's picker says it).
+function located(agents: AgentEntry[], agent: AgentEntry) {
+  return agents.filter(other => other.name === agent.name).length > 1 ? ` (${agent.path ?? 'location unavailable'})` : '';
+}
+const noInstructions = 'Write instructions in Agent view before trying a task.';
 
 function ProposedTask({ cardKey, proposal, record, actionable, agents, blockedFor, onAsk, place }: Props) {
-  const agent = chosenAgent(agents, proposal.agent);
+  const { agent, ambiguous } = chosenAgent(agents, proposal.agent, record.agentId);
   const facts = useAgentFacts(agent?.id);
   const open = actionable && record.status === 'proposed';
-  const reason = !agent ? `${proposal.agent} is not one of your saved agents. Choose one with Edit.` : blockedFor?.(agent.id);
+  const reason = ambiguous ? `More than one saved agent is named ${proposal.agent}. Choose one with Edit.`
+    : !agent ? `${proposal.agent} is not one of your saved agents. Choose one with Edit.` : facts?.noInstructions ? noInstructions : blockedFor?.(agent.id);
   const [error, setError] = useState<string>();
   const update = useCardUpdate(cardKey);
   return <article className="card nav-card" aria-label="Proposed task">
     <header className="nav-card-head"><h3 className="section-label">Proposed task</h3><StatusPill state="not-started">Not created</StatusPill></header>
     <dl className="nav-rows">
-      <div><dt>Agent</dt><dd>{agent ? <><code>{agent.name}</code>{facts?.description && <> · {facts.description}</>}</> : <><code>{proposal.agent}</code> · not found</>}</dd></div>
+      <div><dt>Agent</dt><dd>{agent ? <><code>{agent.name}</code>{located(agents, agent)}{facts?.description && <> · {facts.description}</>}</> : <><code>{proposal.agent}</code> · {ambiguous ? 'more than one saved agent' : 'not found'}</>}</dd></div>
       <div><dt>Task</dt><dd className="nav-task-text">{proposal.task}</dd></div>
       <div><dt>Runs on</dt><dd>{place?.name ?? 'This computer'}</dd></div>
       {facts?.test && <div><dt>Checked by</dt><dd>the agent’s test: {facts.test}</dd></div>}
@@ -154,20 +167,21 @@ function CreateTaskOn({ documentId, message, reason, cardKey, agentName, onError
   return <Button type="button" kind={kind} disabled={!!why} aria-busy={command ? 'true' : undefined} title={why} onClick={() => { void create(); }}>{label}</Button>;
 }
 
-function EditTask({ cardKey, proposal, agents, place }: Props) {
+function EditTask({ cardKey, proposal, record, agents, place }: Props) {
   const id = useId();
-  const [agentName, setAgentName] = useState(chosenAgent(agents, proposal.agent)?.name ?? '');
+  const [agentId, setAgentId] = useState(chosenAgent(agents, proposal.agent, record.agentId).agent?.id ?? '');
   const [task, setTask] = useState(proposal.task);
   const update = useCardUpdate(cardKey);
-  const facts = useAgentFacts(chosenAgent(agents, agentName)?.id);
-  const valid = !!chosenAgent(agents, agentName) && task.trim().length > 0 && task.length <= 4000;
+  const chosen = agents.find(agent => agent.id === agentId);
+  const facts = useAgentFacts(chosen?.id);
+  const valid = !!chosen && task.trim().length > 0 && task.length <= 4000;
   return <article className="card card-editing nav-card" aria-label="Proposed task">
     <header className="nav-card-head"><h3 className="section-label">Proposed task</h3><StatusPill state="running">Editing</StatusPill></header>
     <div className="nav-edit-grid">
       <label className="nav-field" htmlFor={`${id}-agent`}><span>Agent</span>
-        <select id={`${id}-agent`} className="field nav-mono" value={agentName} onChange={event => setAgentName(event.target.value)}>
-          {!chosenAgent(agents, agentName) && <option value="">Choose an agent</option>}
-          {agents.map(agent => <option key={agent.id} value={agent.name}>{agent.name}</option>)}
+        <select id={`${id}-agent`} className="field nav-mono" value={agentId} onChange={event => setAgentId(event.target.value)}>
+          {!chosen && <option value="">Choose an agent</option>}
+          {agents.map(agent => <option key={agent.id} value={agent.id}>{agent.name}{located(agents, agent)}</option>)}
         </select>
       </label>
       <label className="nav-field" htmlFor={`${id}-place`}><span>Runs on</span>
@@ -179,7 +193,7 @@ function EditTask({ cardKey, proposal, agents, place }: Props) {
     </label>
     {facts?.test && <p className="muted nav-reason">Checked by the agent’s test: {facts.test}</p>}
     <div className="nav-actions">
-      <Button type="button" kind="primary" disabled={!valid} onClick={() => update(current => ({ ...current, status: 'proposed', edited: { kind: 'task', agent: agentName, task } }))}>Save changes</Button>
+      <Button type="button" kind="primary" disabled={!valid} onClick={() => update(current => ({ ...current, status: 'proposed', agentId: chosen!.id, edited: { kind: 'task', agent: chosen!.name, task } }))}>Save changes</Button>
       <Button type="button" kind="secondary" onClick={() => update(current => ({ ...current, status: 'proposed' }))}>Discard changes</Button>
     </div>
   </article>;

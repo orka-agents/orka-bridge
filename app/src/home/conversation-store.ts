@@ -11,6 +11,8 @@ export type TaskRun = { documentId: string; agent: string; message: string; requ
 export type CardRecord = {
   status: 'proposed' | 'editing' | 'dismissed' | 'created';
   edited?: TaskProposal | AgentProposal;
+  // The saved agent a task card runs, by document id: names can repeat across folders and repositories.
+  agentId?: string;
   task?: TaskRun;
   agent?: { documentId: string; name: string };
 };
