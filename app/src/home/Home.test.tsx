@@ -515,6 +515,30 @@ test('a send whose Task create native refused after its turn appeared is not cre
   expect(screen.getByText('It wasn’t created on team-dev. Nothing ran.')).toBeTruthy();
 });
 
+test('a stop Orka accepted without confirming the Task ended says Stop requested, never Cancelled', async () => {
+  const question = 'What does https://example.com say?';
+  nav.turns = [turn(question, `That needs the live page.\n\n${card({ kind: 'task', agent: 'web-reader', task: question })}`)];
+  let state: 'idle' | 'running' | 'stopped' = 'idle';
+  const running = () => turn(question, null, { phase: 'Running', startedAt: 1_700_000_100_000 });
+  taskIPC(command => {
+    if (command === 'agent_chat_send') state = 'running';
+    if (command === 'agent_chat_stop') state = 'stopped';
+    // The Task was deleted, so its phase stays as last seen and termination is unconfirmed.
+    return state === 'idle' ? chat([]) : state === 'running' ? chat([running()], { state: 'working', busy: true, canSend: false })
+      : chat([{ ...running(), terminationUnconfirmed: true }]);
+  });
+  const user = userEvent.setup(); home();
+  const create = within(await screen.findByRole('article', { name: 'Proposed task' })).getByRole('button', { name: 'Create task' });
+  await waitFor(() => expect(create.matches(':disabled')).toBe(false));
+  await user.click(create);
+  await user.click(within(await screen.findByRole('article', { name: 'Task web-reader: Running' })).getByRole('button', { name: 'Stop task' }));
+  const stopped = await screen.findByRole('article', { name: 'Task web-reader: Stop requested' });
+  expect(within(stopped).getByText('Orka accepted it, but Bridge couldn’t confirm the task stopped running', { exact: false })).toBeTruthy();
+  expect(screen.getByText('Stop requested. Bridge couldn’t confirm it stopped.')).toBeTruthy();
+  expect(screen.queryByText('Cancelled')).toBeNull();
+  expect(screen.queryByText('You stopped this task', { exact: false })).toBeNull();
+});
+
 test('a cluster that needs reconnecting offers Reconnect and Open Clusters, not a network warning', async () => {
   const onReconnect = vi.fn(); const user = userEvent.setup(); const { onManageClusters } = home({ kind: 'reconnect', name: 'team-dev', onReconnect });
   expect(screen.queryByText(/network or VPN/)).toBeNull();

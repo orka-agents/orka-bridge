@@ -22,17 +22,20 @@ function stepIndex(phase: string) {
   if (phase === 'Finalizing') return 3;
   return -1;
 }
-type Ending = 'Running' | 'Succeeded' | 'Failed' | 'Cancelled' | 'NotCreated' | 'Unknown';
+type Ending = 'Running' | 'Succeeded' | 'Failed' | 'Cancelled' | 'StopRequested' | 'NotCreated' | 'Unknown';
+// `stopped` means Orka accepted the stop, not that the Task's work ended: only a phase Orka reported says how it ended.
 export function ending(outcome: TaskOutcome | undefined, live: boolean): Ending {
   if (!outcome || live) return 'Running';
   if (outcome.notCreated !== undefined) return 'NotCreated';
-  if (outcome.stopped || outcome.phase === 'Cancelled') return 'Cancelled';
+  if (outcome.phase === 'Cancelled') return 'Cancelled';
   if (outcome.phase === 'Succeeded') return 'Succeeded';
   if (outcome.phase === 'Failed') return 'Failed';
+  if (outcome.stopped) return 'StopRequested';
   return 'Unknown';
 }
 const pill: Record<Ending, [Status, string]> = {
-  Running: ['running', 'Running'], Succeeded: ['passed', 'Succeeded'], Failed: ['failed', 'Failed'], Cancelled: ['stale', 'Cancelled'], NotCreated: ['failed', 'Not created'], Unknown: ['stale', 'Result unknown'],
+  Running: ['running', 'Running'], Succeeded: ['passed', 'Succeeded'], Failed: ['failed', 'Failed'], Cancelled: ['stale', 'Cancelled'], StopRequested: ['stale', 'Stop requested'],
+  NotCreated: ['failed', 'Not created'], Unknown: ['stale', 'Result unknown'],
 };
 // The words Bridge says above the card once the task exists. They describe the Task, not the Navigator's view of it.
 // `where` is the cluster it was created on, or undefined for this computer.
@@ -43,6 +46,7 @@ export function runLine(end: Ending, where?: string) {
     Succeeded: `Created. It ran on ${on} and finished.`,
     Failed: 'It failed. Your agent file and its test results are unchanged.',
     Cancelled: 'Stopped.',
+    StopRequested: 'Stop requested. Bridge couldn’t confirm it stopped.',
     NotCreated: `It wasn’t created on ${on}. Nothing ran.`,
     Unknown: 'Created. Bridge could not confirm how it ended.',
   }[end];
@@ -54,7 +58,7 @@ export type TaskPlace = ChatPlace & { name: string; conversation?: string };
 
 function Phases({ outcome, end }: { outcome: TaskOutcome; end: Ending }) {
   const at = end === 'Running' ? Math.max(stepIndex(outcome.phase), 0) : end === 'Succeeded' ? steps.length : outcome.reached;
-  const final = end === 'Running' || end === 'Unknown' ? 'Succeeded' : end;
+  const final = end === 'Running' || end === 'Unknown' || end === 'StopRequested' ? 'Succeeded' : end;
   return <ol className="nav-phases" aria-label="Phases">
     {steps.map((step, index) => <li key={step} className={index < at ? 'nav-step-done' : index > at ? 'nav-step-waiting' : undefined}>
       <StatusIcon state={index < at ? 'passed' : index === at ? 'running' : 'not-started'} />{step}
@@ -318,6 +322,7 @@ function TaskRunCard({ cardKey, record, run, live = false, stopping, onStop, onR
     {end === 'Failed' && <div className="alert alert-failed" role="alert"><p className="alert-title">The task failed while running.</p><p>{outcome.answer?.trim() || 'The agent stopped without answering.'}</p></div>}
     {end === 'NotCreated' && <div className="alert alert-failed" role="alert"><p className="alert-title">The task wasn’t created.</p>{outcome.notCreated && <p>{outcome.notCreated}</p>}</div>}
     {end === 'Cancelled' && <p className="nav-card-section">You stopped this task{took ? ` after ${took}` : ''}. Orka was asked to stop it; a step already taken is not undone.</p>}
+    {end === 'StopRequested' && <p className="nav-card-section">Stop requested{took ? ` after ${took}` : ''}. Orka accepted it, but Bridge couldn’t confirm the task stopped running; a step already taken is not undone.</p>}
     {end === 'Unknown' && <p className="nav-card-section">Bridge could not confirm how this task ended. Open the agent’s Try a task view to check.</p>}
     {(error || failure) && <div className="alert alert-failed"><p className="alert-title" role="alert">{error ?? failure}</p></div>}
     <div className="nav-actions">
@@ -334,7 +339,7 @@ function TaskRunCard({ cardKey, record, run, live = false, stopping, onStop, onR
         <Rerun cardKey={cardKey} run={run} blocked={blocked} kind="primary" label="Try again" onError={setFailure} place={place} sending={!!record.sending} />
         <Button type="button" kind="secondary" onClick={() => onOpenAgent(run.documentId)}>Open {run.agent}</Button>
       </>}
-      {(end === 'Cancelled' || end === 'Unknown') && <>
+      {(end === 'Cancelled' || end === 'StopRequested' || end === 'Unknown') && <>
         <Rerun cardKey={cardKey} run={run} blocked={blocked} kind="secondary" label="Run again" onError={setFailure} place={place} sending={!!record.sending} />
         <Button type="button" kind="quiet" onClick={() => onOpenAgent(run.documentId)}>See in Designer</Button>
       </>}
