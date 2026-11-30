@@ -2243,12 +2243,22 @@ do {
         }
     }
     guard let goField else { fail("Go to Folder did not open in the native repo chooser") }
-    typeText(selectedRepo.path)
+    // A hosted runner can drop a typed key (CI run 46352051293, light), so a path that arrived short is typed again.
     var typed: String?
-    for _ in 0..<30 {
-        typed = attribute(goField, "AXValue") as? String
-        if typed?.hasPrefix(selectedRepo.path) == true { break }
-        Thread.sleep(forTimeInterval: 0.1)
+    for attempt in 0..<3 where typed?.hasPrefix(selectedRepo.path) != true {
+        if attempt > 0 {
+            for down in [true, false] {
+                let event = CGEvent(keyboardEventSource: nil, virtualKey: 0, keyDown: down)!
+                event.flags = .maskCommand; event.post(tap: .cghidEventTap)
+            }
+            Thread.sleep(forTimeInterval: 0.2)
+        }
+        typeText(selectedRepo.path)
+        for _ in 0..<30 {
+            typed = attribute(goField, "AXValue") as? String
+            if typed?.hasPrefix(selectedRepo.path) == true { break }
+            Thread.sleep(forTimeInterval: 0.1)
+        }
     }
     require(typed?.hasPrefix(selectedRepo.path) == true, "Go to Folder did not receive the repo path: \(typed ?? "no value")")
     key(36)
