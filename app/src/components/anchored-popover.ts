@@ -7,14 +7,18 @@ const widest = 520;
 // Where a picker opens: under its trigger, left edges aligned and kept inside the window, flipped above only when
 // there is more room there and the list doesn't fit below. Plain numbers so it can be tested without a layout engine.
 // `view` is the page area under the title bar (top to bottom), so a picker never covers the window's own controls.
+// A trigger the page has scrolled out of that area counts as at its nearest edge, so the picker stays in the page.
 export function placePopover(trigger: { top: number; bottom: number; left: number }, natural: number, view: { width: number; top?: number; bottom: number }) {
   const width = Math.min(widest, view.width - 2 * edge);
   const left = Math.min(Math.max(trigger.left, edge), view.width - width - edge);
-  const below = view.bottom - trigger.bottom - gap - edge;
-  const above = trigger.top - gap - (view.top ?? 0) - edge / 2;
+  const pageTop = view.top ?? 0;
+  const inPage = (y: number) => Math.min(Math.max(y, pageTop), view.bottom);
+  const [anchorTop, anchorBottom] = [inPage(trigger.top), inPage(trigger.bottom)];
+  const below = view.bottom - anchorBottom - gap - edge;
+  const above = anchorTop - gap - pageTop - edge / 2;
   const flip = natural > below && above > below;
   const maxHeight = Math.max(0, flip ? above : below);
-  const top = flip ? trigger.top - gap - Math.min(natural, maxHeight) : trigger.bottom + gap;
+  const top = flip ? anchorTop - gap - Math.min(natural, maxHeight) : anchorBottom + gap;
   return { top, left, width, maxHeight, flip };
 }
 

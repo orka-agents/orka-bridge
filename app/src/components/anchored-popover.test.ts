@@ -35,6 +35,17 @@ test('it stays inside the window at any width and never covers the title bar', (
   const above = placePopover({ top: 600, bottom: 632, left: 16 }, 2000, { width: 540, top: 44, bottom: 640 });
   expect(above.flip).toBe(true); expect(above.top).toBeGreaterThanOrEqual(44);
 });
+test('a trigger scrolled out of the page keeps the picker inside the page, under the title bar', () => {
+  // Scrolled above the page: the picker starts at the page's top, and its list fits above the page's bottom.
+  const up = placePopover({ top: -60, bottom: -28, left: 405 }, 2000, view);
+  expect(up).toMatchObject({ flip: false, top: 48, maxHeight: 756 });
+  expect(up.top + up.maxHeight).toBeLessThanOrEqual(view.bottom);
+  // Scrolled below the page: it opens above the page's bottom edge, never past it.
+  const down = placePopover({ top: 900, bottom: 932, left: 405 }, 2000, view);
+  expect(down.flip).toBe(true);
+  expect(down.top).toBeGreaterThanOrEqual(view.top);
+  expect(down.top + Math.min(2000, down.maxHeight)).toBeLessThanOrEqual(view.bottom);
+});
 test('the list scrolls inside the popover, so its scrollbar is clear of the popover\'s edge', () => {
   const css = readFileSync('src/clusters/clusters.css', 'utf8');
   expect(css).toMatch(/\.context-picker\.popover-anchored \{ inset: auto; top: var\(--popover-top\); left: var\(--popover-left\);[^}]*overflow: hidden; \}/);
