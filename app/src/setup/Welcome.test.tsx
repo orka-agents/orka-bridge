@@ -172,6 +172,31 @@ test('reopening local setup moves a connected saved job from setup to its run sc
   expect(ipc.mock.calls.some(([command]) => command === 'job_run_start')).toBe(false);
 });
 
+test('a finished saved job remains available after returning to the parent setup flow', async () => {
+  const job = { id: jobId, prompt: 'Summarize the release notes', phase: 'setup' };
+  const ipc = native({ selected: 'localVm', localVm: 'ready', model: 'available', firstJob: job });
+  const finished = {
+    documentId: jobId, busy: null, state: 'complete', canRun: true, canCancel: false, canRetryCancellation: false, canCheckCancellation: false,
+    cancellation: 'none', modelConnected: true, source: null, stage: 'done', model: 'gpt-5.6-terra', report: null, acknowledged: [], pending: null, error: null,
+    job: { stage: 'review', instructions: 'Read the release notes.', tools: [], answer: 'The release adds saved jobs.', used: [], review: { verdict: 'done', summary: 'The job is done.', gaps: [] }, startedAt: 1, finishedAt: 2 },
+  };
+  mockIPC((command, args) => command === 'agent_run_status' ? finished : ipc(command, args));
+  const user = userEvent.setup(); render(<SetupHarness onOpenExample={() => {}} />);
+
+  await user.click(await screen.findByRole('button', { name: 'Connect the AI' }));
+  await screen.findByRole('heading', { level: 1, name: 'Done.' });
+  await user.click(screen.getByRole('button', { name: 'Back to workspace' }));
+
+  const jobStep = within(screen.getByRole('list', { name: 'Setup steps' })).getByText('Run your job', { selector: 'b' }).closest('li');
+  expect(jobStep?.textContent).toContain('Result ready');
+  expect(jobStep?.textContent).not.toContain('Not run yet');
+  expect(document.activeElement).toBe(screen.getByRole('button', { name: 'View job result' }));
+  await user.click(screen.getByRole('button', { name: 'View job result' }));
+  expect(await screen.findByRole('heading', { level: 1, name: 'Done.' })).toBeTruthy();
+  expect(screen.getByText('The release adds saved jobs.')).toBeTruthy();
+  expect(ipc.mock.calls.filter(([command]) => command === 'setup_connect_model')).toHaveLength(1);
+});
+
 test.each([
   ['closing', 'Stopping the workspace'],
   ['closed', 'Workspace stopped'],
