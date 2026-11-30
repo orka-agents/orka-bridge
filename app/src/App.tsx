@@ -1,4 +1,5 @@
 import { type ComponentProps, useCallback, useEffect, useRef, useState } from 'react';
+import { invoke } from '@tauri-apps/api/core';
 import mark from './assets/orka-mark.svg';
 import { type ClusterPlaceSnapshot, clusterPlaces, selectCluster, type SelectedPlace } from './clusters/api';
 import { sendAgentFocus } from './clusters/send-api';
@@ -589,7 +590,8 @@ export default function App() {
       </main>
       <footer className="status-bar">
         <OrkaSwitcher title={remote ? placeName : hostDetail} place={place} accessLost={accessLost} computerLine={savedAgents ? `${localLine} · ${savedAgents} ${savedAgents === 1 ? 'saved agent' : 'saved agents'}` : localLine} computerTone={hostTone} onPlace={choosePlace} placeEpoch={() => placeChoice.current}
-          onClusters={item => { setPage('Clusters'); localCluster.current?.showCluster(item); }} onManage={() => { setPage('Clusters'); localCluster.current?.showPlaces(); }}>
+          onClusters={item => { setPage('Clusters'); localCluster.current?.showCluster(item); }} onManage={() => { setPage('Clusters'); localCluster.current?.showPlaces(); }}
+          onQuit={customTitleBar() ? () => invoke('quit_bridge') : undefined}>
           <span className={`live-dot ${remote ? place.target ? accessLost ? 'needs-you' : 'ready' : 'wait' : hostTone}`} aria-hidden="true" /><span className="host-label">{placeName}</span>{remote && place.target && <span className="chip">In use</span>}<span className="sr-only">: {remote ? place.target ? accessLost ? 'Needs reconnecting' : 'Access confirmed' : 'Not connected' : hostDetail}</span>
         </OrkaSwitcher>
         <span className="status-lines">{footer.map((part, index) => <span key={index}>{index > 0 && <span aria-hidden="true"> · </span>}<span aria-live={index > 0 ? 'polite' : undefined}>{part}</span></span>)}

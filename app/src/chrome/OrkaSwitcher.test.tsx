@@ -205,3 +205,39 @@ test('a click anywhere on the status card opens the menu, and one inside the men
   await userEvent.click(document.querySelector('.status-lines')!);
   await waitFor(() => expect(screen.queryByRole('menu')).toBeNull());
 });
+
+test('on Windows the menu ends with Quit Bridge, which quits through native; elsewhere the menu bar keeps Quit', async () => {
+  const windows = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/142.0.0.0 Safari/537.36 Edg/142.0.0.0';
+  const mac = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko)';
+  localStorage.setItem('bridge.welcomeSeen.v1', '1');
+  let refuse = true;
+  ipc([], null, command => {
+    if (command === 'setup_status') return { selected: 'localVm', localVm: 'ready', model: 'available' };
+    if (command === 'overview_files') return { state: 'complete', runActive: false, historyState: 'complete', runAgents: [], files: [] };
+    if (command === 'overview_places') return { historyState: 'complete', unobserved: [], places: [] };
+    if (command === 'overview_agents') return { state: 'unavailable', installation: null, agents: [], observation: null, observedAt: null, runActive: false, reason: 'stopped' };
+    if (command === 'cluster_contexts') return [];
+    if (command === 'quit_bridge' && refuse) { refuse = false; throw 'quit failed'; }
+    return undefined;
+  });
+  const user = userEvent.setup();
+  const chip = () => document.querySelector<HTMLButtonElement>('.host-chip')!;
+  vi.stubGlobal('navigator', { ...navigator, userAgent: mac });
+  const first = render(<App />);
+  await waitFor(() => expect(chip()).toBeTruthy());
+  await user.click(chip());
+  expect(within(await screen.findByRole('menu')).getAllByRole('menuitem').map(item => item.textContent)).toEqual(['Add a cluster', 'Manage clusters']);
+  first.unmount();
+  vi.stubGlobal('navigator', { ...navigator, userAgent: windows });
+  render(<App />);
+  await waitFor(() => expect(chip()).toBeTruthy());
+  await user.click(chip());
+  const menu = await screen.findByRole('menu');
+  expect(within(menu).getAllByRole('menuitem').map(item => item.textContent)).toEqual(['Add a cluster', 'Manage clusters', 'Quit Bridge']);
+  // A quit that fails leaves the menu open and says how else to quit.
+  await user.click(within(menu).getByRole('menuitem', { name: 'Quit Bridge' }));
+  expect((await within(menu).findByRole('alert')).textContent).toBe("Bridge didn't quit. Use Quit Bridge from the Bridge icon in the tray.");
+  await user.click(within(menu).getByRole('menuitem', { name: 'Quit Bridge' }));
+  await waitFor(() => expect(calls.filter(call => call.command === 'quit_bridge')).toHaveLength(2));
+  expect(within(menu).queryByRole('alert')).toBeNull();
+});

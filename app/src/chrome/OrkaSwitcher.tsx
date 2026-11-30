@@ -9,10 +9,10 @@ const confirmed = new Set<string>();
 // Find an Orka is always offered; it takes the focus on opening only once the list is long.
 const focusFindAbove = 6;
 
-type Row = { id: string; kind: 'computer' } | { id: string; kind: 'cluster'; place: Place; connected: boolean } | { id: string; kind: 'add' } | { id: string; kind: 'manage' };
+type Row = { id: string; kind: 'computer' } | { id: string; kind: 'cluster'; place: Place; connected: boolean } | { id: string; kind: 'add' } | { id: string; kind: 'manage' } | { id: string; kind: 'quit' };
 
 /** The footer's place button and its menu. Choosing never reconnects a cluster: one not confirmed in this run opens in Clusters. */
-export default function OrkaSwitcher({ children, title, place, accessLost = false, computerLine, computerTone, onPlace, onClusters, onManage, placeEpoch }: {
+export default function OrkaSwitcher({ children, title, place, accessLost = false, computerLine, computerTone, onPlace, onClusters, onManage, placeEpoch, onQuit }: {
   children: ReactNode; title?: string; place: SelectedPlace; computerLine?: string; computerTone?: string;
   /** Changes with every place choice, here or anywhere else: a selection that replies after a newer choice is dropped. */
   placeEpoch?: () => number;
@@ -22,12 +22,15 @@ export default function OrkaSwitcher({ children, title, place, accessLost = fals
   /** Opens Clusters on that cluster's card, or on Add a cluster without one. */
   onClusters: (place?: Place) => void;
   onManage: () => void;
+  /** Where the app has no menu of its own (Windows), the menu ends with Quit Bridge; it rejects when Bridge didn't quit. */
+  onQuit?: () => Promise<unknown>;
 }) {
   const id = useId();
   const [open, setOpen] = useState(false);
   const [snapshot, setSnapshot] = useState<ClusterPlaceSnapshot>();
   const [unavailable, setUnavailable] = useState(false);
   const [query, setQuery] = useState('');
+  const [quitFailed, setQuitFailed] = useState(false);
   const button = useRef<HTMLButtonElement>(null);
   const root = useRef<HTMLDivElement>(null);
   const menu = useRef<HTMLDivElement>(null);
@@ -47,6 +50,7 @@ export default function OrkaSwitcher({ children, title, place, accessLost = fals
       connected: (item.key === snapshot?.selectedKey || confirmed.has(item.key)) && !(item.key === snapshot?.selectedKey && (accessLost || snapshot.accessLost)),
     })),
     { id: `${id}-add`, kind: 'add' as const }, { id: `${id}-manage`, kind: 'manage' as const },
+    ...(onQuit ? [{ id: `${id}-quit`, kind: 'quit' as const }] : []),
   ];
   const current = (row: Row) => row.kind === 'computer' ? place.kind === 'thisComputer' : row.kind === 'cluster' && row.place.key === currentKey;
 
@@ -82,7 +86,7 @@ export default function OrkaSwitcher({ children, title, place, accessLost = fals
 
   function close(focus: boolean) {
     opening.current++;
-    setOpen(false); setQuery('');
+    setOpen(false); setQuery(''); setQuitFailed(false);
     if (focus) button.current?.focus();
   }
   async function show(focus: 'current' | 'first' | 'last') {
@@ -95,6 +99,8 @@ export default function OrkaSwitcher({ children, title, place, accessLost = fals
     setSnapshot(value); setUnavailable(!value); setOpen(true);
   }
   async function choose(row: Row) {
+    // The menu stays open while Bridge quits, so a quit that fails says so where it was chosen.
+    if (row.kind === 'quit') { setQuitFailed(false); try { await onQuit?.(); } catch { setQuitFailed(true); } return; }
     close(true);
     if (row.kind === 'add') return onClusters();
     if (row.kind === 'manage') return onManage();
@@ -133,10 +139,10 @@ export default function OrkaSwitcher({ children, title, place, accessLost = fals
   }
 
   const renderRow = (row: Row) => {
-    if (row.kind === 'add' || row.kind === 'manage') {
+    if (row.kind === 'add' || row.kind === 'manage' || row.kind === 'quit') {
       return <button key={row.id} type="button" role="menuitem" className="switcher-item switcher-action" onClick={() => { void choose(row); }}>
         <span className="switcher-mark" aria-hidden="true">{row.kind === 'add' && <svg viewBox="0 0 16 16"><path d="M8 3v10M3 8h10" /></svg>}</span>
-        <span className="switcher-name">{row.kind === 'add' ? 'Add a cluster' : 'Manage clusters'}</span>
+        <span className="switcher-name">{row.kind === 'add' ? 'Add a cluster' : row.kind === 'manage' ? 'Manage clusters' : 'Quit Bridge'}</span>
       </button>;
     }
     const checked = current(row);
@@ -180,6 +186,11 @@ export default function OrkaSwitcher({ children, title, place, accessLost = fals
         {needle && computer.length === 0 && remembered.length === 0 && <p className="switcher-note" role="presentation">No cluster matches.</p>}
         <div role="separator" className="switcher-separator" />
         {rows.filter(row => row.kind === 'add' || row.kind === 'manage').map(renderRow)}
+        {onQuit && <>
+          <div role="separator" className="switcher-separator" />
+          {rows.filter(row => row.kind === 'quit').map(renderRow)}
+          {quitFailed && <p className="switcher-note" role="alert">Bridge didn't quit. Use Quit Bridge from the Bridge icon in the tray.</p>}
+        </>}
       </div>
     </div>}
   </div>;

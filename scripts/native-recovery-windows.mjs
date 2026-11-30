@@ -226,7 +226,7 @@ try {
         labels: shown('.page-tab').map(node => node.getAttribute('aria-label')),
         described: shown('.page-tab').filter(node => document.getElementById(node.getAttribute('aria-describedby') ?? '')?.textContent.trim()).length,
         brand: !!(document.querySelector('.brand b')?.getBoundingClientRect().width > 1 && document.querySelector('.sidebar-toggle')?.getClientRects().length),
-        // The title bar's controls in reading order; Windows has no in-page File menu (Quit is the tray icon's Quit Bridge).
+        // The title bar's controls in reading order; Windows has no in-page File menu (Quit is the tray icon's Quit Bridge and the switcher menu's last item).
         titleBar: (() => { const bar = document.querySelector('header.title-bar'); const get = selector => { const node = bar?.querySelector(selector); return node?.getClientRects().length ? rect(node) : null; }; return { bar: rect(bar), toggle: get('.sidebar-toggle'), back: get('.history-back'), forward: get('.history-forward'), brand: get('.brand'), theme: get('.theme-button'), controls: get('.window-controls'), fileMenu: shown('.file-menu, .file-menu-button').length }; })(),
         subtitles: shown('.tab-copy small').filter(node => getComputedStyle(node).display !== 'none').length,
         quiet: shown('.button-quiet').map(node => ({ start: getComputedStyle(node).paddingInlineStart, end: getComputedStyle(node).paddingInlineEnd })),
