@@ -6,6 +6,7 @@ import { sendCall, sendPreflight } from '../clusters/send-api';
 import { readAgents, readFiles, readPlaces } from '../overview/api';
 import { chatCall } from '../designer/chat-api';
 import { agentCall, SAMPLE_DOCUMENT_ID } from '../designer/agent-api';
+import { createDocument } from '../designer/documents-api';
 import { jobCall, runCall } from '../designer/run-api';
 import { isTestDraft } from '../designer/test-definitions';
 import { checkCopilot, connectKey, connectModel, resetModel } from '../setup/modelState';
@@ -398,6 +399,14 @@ describe('preview backend replies', () => {
     const pair = await agentCall('agent_open', undefined, draft!.documentId);
     expect(isTestDraft(pair.tests)).toBe(true);
     expect(await sendCall('send_status', { documentId: draft!.documentId })).toMatchObject({ view: null });
+  });
+
+  it('creates an agent whose first test is the draft skeleton native writes', async () => {
+    await preview('scenario=ready');
+    const documentId = await createDocument('issue-helper');
+    const pair = await agentCall('agent_open', undefined, documentId);
+    expect(isTestDraft(pair.tests)).toBe(true);
+    expect(pair.agent).toContain('name: "issue-helper"');
   });
 
   it('passes the Navigator validator in every Navigator scenario, with valid cards', async () => {
