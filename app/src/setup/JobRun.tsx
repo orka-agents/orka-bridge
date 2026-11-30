@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { invoke } from '@tauri-apps/api/core';
 import mark from '../assets/orka-mark.svg';
 import { Button } from '../components/Button';
 import { Details, StatusPill, type Status } from '../components/DesignSystem';
@@ -30,6 +31,7 @@ const visibleText = (value: string) => [...value].map(character => {
 }).join('');
 export default function JobRun({ job, onDiscard, onManageConnection = () => {}, active = true, discarding = false, discardError }: { job: FirstJob; onDiscard: () => void; onManageConnection?: () => void; active?: boolean; discarding?: boolean; discardError?: string }) {
   const [snapshot, setSnapshot] = useState<RunSnapshot>();
+  const [keptAnswer, setKeptAnswer] = useState<string>();
   const [message, setMessage] = useState<string>();
   const [action, setAction] = useState<Action>();
   const [recheckStart, setRecheckStart] = useState(false);
@@ -90,7 +92,7 @@ export default function JobRun({ job, onDiscard, onManageConnection = () => {}, 
       if (!automatic) rememberAttempt(job.id);
       const result = await jobRunStart(job.id, job.prompt);
       if (!mounted.current || request !== epoch.current) return;
-      if (result.ok) { setSnapshot(result.snapshot); setStatusLost(false); setRecheckStart(false); setManualStartAvailable(false); }
+      if (result.ok) { setKeptAnswer(undefined); setSnapshot(result.snapshot); setStatusLost(false); setRecheckStart(false); setManualStartAvailable(false); }
       else if (automatic && result.unadmitted) { forgetAttempt(job.id); setSnapshot(undefined); setStatusLost(false); setMessage('Waiting for the workspace to become free. Your job has not started yet.'); setWaitingToStart(true); setRecheckStart(false); }
       else { actionError.current = true; setSnapshot(undefined); setStatusLost(true); setMessage(result.message); setRecheckStart(true); }
     }
@@ -174,6 +176,7 @@ export default function JobRun({ job, onDiscard, onManageConnection = () => {}, 
   }
 
   const outcome = snapshot?.job;
+  useEffect(() => { if (outcome?.answer) setKeptAnswer(outcome.answer); }, [outcome?.answer]);
   const prompt = visibleText(job.prompt);
   const confirmedCancellation = snapshot?.cancellation === 'cancelled' || snapshot?.cancellation === 'beforeStart';
   const settledReview = !!outcome?.review && outcome.finishedAt !== null;
@@ -213,7 +216,7 @@ export default function JobRun({ job, onDiscard, onManageConnection = () => {}, 
     <div className="job-run-heading">
       <p className="muted job-run-label">{running ? `Step ${stageIndex} of 3` : 'Your job'}</p>
       <h1 ref={heading} tabIndex={-1} id={active ? 'page-title' : undefined}>{title}</h1>
-      <p className="sr-only" role="status" aria-live="polite" aria-atomic="true">{!running && (snapshot || statusLost) ? `${title}${review ? ` ${visibleText(review.summary)}` : ''}${truncated ? ' The review read only the first 16 KiB of the answer.' : ''}` : ''}</p>
+      <p className="sr-only" role="status" aria-live="polite" aria-atomic="true">{!running && (snapshot || statusLost) ? `${title}${review ? ` ${visibleText(review.summary)}` : ''}${review && truncated ? ' The review read only the first 16 KiB of the answer.' : ''}` : ''}</p>
       {!running && <p className="job-prompt">{prompt}</p>}
       {review && <p className="job-review-summary">{visibleText(review.summary)}</p>}
       {running && <div className="job-run-meter" aria-label={stage}><span>{stage}</span><div className="job-run-bar"><span style={{ width: `${stageIndex / 3 * 100}%` }} /></div></div>}
@@ -236,8 +239,8 @@ export default function JobRun({ job, onDiscard, onManageConnection = () => {}, 
           {outcome?.answer && <p className="reading">{visibleText(outcome.answer)}</p>}
         </section>}
         {!running && unknown && <section className="card job-run-card" aria-label="Unknown result">
-          <p>{snapshot?.error === 'model' ? snapshot.modelConnected === false ? 'The AI connection ended before the job could finish. Reconnect it, then run the job again.' : 'The AI connection ended before this run could finish. The connection is ready now; run it again when you are ready.' : snapshot?.error ? errors[snapshot.error] : snapshot?.cancellation === 'unconfirmed' ? 'Cancellation was not confirmed. The job worker may still be running.' : rawReview ? 'The review contradicts itself, so Bridge is not showing a reviewed result.' : 'Bridge could not confirm a reviewed result.'}</p>
-          {outcome?.answer && <p className="reading">{visibleText(outcome.answer)}</p>}
+          <p>{snapshot?.cancellation === 'unconfirmed' ? 'Cancellation was not confirmed. The job worker may still be running.' : snapshot?.error === 'model' ? snapshot.modelConnected === false ? 'The AI connection ended before the job could finish. Reconnect it, then run the job again.' : 'The AI connection ended before this run could finish. The connection is ready now; run it again when you are ready.' : snapshot?.error ? errors[snapshot.error] : rawReview ? 'The review contradicts itself, so Bridge is not showing a reviewed result.' : 'Bridge could not confirm a reviewed result.'}</p>
+          {(outcome?.answer ?? keptAnswer) && <><p className="section-label">Last answer received, result unknown</p><p className="reading">{visibleText((outcome?.answer ?? keptAnswer)!)}</p></>}
         </section>}
         {!running && <div className="workspace-step-actions job-run-actions">
           {(recheckStart || uncertainTask || !snapshot && !!visibleError || snapshot && !running && !snapshot.canRun) && <Button type="button" kind="primary" disabled={!!action || discarding} onClick={() => { void admit(true); }}>Check job status</Button>}
@@ -246,6 +249,7 @@ export default function JobRun({ job, onDiscard, onManageConnection = () => {}, 
           {snapshot?.modelConnected === false && <Button type="button" kind="primary" disabled={!!action || discarding} onClick={onManageConnection}>Reconnect the AI</Button>}
           {unconfirmed && snapshot?.canRetryCancellation && <Button type="button" kind="primary" disabled={!!action} onClick={() => { void cancellation('agent_run_cancel'); }}>Retry stop</Button>}
           {unconfirmed && snapshot?.canCheckCancellation && <Button type="button" kind="secondary" disabled={!!action} onClick={() => { void cancellation('agent_run_check_cancellation'); }}>Check stop</Button>}
+          {unconfirmed && snapshot?.error === 'session' && !snapshot.canRetryCancellation && !snapshot.canCheckCancellation && <Button type="button" kind="secondary" onClick={() => { void invoke('quit_bridge').catch(() => setMessage("Couldn't quit Bridge. Use Quit Bridge from its menu.")); }}>Quit Bridge</Button>}
           {!running && !unconfirmed && <Button type="button" kind="quiet" disabled={!!action || discarding} onClick={onManageConnection}>Back to workspace</Button>}
           {!unconfirmed && snapshot && !recheckStart && !uncertainTask && <Button type="button" kind="quiet" disabled={!!action || discarding} onClick={onDiscard}>{discarding ? 'Discarding…' : 'Discard job'}</Button>}
         </div>}

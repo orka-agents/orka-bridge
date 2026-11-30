@@ -369,7 +369,7 @@ export default function Setup({ ref, onOpenExample, onOpenAgent, onStatus, onMod
   const titleId = active ? 'page-title' : undefined;
   if (!status && !error) return <><h1 id={titleId}>Clusters</h1><p role="status">Checking the workspace…</p></>;
   if (welcome && status) return <Welcome titleId={titleId} onStart={startJob} onCluster={() => chooseCluster()} onExample={() => { start(); openExample(); }} unavailable={status.localVm === 'notIntegrated' ? runtimeCopy.notIntegrated : undefined} requirements={requirements} />;
-  if (jobRunMode && firstJob) return <JobRun key={firstJob.id} job={firstJob} active={active} discarding={discardingJob} discardError={jobError} onDiscard={() => { void discardJob(); }} onManageConnection={() => { setLeaveJobRun(true); focusChoice.current = true; }} />;
+  if (jobRunMode && firstJob) return <JobRun key={firstJob.id} job={firstJob} active={active} discarding={discardingJob} discardError={jobError} onDiscard={() => { void discardJob(); }} onManageConnection={() => { setLeaveJobRun(true); focusChoice.current = true; requestAnimationFrame(() => heading.current?.focus()); }} />;
   if (firstJobUnreadable) return <div className="places-workspace">
     <div className="workspace-heading places-heading"><h1 ref={heading} tabIndex={-1} id={titleId}>Saved job needs attention</h1></div>
     <section className="card first-job-unreadable" aria-label="Unreadable saved job">
@@ -403,7 +403,7 @@ export default function Setup({ ref, onOpenExample, onOpenAgent, onStatus, onMod
     <div className="workspace-heading places-heading" hidden={!!showPayoff}>
        <h1 ref={heading} tabIndex={-1} id={showPayoff ? undefined : titleId}>{view === 'places' ? 'Clusters' : view === 'cluster' ? clusterName ? <code>{clusterName}</code> : entry?.remembered ? 'Use a cluster' : 'Add a cluster' : firstJob ? firstJobHeading : workspace || selected ? 'This computer' : 'Where should your agents run?'}</h1>
       {view === 'local' && !workspace && selected && !presentation.done && <p className="muted">{localStage}</p>}
-      {view === 'local' && firstJob && <div className="first-job-summary"><p><b>Job</b><span>{firstJob.prompt}</span></p><p className="muted">Connecting AI also starts this saved job and sends its text to the selected provider for the run and review.</p><Button type="button" kind="quiet" disabled={discardingJob || sending || leaveJobRun} onClick={() => { void discardJob(); }}>{discardingJob ? 'Discarding…' : 'Discard job'}</Button>{jobError && <p role="alert">{jobError}</p>}</div>}
+      {view === 'local' && firstJob && <div className="first-job-summary"><p><b>Job</b><span>{firstJob.prompt}</span></p><p className="muted">Connecting AI also starts this saved job and sends its text to the selected provider for the run and review.</p>{leaveJobRun && <Button type="button" kind="primary" onClick={() => setLeaveJobRun(false)}>View job result</Button>}<Button type="button" kind="quiet" disabled={discardingJob || sending || leaveJobRun} onClick={() => { void discardJob(); }}>{discardingJob ? 'Discarding…' : 'Discard job'}</Button>{jobError && <p role="alert">{jobError}</p>}</div>}
       {view === 'places' && <p className="muted">Choose where agents run</p>}
       {view === 'places' && <Button type="button" kind="secondary" onClick={() => chooseCluster()}>Add a cluster</Button>}
     </div>

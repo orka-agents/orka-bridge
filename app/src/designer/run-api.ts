@@ -32,7 +32,7 @@ function isJobBusy(value: unknown): value is DocumentRef {
 }
 const byteLength = (value: string) => new TextEncoder().encode(value).length;
 const meaningful = (value: string) => value.replace(/[\p{Cc}\p{Cf}\p{Mn}]/gu, '').trim().length > 0;
-const plain = (value: unknown, max: number): value is string => typeof value === 'string' && meaningful(value) && byteLength(value) <= max && ![...value].some(character => /\p{Cc}/u.test(character));
+const plain = (value: unknown, max: number): value is string => typeof value === 'string' && value.trim().length > 0 && byteLength(value) <= max && ![...value].some(character => /\p{Cc}/u.test(character));
 function isJobOutcome(value: unknown): value is JobOutcome {
   if (!record(value, ['stage', 'instructions', 'tools', 'answer', 'used', 'review', 'startedAt', 'finishedAt'])
     || !['draft', 'run', 'review'].includes(value.stage as string)

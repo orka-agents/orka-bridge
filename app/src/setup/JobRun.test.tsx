@@ -474,7 +474,7 @@ test('an unreadable poll removes stale Running and offers a status check', async
   expect(screen.getByRole('button', { name: 'Check job status' })).toBeTruthy();
 });
 
-test('a failed Stop reports the safe run message and leaves Stop available', async () => {
+test('a failed Stop keeps the last answer as unverified without retaining Stop authority', async () => {
   vi.stubGlobal('isTauri', true);
   mockIPC(command => command === 'agent_run_status' ? running : Promise.reject(Error('PRIVATE_PATH')));
 
@@ -486,5 +486,7 @@ test('a failed Stop reports the safe run message and leaves Stop available', asy
   await waitFor(() => expect(screen.getByRole('alert').textContent).toContain('Run information is not supported by this build.'));
   expect(screen.queryByRole('button', { name: 'Stop the job' })).toBeNull();
   expect(screen.getByRole('button', { name: 'Check job status' })).toBeTruthy();
+  expect(screen.getByText('Last answer received, result unknown')).toBeTruthy();
+  expect(screen.getByText(outcome.answer)).toBeTruthy();
   expect(document.body.textContent).not.toContain('PRIVATE_PATH');
 });
