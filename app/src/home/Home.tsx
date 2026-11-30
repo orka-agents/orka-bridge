@@ -6,7 +6,7 @@ import { type AgentEntry, listDocuments } from '../designer/documents-api';
 import { useTurn } from '../designer/use-turn';
 import AgentCard from './AgentCard';
 import { type Card, type ExplainCard, parseReply, sourceLabel } from './cards';
-import { type CardRecord, selectConversationPlace, updateConversation, useConversation } from './conversation-store';
+import { type CardRecord, ConversationKey, selectConversationPlace, updateConversation, useConversation } from './conversation-store';
 import { NAVIGATOR_ID, type NavigatorResult, type ThinksWith, navigatorCall, navigatorErrors } from './navigator-api';
 import Prose from './Prose';
 import { unavailableCopy } from '../setup/availability';
@@ -50,7 +50,7 @@ export default function Home(props: Props) {
   const conversationKey = gate.kind === 'ready' && gate.place ? gate.place.conversation ?? placeKey : '';
   useLayoutEffect(() => { selectConversationPlace(conversationKey); }, [conversationKey]);
   if (gate.kind !== 'ready') return <Gated {...props} gate={gate} />;
-  return <Navigator key={placeKey} {...props} />;
+  return <Navigator key={placeKey} {...props} conversationKey={conversationKey} />;
 }
 
 function Hero({ lede = true }: { lede?: boolean }) {
@@ -162,7 +162,7 @@ const heldCopy: Partial<Record<ChatSnapshot['state'], [string, string]>> = {
 };
 const accessLostCopy = ['Access to the selected cluster needs reconnecting.', 'Reconnect it in Clusters to see the Navigator’s answer. Nothing was created or changed.'] as const;
 
-function Navigator({ active, revision, gate, onOpenPage, onOpenAgent, onAgentCreated, blockedFor, switchTo }: Props) {
+function Navigator({ active, revision, gate, onOpenPage, onOpenAgent, onAgentCreated, blockedFor, switchTo, conversationKey }: Props & { conversationKey: string }) {
   const place = gate.kind === 'ready' ? gate.place : undefined;
   const fieldId = useId();
   const field = useRef<HTMLTextAreaElement>(null);
@@ -193,8 +193,8 @@ function Navigator({ active, revision, gate, onOpenPage, onOpenAgent, onAgentCre
   // A replaced workspace forgets its conversations natively; start this one over rather than hide new turns.
   const versionCount = snapshot?.versions.length;
   useEffect(() => {
-    if (versionCount !== undefined && versionCount < conversation.startVersion) updateConversation(() => ({ startVersion: 0, cards: {} }));
-  }, [versionCount, conversation.startVersion]);
+    if (versionCount !== undefined && versionCount < conversation.startVersion) updateConversation(conversationKey, () => ({ startVersion: 0, cards: {} }));
+  }, [versionCount, conversation.startVersion, conversationKey]);
   const turns = useMemo(() => snapshot?.versions.slice(conversation.startVersion).flatMap(version => version.turns) ?? [], [snapshot, conversation.startVersion]);
   const thinking = !!snapshot?.busy || awaitingTurn;
   const empty = !turns.length && !awaitingTurn && !failed;
@@ -205,7 +205,7 @@ function Navigator({ active, revision, gate, onOpenPage, onOpenAgent, onAgentCre
     if (thinking) return;
     const versions = snapshot?.versions.length ?? 0;
     if (await act('agent_chat_new') !== true) return;
-    updateConversation(() => ({ startVersion: versions, cards: {} }));
+    updateConversation(conversationKey, () => ({ startVersion: versions, cards: {} }));
   };
   // A starter is the same as typing its text and sending: it fills the field, so a failed send leaves it there.
   const send = async (message: string) => {
@@ -275,7 +275,7 @@ function Navigator({ active, revision, gate, onOpenPage, onOpenAgent, onAgentCre
   </section>;
   return <section className="home home-conversation" aria-labelledby="page-title">
     <h1 id="page-title" className="sr-only">What do you want done?</h1>
-    <ol className="nav-turns" aria-label="Conversation">
+    <ConversationKey.Provider value={conversationKey}><ol className="nav-turns" aria-label="Conversation">
       {turns.map((turn, index) => <Turn key={`${turn.startedAt}-${index}`} turn={turn} newest={index === turns.length - 1 && !awaitingTurn} snapshot={snapshot}
         record={conversation.cards[String(turn.startedAt)]} actionable={kind => latest.get(kind) === String(turn.startedAt)}
         agents={agents} onAsk={message => { void send(message); }} onRetry={() => { void send(turn.message); }}
@@ -293,7 +293,7 @@ function Navigator({ active, revision, gate, onOpenPage, onOpenAgent, onAgentCre
           </div>
         </article>
       </li>}
-    </ol>
+    </ol></ConversationKey.Provider>
     <div ref={end} />
     <div className="nav-composer-dock">{composer}</div>
   </section>;

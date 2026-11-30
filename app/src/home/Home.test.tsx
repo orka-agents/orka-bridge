@@ -182,6 +182,39 @@ test('an agent card writes an ordinary agent file only after Create agent', asyn
   expect(onOpenAgent).toHaveBeenCalledWith('1b2b93c4-375c-4815-9717-39852a96e412');
 });
 
+test('an agent created after switching places is recorded in the conversation it was proposed in', async () => {
+  const draft = { kind: 'agent', name: 'issue-summary', description: 'Summarises new issues', instructions: 'Read each issue.', tools: [] };
+  const places: Record<string, Turn[]> = { '': [turn('Q', `A first draft.\n\n${card(draft)}`)], [cluster.targetId]: [turn('Q', `A first draft.\n\n${card(draft)}`)] };
+  let release!: () => void;
+  const created = new Promise<void>(resolve => { release = resolve; });
+  mockIPC(async (command, raw) => {
+    const args = (raw ?? {}) as Record<string, unknown>;
+    const key = typeof args.targetId === 'string' ? args.targetId : '';
+    if (command.startsWith('navigator_')) return { chat: { documentId: NAVIGATOR_ID, state: 'ready', busy: false, canSend: true, versions: [{ turns: places[key] }], error: null, denied: null, keptOnCluster: false, readOnly: false }, thinksWith: null, workspaceTooOld: false };
+    if (command === 'agents_list') return [];
+    if (command === 'agent_create') { await created; return '1b2b93c4-375c-4815-9717-39852a96e412'; }
+    if (command === 'agent_open') return { documentId: '1b2b93c4-375c-4815-9717-39852a96e412', name: 'issue-summary', agent: '---\nname: issue-summary\nmodel: gpt-5.6-terra\nkmx:\n  schemaVersion: 1\n  runtime: orka\n---\n', tests: '---\nschemaVersion: 1\n---\n', source: { agent: 'a'.repeat(64), tests: 'b'.repeat(64) } };
+    if (command === 'agent_save') return { documentId: args.documentId, name: 'issue-summary', agent: String(args.content), tests: '---\nschemaVersion: 1\n---\n', source: { agent: 'c'.repeat(64), tests: 'b'.repeat(64) } };
+    throw Error(`unexpected ${command}`);
+  });
+  const user = userEvent.setup();
+  const handlers = { onOpenPage: vi.fn(), onOpenAgent: vi.fn(), onAgentCreated: vi.fn(), onThisComputer: vi.fn() };
+  const view = (gate: NavigatorGate) => <main aria-labelledby="page-title"><Home active revision={0} gate={gate} {...handlers} /></main>;
+  const { rerender } = render(view(ready));
+  await user.click(within(await screen.findByRole('article', { name: 'Proposed agent' })).getByRole('button', { name: 'Create agent' }));
+  // The person switches to the cluster while the file is still being written.
+  rerender(view({ kind: 'ready', place: cluster }));
+  expect(await screen.findByRole('article', { name: 'Proposed agent' })).toBeTruthy();
+  release();
+  await waitFor(() => expect(conversationState().cards).toEqual({}));
+  await new Promise(resolve => setTimeout(resolve, 50));
+  // The cluster's own proposal is untouched; the one on this computer is the one created.
+  expect(screen.getByRole('article', { name: 'Proposed agent' })).toBeTruthy();
+  expect(conversationState().cards).toEqual({});
+  rerender(view(ready));
+  expect(await screen.findByRole('article', { name: 'Agent issue-summary: Created' })).toBeTruthy();
+});
+
 test('an explanation card can ask a follow-up or open a page', async () => {
   nav.turns = [turn('Q', `Terms.\n\n${card({ kind: 'explain', title: 'How it fits together', rows: [{ term: 'Agent', text: 'Does the work.' }, { term: 'Task', text: 'One piece of work.' }], actions: [{ label: 'Create my first task', ask: 'Help me create my first task.' }, { label: 'Show me my agents', open: 'Overview' }] })}`)];
   const user = userEvent.setup(); const { onOpenPage } = home();
@@ -293,7 +326,7 @@ test('the box\'s line keeps one row beside Send and gives way in the place\'s na
 });
 
 test('a conversation forgotten by a replaced workspace starts over instead of hiding new turns', async () => {
-  updateConversation(() => ({ startVersion: 3, cards: { old: { status: 'dismissed' } } }));
+  updateConversation('', () => ({ startVersion: 3, cards: { old: { status: 'dismissed' } } }));
   nav.turns = [turn('After the replacement', 'A new answer.')];
   home();
   expect(await screen.findByText('A new answer.')).toBeTruthy();

@@ -10,7 +10,7 @@ import { testDefinitions } from '../designer/test-definitions';
 import { duration } from '../designer/TryTask';
 import { useTurn } from '../designer/use-turn';
 import type { TaskProposal } from './cards';
-import { type CardRecord, type TaskOutcome, type TaskRun, updateCard } from './conversation-store';
+import { type CardRecord, type TaskOutcome, type TaskRun, useCardUpdate } from './conversation-store';
 
 // A proposed task runs exactly as Try a task does: one new conversation on the chosen saved agent, on the selected
 // place. The card then follows that Task: Pending, Scheduled, Running, Finalizing, then how it ended.
@@ -103,6 +103,7 @@ function ProposedTask({ cardKey, proposal, record, actionable, agents, blockedFo
   const open = actionable && record.status === 'proposed';
   const reason = !agent ? `${proposal.agent} is not one of your saved agents. Choose one with Edit.` : blockedFor?.(agent.id);
   const [error, setError] = useState<string>();
+  const update = useCardUpdate(cardKey);
   return <article className="card nav-card" aria-label="Proposed task">
     <header className="nav-card-head"><h3 className="section-label">Proposed task</h3><StatusPill state="not-started">Not created</StatusPill></header>
     <dl className="nav-rows">
@@ -114,8 +115,8 @@ function ProposedTask({ cardKey, proposal, record, actionable, agents, blockedFo
     {error && <div className="alert alert-failed"><p className="alert-title" role="alert">{error}</p></div>}
     {open && <div className="nav-actions">
       <CreateTask documentId={agent?.id} message={proposal.task} reason={reason} cardKey={cardKey} agentName={agent?.name} onError={setError} place={place} />
-      <Button type="button" kind="secondary" onClick={() => updateCard(cardKey, current => ({ ...current, status: 'editing' }))}>Edit</Button>
-      <Button type="button" kind="quiet" onClick={() => { updateCard(cardKey, current => ({ ...current, status: 'dismissed' })); onAsk('Just answer here, without creating a task.'); }}>Just answer here</Button>
+      <Button type="button" kind="secondary" onClick={() => update(current => ({ ...current, status: 'editing' }))}>Edit</Button>
+      <Button type="button" kind="quiet" onClick={() => { update(current => ({ ...current, status: 'dismissed' })); onAsk('Just answer here, without creating a task.'); }}>Just answer here</Button>
     </div>}
     {open && reason && <p className="muted nav-reason">{reason}</p>}
   </article>;
@@ -135,6 +136,7 @@ function CreateTaskOn({ documentId, message, reason, cardKey, agentName, onError
   place?: TaskPlace;
 }) {
   const { snapshot, act, command, error } = useTurn(documentId, reason, { place: place && { targetId: place.targetId, providerId: place.providerId } });
+  const update = useCardUpdate(cardKey);
   const busy = !snapshot || snapshot.busy || !!command || !snapshot.canSend && snapshot.state !== 'contextUnavailable';
   const why = reason ?? (busy ? 'Wait for this agent’s current task or test to finish.' : undefined);
   useEffect(() => { onError(error?.message); }, [error, onError]);
@@ -143,7 +145,7 @@ function CreateTaskOn({ documentId, message, reason, cardKey, agentName, onError
     const requestedAt = Date.now();
     if (await act('agent_chat_new') !== true) return;
     if (await act('agent_chat_send', message) !== true) return;
-    updateCard(cardKey, current => ({ ...current, status: 'created', task: { documentId, agent: agentName, message, requestedAt, ...(place && { where: place.name }) } }));
+    update(current => ({ ...current, status: 'created', task: { documentId, agent: agentName, message, requestedAt, ...(place && { where: place.name }) } }));
   };
   return <Button type="button" kind={kind} disabled={!!why} aria-busy={command ? 'true' : undefined} title={why} onClick={() => { void create(); }}>{label}</Button>;
 }
@@ -152,6 +154,7 @@ function EditTask({ cardKey, proposal, agents, place }: Props) {
   const id = useId();
   const [agentName, setAgentName] = useState(chosenAgent(agents, proposal.agent)?.name ?? '');
   const [task, setTask] = useState(proposal.task);
+  const update = useCardUpdate(cardKey);
   const facts = useAgentFacts(chosenAgent(agents, agentName)?.id);
   const valid = !!chosenAgent(agents, agentName) && task.trim().length > 0 && task.length <= 4000;
   return <article className="card card-editing nav-card" aria-label="Proposed task">
@@ -172,8 +175,8 @@ function EditTask({ cardKey, proposal, agents, place }: Props) {
     </label>
     {facts?.test && <p className="muted nav-reason">Checked by the agent’s test: {facts.test}</p>}
     <div className="nav-actions">
-      <Button type="button" kind="primary" disabled={!valid} onClick={() => updateCard(cardKey, current => ({ ...current, status: 'proposed', edited: { kind: 'task', agent: agentName, task } }))}>Save changes</Button>
-      <Button type="button" kind="secondary" onClick={() => updateCard(cardKey, current => ({ ...current, status: 'proposed' }))}>Discard changes</Button>
+      <Button type="button" kind="primary" disabled={!valid} onClick={() => update(current => ({ ...current, status: 'proposed', edited: { kind: 'task', agent: agentName, task } }))}>Save changes</Button>
+      <Button type="button" kind="secondary" onClick={() => update(current => ({ ...current, status: 'proposed' }))}>Discard changes</Button>
     </div>
   </article>;
 }
@@ -183,6 +186,7 @@ function LiveTaskRun(props: Props & { run: TaskRun }) {
   const { run, cardKey, blockedFor } = props;
   const { snapshot, act, command, error } = useTurn(run.documentId, blockedFor?.(run.documentId));
   const reached = useRef(0);
+  const update = useCardUpdate(cardKey);
   const turns = snapshot?.versions.flatMap(version => version.turns) ?? [];
   const turn = [...turns].reverse().find(item => item.message === run.message && item.startedAt >= run.requestedAt - 5000);
   const last = turns.at(-1);
@@ -192,7 +196,7 @@ function LiveTaskRun(props: Props & { run: TaskRun }) {
   const outcome: TaskOutcome | undefined = turn && { phase: turn.phase, answer: turn.answer, tools: toolNames(turn.tools), startedAt: turn.startedAt, finishedAt: turn.finishedAt, stopped: turn.terminationUnconfirmed, reached: Math.max(reached.current, 0) };
   const settled = !!turn && !!snapshot && !live && !snapshot.busy && (['Succeeded', 'Failed', 'Cancelled'].includes(turn.phase) || turn.terminationUnconfirmed || turn.answer !== null);
   useEffect(() => {
-    if (settled && outcome) updateCard(cardKey, current => current.task && !current.task.outcome ? { ...current, task: { ...current.task, outcome } } : current);
+    if (settled && outcome) update(current => current.task && !current.task.outcome ? { ...current, task: { ...current.task, outcome } } : current);
   });
   const held = !!snapshot && !snapshot.busy && ['observationLost', 'stopUnconfirmed'].includes(snapshot.state);
   return <TaskRunCard {...props} run={{ ...run, outcome: outcome ?? { phase: '', answer: null, tools: [], startedAt: run.requestedAt, finishedAt: null, stopped: false, reached: 0 } }} live={!settled}

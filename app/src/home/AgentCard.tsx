@@ -7,7 +7,7 @@ import { builtInTools } from '../designer/built-in-tools';
 import { type AgentEntry, createDocument } from '../designer/documents-api';
 import { modelLabel } from '../designer/model-label';
 import type { AgentProposal } from './cards';
-import { type CardRecord, updateCard } from './conversation-store';
+import { type CardRecord, useCardUpdate } from './conversation-store';
 
 // New agents start on Bridge's default model (agent_folder.rs blank_agent); Designer changes it.
 const newAgentModel = 'gpt-5.6-terra';
@@ -20,6 +20,7 @@ export default function AgentCard({ cardKey, proposal, record, actionable, agent
 }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
+  const update = useCardUpdate(cardKey);
   if (record.status === 'editing' && actionable) return <EditAgent cardKey={cardKey} proposal={proposal} agents={agents} />;
   const created = record.status === 'created' ? record.agent : undefined;
   const taken = agents.some(agent => agent.name === proposal.name);
@@ -33,11 +34,11 @@ export default function AgentCard({ cardKey, proposal, record, actionable, agent
       let draft = changeInstructions(changeDescription(pair.agent, proposal.description), proposal.instructions);
       for (const tool of proposal.tools) draft = addTool(draft, tool);
       await agentCall('agent_save', draft, documentId, pair.source);
-      updateCard(cardKey, current => ({ ...current, status: 'created', agent: { documentId: documentId!, name: proposal.name } }));
+      update(current => ({ ...current, status: 'created', agent: { documentId: documentId!, name: proposal.name } }));
     } catch (reason) {
       if (documentId) {
         // The file exists but holds a blank draft: say so, and offer it rather than a second create.
-        updateCard(cardKey, current => ({ ...current, status: 'created', agent: { documentId: documentId!, name: proposal.name } }));
+        update(current => ({ ...current, status: 'created', agent: { documentId: documentId!, name: proposal.name } }));
         setError('The agent file was created, but its draft could not be written. Open it in Designer to finish it.');
       } else setError(reason instanceof Error ? reason.message : 'Your agent could not be created.');
     } finally {
@@ -62,8 +63,8 @@ export default function AgentCard({ cardKey, proposal, record, actionable, agent
       : open && <>
         <div className="nav-actions">
           <Button type="button" kind="primary" disabled={busy || taken} aria-busy={busy ? 'true' : undefined} title={taken ? 'Choose another name with Edit.' : undefined} onClick={() => { void create(); }}>Create agent</Button>
-          <Button type="button" kind="secondary" disabled={busy} onClick={() => updateCard(cardKey, current => ({ ...current, status: 'editing' }))}>Edit</Button>
-          <Button type="button" kind="quiet" disabled={busy} onClick={() => updateCard(cardKey, current => ({ ...current, status: 'dismissed' }))}>Cancel</Button>
+          <Button type="button" kind="secondary" disabled={busy} onClick={() => update(current => ({ ...current, status: 'editing' }))}>Edit</Button>
+          <Button type="button" kind="quiet" disabled={busy} onClick={() => update(current => ({ ...current, status: 'dismissed' }))}>Cancel</Button>
         </div>
         {taken && <p className="muted nav-reason">You already have an agent named {proposal.name}. Choose another name with Edit.</p>}
       </>}
@@ -75,6 +76,7 @@ function EditAgent({ cardKey, proposal, agents }: { cardKey: string; proposal: A
   const [name, setName] = useState(proposal.name);
   const [description, setDescription] = useState(proposal.description);
   const [instructions, setInstructions] = useState(proposal.instructions);
+  const update = useCardUpdate(cardKey);
   const taken = agents.some(agent => agent.name === name);
   const nameError = !validName(name) ? 'Use lowercase letters, digits and hyphens, up to 63 characters.' : taken ? 'You already have an agent with this name.' : undefined;
   const valid = !nameError && description.trim().length > 0 && description.length <= 200 && !/[\r\n]/.test(description) && instructions.trim().length > 0 && instructions.length <= 8000;
@@ -91,8 +93,8 @@ function EditAgent({ cardKey, proposal, agents }: { cardKey: string; proposal: A
       <textarea id={`${id}-instructions`} className="field" rows={4} value={instructions} onChange={event => setInstructions(event.target.value)} />
     </label>
     <div className="nav-actions">
-      <Button type="button" kind="primary" disabled={!valid} onClick={() => updateCard(cardKey, current => ({ ...current, status: 'proposed', edited: { ...proposal, name, description, instructions } }))}>Save changes</Button>
-      <Button type="button" kind="secondary" onClick={() => updateCard(cardKey, current => ({ ...current, status: 'proposed' }))}>Discard changes</Button>
+      <Button type="button" kind="primary" disabled={!valid} onClick={() => update(current => ({ ...current, status: 'proposed', edited: { ...proposal, name, description, instructions } }))}>Save changes</Button>
+      <Button type="button" kind="secondary" onClick={() => update(current => ({ ...current, status: 'proposed' }))}>Discard changes</Button>
     </div>
   </article>;
 }
