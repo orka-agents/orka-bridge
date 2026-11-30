@@ -130,6 +130,20 @@ test('a task whose cluster access can no longer authenticate says to reconnect t
   expect(screen.queryByText(/connection was lost/i)).toBeNull();
   expect(screen.getAllByText('Access to the selected cluster needs reconnecting. Reconnect it in Clusters to see this task’s result.').length).toBeGreaterThan(0);
 });
+test('a cluster task held on access that can no longer authenticate offers a new task, which leaves the last one on the cluster', async () => {
+  // Reconnecting the cluster gives a new access; the held task keeps the lost one, so Reconnect can't reach it.
+  snapshot = { ...idle, state: 'observationLost', canSend: false, error: 'accessLost', versions: [{ turns: [{ ...turn, answer: null, phase: 'Running', finishedAt: null }] }] };
+  renew = () => (snapshot = { ...snapshot, state: 'ready', canSend: true, error: null, keptOnCluster: true });
+  send = () => (snapshot = { ...snapshot, state: 'preparing', busy: true, canSend: false });
+  render(<TryTask documentId={id} agentName="web-reader" place={place} />); await settle();
+  fireEvent.change(field(), { target: { value: 'Next' } });
+  expect(runButton().hasAttribute('disabled')).toBe(false);
+  expect(screen.getByText('A new task starts fresh. The last one stays on team-dev and may still be running there.')).toBeTruthy();
+  expect(screen.queryByText('Check the last task first: reconnect or stop it.')).toBeNull();
+  await enter('Next');
+  expect(commands()).toEqual(['agent_chat_new', 'agent_chat_send']);
+  expect(screen.getByText('Earlier tasks stay on team-dev: Bridge couldn’t delete them.')).toBeTruthy();
+});
 test('a newer composer draft survives acceptance of the earlier task', async () => {
   send = () => (snapshot = { ...idle, state: 'preparing', busy: true, canSend: false });
   await open(); await enter();
