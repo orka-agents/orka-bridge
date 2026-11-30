@@ -12,6 +12,8 @@ struct Vm {
     requests: AtomicUsize,
     stops: AtomicUsize,
     launches: AtomicUsize,
+    /// Watcher looks at the session.
+    checks: AtomicUsize,
 }
 #[derive(Clone, Copy)]
 enum Stop {
@@ -47,6 +49,7 @@ impl LocalSession for Session {
         }
     }
     fn lost(&mut self) -> bool {
+        self.0.checks.fetch_add(1, Ordering::SeqCst);
         self.0.gone.load(Ordering::SeqCst)
     }
 }
@@ -180,4 +183,44 @@ async fn a_healthy_workspace_is_left_alone_and_a_user_stop_is_no_loss() {
     vm.cancel().await.unwrap();
     assert_eq!(vm.status(), LocalVmStatus::Cancelled);
     assert!(vm.inner.state.lock().unwrap().workspace_failure.is_none());
+}
+
+// A loss reported for an earlier boot never stops the workspace that replaced it.
+#[tokio::test]
+async fn a_loss_from_an_earlier_boot_leaves_the_current_workspace_alone() {
+    let shared = Arc::new(Vm::default());
+    let vm = LocalVm::new(Arc::new(Factory(shared.clone(), Stop::Clean)));
+    vm.start();
+    assert!(until(&vm, LocalVmStatus::Ready, Duration::from_secs(5)).await);
+    let earlier = vm.inner.ready_boot().unwrap();
+    vm.cancel().await.unwrap();
+    vm.start();
+    assert!(until(&vm, LocalVmStatus::Ready, Duration::from_secs(5)).await);
+    assert_ne!(vm.inner.ready_boot(), Some(earlier));
+    vm.retire_lost(earlier);
+    assert_eq!(vm.status(), LocalVmStatus::Ready);
+    assert_eq!(
+        shared.stops.load(Ordering::SeqCst),
+        1,
+        "only the user's stop"
+    );
+    vm.shutdown().await.unwrap_or(());
+}
+
+// The watcher of a boot ends with it: after a restart only the new boot's watcher looks.
+#[tokio::test]
+async fn an_earlier_boots_watcher_ends_with_its_boot() {
+    let shared = Arc::new(Vm::default());
+    let vm = LocalVm::new(Arc::new(Factory(shared.clone(), Stop::Clean)));
+    vm.start();
+    assert!(until(&vm, LocalVmStatus::Ready, Duration::from_secs(5)).await);
+    vm.cancel().await.unwrap();
+    vm.start();
+    assert!(until(&vm, LocalVmStatus::Ready, Duration::from_secs(5)).await);
+    shared.checks.store(0, Ordering::SeqCst);
+    // One watcher looks twice in this time; the earlier boot's, had it lived on, twice more.
+    tokio::time::sleep(Duration::from_millis(4500)).await;
+    let checks = shared.checks.load(Ordering::SeqCst);
+    assert!((1..=3).contains(&checks), "{checks} looks");
+    vm.shutdown().await.unwrap_or(());
 }
