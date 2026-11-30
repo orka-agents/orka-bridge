@@ -107,3 +107,26 @@ test.each([
     expect(screen.getByRole('button', { name: 'Open Clusters' })).toBeTruthy();
   }
 });
+
+test('a draft written on Home is still there after another page, and Home names the page only while shown', async () => {
+  native({ runStatus: 'connected' });
+  const user = userEvent.setup(); render(<App />);
+  await user.click(screen.getByRole('button', { name: 'Home' }));
+  await user.type(await screen.findByRole('textbox', { name: 'Message' }), 'Draft a task for web-reader');
+  await user.click(screen.getByRole('button', { name: 'Clusters' }));
+  expect(screen.queryByRole('textbox', { name: 'Message' })).toBeNull();
+  expect(document.querySelectorAll('#page-title')).toHaveLength(1);
+  expect(document.getElementById('page-title')?.textContent).not.toBe('What do you want done?');
+  await user.click(screen.getByRole('button', { name: 'Home' }));
+  expect((await screen.findByRole('textbox', { name: 'Message' }) as HTMLTextAreaElement).value).toBe('Draft a task for web-reader');
+  expect(screen.getByRole('main', { name: 'What do you want done?' })).toBeTruthy();
+});
+
+test('a hidden Home leaves no gate actions in the page, so other pages\' actions are the only ones by their names', async () => {
+  native({ runStatus: 'disconnected' });
+  const user = userEvent.setup(); render(<App />);
+  await user.click(screen.getByRole('button', { name: 'Home' }));
+  expect(await screen.findByRole('heading', { name: 'Connect the AI first' }, { timeout: 3000 })).toBeTruthy();
+  await user.click(screen.getByRole('button', { name: 'Overview' }));
+  expect(document.querySelector('.nav-gate')).toBeNull();
+});

@@ -49,21 +49,24 @@ export default function Home(props: Props) {
   // The record of what New cleared follows the place, not this run's connection to it: reconnecting keeps it.
   const conversationKey = gate.kind === 'ready' && gate.place ? gate.place.conversation ?? placeKey : '';
   useLayoutEffect(() => { selectConversationPlace(conversationKey); }, [conversationKey]);
-  if (gate.kind !== 'ready') return <Gated {...props} gate={gate} />;
+  // A gate holds nothing to keep, so it leaves the page while Home is hidden: its actions never sit in the DOM unseen.
+  if (gate.kind !== 'ready') return props.active ? <Gated {...props} gate={gate} /> : null;
   return <Navigator key={placeKey} {...props} conversationKey={conversationKey} />;
 }
 
-function Hero({ lede = true }: { lede?: boolean }) {
+// Home stays mounted while another page is shown, so a draft or a send on its way survives leaving it; only the shown
+// page names itself page-title.
+function Hero({ lede = true, active }: { lede?: boolean; active: boolean }) {
   return <div className="home-hero">
     <div className="art-orca" aria-hidden="true" />
-    <h1 id="page-title">What do you want done?</h1>
+    <h1 id={active ? 'page-title' : undefined}>What do you want done?</h1>
     {lede && <p className="muted">The Navigator explains Orka and sets things up with you. Nothing is created until you confirm a card.</p>}
     {lede && <p className="muted">Conversations are kept only while Bridge is open.</p>}
   </div>;
 }
 
 // A disabled message box under a card that says why, and what to do.
-function Gated({ gate, onOpenPage, onThisComputer, onManageClusters, switchTo }: Props & { gate: Exclude<NavigatorGate, { kind: 'ready' }> }) {
+function Gated({ active, gate, onOpenPage, onThisComputer, onManageClusters, switchTo }: Props & { gate: Exclude<NavigatorGate, { kind: 'ready' }> }) {
   const card = gate.kind === 'noModel' ? {
     title: 'Connect the AI first', line: 'no model connected',
     body: 'The Navigator thinks with the model your Orka is connected to. This computer has none yet. Overview, Designer and Clusters still work.',
@@ -103,7 +106,7 @@ function Gated({ gate, onOpenPage, onThisComputer, onManageClusters, switchTo }:
     actions: <><Button type="button" kind="primary" onClick={() => onOpenPage('Clusters')}>Open Clusters</Button>{onThisComputer && <Button type="button" kind="secondary" onClick={onThisComputer}>Switch to This computer</Button>}</>,
   };
   return <section className="home home-start" aria-labelledby="page-title">
-    <Hero lede={false} />
+    <Hero lede={false} active={active} />
     <article className="card nav-gate" aria-labelledby="nav-gate-title">
       <header className="nav-gate-head"><StatusIcon state="needs-you" /><h2 id="nav-gate-title">{card.title}</h2><StatusPill state="needs-you">Needs you</StatusPill></header>
       <p>{card.body}</p>
@@ -118,10 +121,10 @@ function Gated({ gate, onOpenPage, onThisComputer, onManageClusters, switchTo }:
 
 // This computer's workspace predates the Navigator, and no newer workspace exists to install, so nothing here asks the
 // person to act on the workspace. Nothing is sent to it; the routes that work are listed instead.
-function TooOld({ onOpenPage, switchTo }: Pick<Props, 'onOpenPage' | 'switchTo'>) {
+function TooOld({ active, onOpenPage, switchTo }: Pick<Props, 'active' | 'onOpenPage' | 'switchTo'>) {
   const reason = 'The workspace on this computer can’t run the Navigator yet.';
-  return <section className="home home-start" aria-labelledby="page-title">
-    <Hero lede={false} />
+  return <section className="home home-start" aria-labelledby="page-title" hidden={!active}>
+    <Hero lede={false} active={active} />
     <article className="card nav-gate" aria-labelledby="nav-gate-title">
       <header className="nav-gate-head"><StatusIcon state="not-started" /><h2 id="nav-gate-title">The Navigator isn’t available on this computer yet.</h2><StatusPill state="not-started">Not available yet</StatusPill></header>
       <p>The workspace on this computer can’t run the Navigator yet, and setting it up again won’t change that: a later Bridge update brings it. Nothing was sent to the workspace. {switchTo ? `The Navigator can think with ${switchTo.name} instead. ` : 'The Navigator can think with a cluster’s AI instead. '}Designer still works here: Try a task runs on this computer.</p>
@@ -218,17 +221,20 @@ function Navigator({ active, revision, gate, onOpenPage, onOpenAgent, onAgentCre
   const count = turns.length; const last = turns.at(-1)?.answer;
   // The message box sits in the flow after the turns, so the page's full scroll shows the newest turn above it.
   useEffect(() => {
+    // Hidden, Home leaves the page that is shown alone; it scrolls to the end again when it is shown.
+    if (!active) return;
     const page = end.current?.closest('.page-content');
     if (page) page.scrollTop = page.scrollHeight;
-  }, [count, last, awaitingTurn]);
+  }, [count, last, awaitingTurn, active]);
   // Grow the field with what is written, as Try a task does.
   useEffect(() => {
     const box = field.current;
-    if (!box) return;
+    // A hidden field measures nothing; it is sized again when Home is shown.
+    if (!box || !active) return;
     box.style.height = 'auto';
     // Empty, the stylesheet sizes it (three lines, or one in a narrow window).
     box.style.height = draft ? `${box.scrollHeight}px` : '';
-  }, [draft, empty]);
+  }, [draft, empty, active]);
   // Only the newest proposal of each kind can act; an older one stays as it was, marked Not created.
   const latest = new Map<string, string>();
   turns.forEach(turn => {
@@ -264,17 +270,17 @@ function Navigator({ active, revision, gate, onOpenPage, onOpenAgent, onAgentCre
     </div>
     {failure && <div className="alert alert-failed"><p className="alert-title" role="alert">{failure}</p></div>}
   </form>;
-  if (tooOld && !place && empty) return <TooOld onOpenPage={onOpenPage} switchTo={switchTo} />;
-  if (empty) return <section className="home home-start" aria-labelledby="page-title">
-    <Hero />
+  if (tooOld && !place && empty) return <TooOld active={active} onOpenPage={onOpenPage} switchTo={switchTo} />;
+  if (empty) return <section className="home home-start" aria-labelledby="page-title" hidden={!active}>
+    <Hero active={active} />
     {composer}
     <div className="nav-starters" role="group" aria-label="Or start with">
       <span className="muted">Or start with</span>
       {starters.map(starter => <Button key={starter.label} type="button" kind="secondary" disabled={!!reason || thinking} onClick={() => { void send(starter.message); }}>{starter.label}</Button>)}
     </div>
   </section>;
-  return <section className="home home-conversation" aria-labelledby="page-title">
-    <h1 id="page-title" className="sr-only">What do you want done?</h1>
+  return <section className="home home-conversation" aria-labelledby="page-title" hidden={!active}>
+    <h1 id={active ? 'page-title' : undefined} className="sr-only">What do you want done?</h1>
     <ConversationKey.Provider value={conversationKey}><ol className="nav-turns" aria-label="Conversation">
       {turns.map((turn, index) => <Turn key={`${turn.startedAt}-${index}`} turn={turn} newest={index === turns.length - 1 && !awaitingTurn} snapshot={snapshot}
         record={conversation.cards[String(turn.startedAt)]} actionable={kind => latest.get(kind) === String(turn.startedAt)}
