@@ -933,9 +933,11 @@ impl Worker {
                             Binding::Local { connection, .. } => {
                                 crate::navigator::agent_source(&connection.selection.model, &saved)
                             }
-                            Binding::Cluster { .. } => {
-                                crate::navigator::agent_source(&self.default_model().await?, &saved)
-                            }
+                            // Never this computer's saved agents: see `navigator::ON_A_CLUSTER`.
+                            Binding::Cluster { .. } => crate::navigator::agent_source(
+                                &self.default_model().await?,
+                                crate::navigator::ON_A_CLUSTER,
+                            ),
                         },
                     }
                 }

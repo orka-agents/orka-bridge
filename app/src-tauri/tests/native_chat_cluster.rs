@@ -53,6 +53,36 @@ fn navigator() -> bridge_engine::agent_folder::DocumentId {
     bridge_engine::navigator::CONVERSATION
 }
 
+// This computer's saved agents never reach a cluster: not in the Agent's prompt, nor anywhere else.
+#[tokio::test]
+async fn a_cluster_navigator_is_never_told_this_computers_saved_agents() {
+    let (orka, channel) = place().await;
+    let owner = ChatOwner::new(tokio::runtime::Handle::current());
+    let saved = "- private-helper: Reads the finance share at \\\\corp\\ledger";
+    owner
+        .send_navigator_on(channel.clone(), saved.into(), "What is a Task?".into())
+        .unwrap();
+    let s = settled(&owner, &channel, navigator()).await;
+    assert_eq!(s.state, ChatState::Ready, "{s:?}");
+    let o = orka.lock().unwrap();
+    assert!(!o.bodies.is_empty());
+    for body in &o.bodies {
+        let text = body.to_string();
+        assert!(
+            !text.contains("private-helper") && !text.contains("ledger"),
+            "{text}"
+        );
+    }
+    let agent = o
+        .bodies
+        .iter()
+        .find(|b| b["name"].as_str().unwrap().starts_with("bridge-nav-agent-"))
+        .unwrap();
+    assert!(agent
+        .to_string()
+        .contains("doesn't share the saved agents on this computer"));
+}
+
 // Two Navigator turns keep one Agent and one Session; the second Task appends without create.
 #[tokio::test]
 async fn navigator_turns_on_a_cluster_share_one_session_and_the_default_model() {

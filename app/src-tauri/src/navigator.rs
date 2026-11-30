@@ -24,6 +24,10 @@ const DIGEST: &str = include_str!("../../src/home/navigator/digest.md");
 pub const MAX_SAVED_AGENTS: usize = 32;
 pub const MAX_SAVED_AGENT_LINE: usize = 240;
 
+/// What a cluster's Navigator is told in place of the saved agents: this computer's agent names
+/// and descriptions never leave it, since a cluster Agent's prompt is readable in its namespace.
+pub const ON_A_CLUSTER: &str = "This conversation runs on a cluster, so Bridge doesn't share the saved agents on this computer with it. When the person names one of their agents, use that name; otherwise ask which agent to use.";
+
 /// The Navigator's agent file for one conversation, on the model the workspace is bound to.
 pub fn agent_source(model: &str, saved_agents: &str) -> Vec<u8> {
     // A JSON string is a valid double-quoted YAML scalar; the binding's model is plain ASCII.

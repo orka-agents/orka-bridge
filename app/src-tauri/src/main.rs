@@ -617,10 +617,15 @@ async fn navigator_send(
     clusters: Clusters<'_>,
 ) -> Result<NavigatorSnapshot, ChatError> {
     let channel = chat_channel(vm.inner(), clusters.inner(), target_id, provider_id)?;
-    let agents = agents.inner().clone();
-    let saved = tauri::async_runtime::spawn_blocking(move || navigator::saved_agents(&agents))
-        .await
-        .map_err(|_| ChatError::Source)?;
+    // Only this computer's Navigator is told about this computer's saved agents.
+    let saved = if matches!(channel, bridge_engine::chat::Channel::Local(_)) {
+        let agents = agents.inner().clone();
+        tauri::async_runtime::spawn_blocking(move || navigator::saved_agents(&agents))
+            .await
+            .map_err(|_| ChatError::Source)?
+    } else {
+        String::new()
+    };
     let owner = state.0.clone();
     owner
         .send_navigator_on(channel.clone(), saved, message)
