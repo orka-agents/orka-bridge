@@ -30,6 +30,16 @@
 @media (max-width: 820px) {
   .guided-steps li + li { margin-left: 32px; }
   .guided-steps li + li::before { right: calc(100% + 6px); width: 20px; }
+  /* Equal outer columns leave the end too little room for the theme button and Windows' window controls, which then
+     spread left over the steps. Here the ends take what they need and the steps centre in what is left. */
+  .app-shell.guided > .title-bar:has(.window-controls) { grid-template-columns: auto minmax(0, 1fr) auto; }
+}
+/* With Windows' window controls the full step names fit only from about 660px: below that, as below 600px without
+   them, only the current step keeps its name. */
+@media (max-width: 680px) {
+  .app-shell.guided > .title-bar:has(.window-controls) .guided-steps li:not(.current) { font-size: 0; gap: 0; padding-inline: var(--space-1); }
+  .app-shell.guided > .title-bar:has(.window-controls) .guided-steps li + li { margin-left: 16px; }
+  .app-shell.guided > .title-bar:has(.window-controls) .guided-steps li + li::before { width: 10px; right: calc(100% + 3px); }
 }
 @media (max-width: 600px) {
   .app-shell.guided > .page-content { --page-pad: var(--space-4); }

@@ -316,3 +316,13 @@ test('the last guided step is Try it on the example path and Run your job once a
   view.rerender(<GuidedSteps current={2} job />);
   expect(within(screen.getByRole('list', { name: 'Setup progress' })).getAllByRole('listitem').map(step => step.textContent)).toEqual(['Set up, done', 'Connect AI, done', '3Run your job']);
 });
+
+// Measured in the preview with a Windows user agent: with equal outer columns the theme button and window controls
+// spread over the steps from 540px to about 730px. The ends now size to their content, and below 680px only the
+// current step keeps its name, as below 600px without window controls.
+test('with Windows window controls, the narrow guided title bar keeps its controls clear of the steps', () => {
+  const guided = readFileSync('src/firstrun/firstrun.css', 'utf8');
+  const block = (query: string) => guided.slice(guided.indexOf(`@media (${query}) {`)).split('\n}\n')[0];
+  expect(block('max-width: 820px')).toMatch(/\.app-shell\.guided > \.title-bar:has\(\.window-controls\) \{ grid-template-columns: auto minmax\(0, 1fr\) auto; \}/);
+  expect(block('max-width: 680px')).toMatch(/\.app-shell\.guided > \.title-bar:has\(\.window-controls\) \.guided-steps li:not\(\.current\) \{ font-size: 0;/);
+});
