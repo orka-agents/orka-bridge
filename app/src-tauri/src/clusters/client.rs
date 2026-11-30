@@ -525,6 +525,10 @@ impl RemoteAccess {
         after: Option<&str>,
         bearer: &str,
     ) -> Result<Value, AccessOutcome> {
+        // A renewed token's predecessor stays valid until its expiry, so a reply may not echo it either.
+        let mut guarded = self.bearer.echo_guard();
+        guarded.push(self.creator_bearer.clone());
+        let others: Vec<&str> = guarded.iter().map(String::as_str).collect();
         read_with(
             orka,
             &self.creator,
@@ -532,7 +536,7 @@ impl RemoteAccess {
             resource,
             after,
             bearer,
-            &self.creator_bearer,
+            &others,
         )
         .await
     }
@@ -736,7 +740,8 @@ fn identity_in(
         .map(|(username, uid)| Subject { username, uid });
     Ok((kind, subject))
 }
-/// One bounded GET whose reply may not echo either credential.
+/// One bounded GET whose reply may not echo the bearer sent or any of `others`: the creator's
+/// credential and every other token the server may still accept for this access.
 async fn read_with(
     orka: &dyn OrkaRead,
     creator: &Client,
@@ -744,7 +749,7 @@ async fn read_with(
     resource: OrkaResource,
     after: Option<&str>,
     bearer: &str,
-    creator_bearer: &str,
+    others: &[&str],
 ) -> Result<Value, AccessOutcome> {
     let check = resource.check();
     let value = tokio::time::timeout(
@@ -763,7 +768,7 @@ async fn read_with(
     .map_err(|e| e.at(check))?;
     if serde_json::to_vec(&value).map_or(true, |v| v.len() > 1024 * 1024)
         || echoed(&value, bearer)
-        || echoed(&value, creator_bearer)
+        || others.iter().any(|other| echoed(&value, other))
     {
         return Err(check.unknown());
     }
@@ -824,6 +829,7 @@ impl AccountMint {
             .await?;
         let issue = issue_token(&self.creator, namespace, &self.account);
         let minted = within(deadline, Check::ServiceAccount, issue).await?;
+        let creator = [self.creator_bearer.as_str()];
         let whoami = read_with(
             &*self.client.orka,
             &self.creator,
@@ -831,7 +837,7 @@ impl AccountMint {
             OrkaResource::WhoAmI,
             None,
             &minted.token,
-            &self.creator_bearer,
+            &creator,
         );
         let whoami = within(deadline, Check::OrkaIdentity, whoami).await?;
         match identity_in(&whoami, namespace)? {

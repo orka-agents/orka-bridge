@@ -41,6 +41,8 @@ const RENEW_MARGIN: Duration = Duration::from_secs(60);
 const RETRY: Duration = Duration::from_secs(15);
 /// A token minted for a rejection and rejected again this soon means renewal cannot help.
 const REJECTED_AGAIN: Duration = Duration::from_secs(30);
+/// Replaced tokens kept for echo detection: renewal comes well before expiry, so few overlap.
+const RETIRED: usize = 4;
 
 struct Current {
     token: String,
@@ -49,6 +51,9 @@ struct Current {
     /// When this token was minted because Orka rejected the previous one.
     after_rejection: Option<Instant>,
     lost: bool,
+    /// Tokens this bearer replaced, each until its recorded expiry: a renewal comes before it, so
+    /// the server may still accept one, and a reply that echoes it is refused like the current one.
+    retired: Vec<(String, Instant)>,
 }
 pub(crate) struct Bearer {
     current: Mutex<Current>,
@@ -70,6 +75,7 @@ impl Bearer {
                 renew_at: expires,
                 after_rejection: None,
                 lost: false,
+                retired: Vec::new(),
             }),
             renewing: tokio::sync::Mutex::new(()),
             mint: None,
@@ -85,6 +91,7 @@ impl Bearer {
                 expires: Some(first.expires),
                 after_rejection: None,
                 lost: false,
+                retired: Vec::new(),
             }),
             renewing: tokio::sync::Mutex::new(()),
             mint: Some(mint),
@@ -93,6 +100,21 @@ impl Bearer {
     /// The current token without renewing; for display-free checks such as echo detection.
     pub(crate) fn peek(&self) -> String {
         self.current.lock().unwrap().token.clone()
+    }
+    /// The current token and every replaced one not yet past its recorded expiry: what a reply
+    /// must not echo. For echo detection only; none of them is ever sent.
+    pub(crate) fn echo_guard(&self) -> Vec<String> {
+        let now = Instant::now();
+        let current = self.current.lock().unwrap();
+        std::iter::once(current.token.clone())
+            .chain(
+                current
+                    .retired
+                    .iter()
+                    .filter(|(_, until)| *until > now)
+                    .map(|(token, _)| token.clone()),
+            )
+            .collect()
     }
     pub(crate) fn renewable(&self) -> bool {
         self.mint.is_some()
@@ -168,9 +190,17 @@ impl Bearer {
         let mut current = self.current.lock().unwrap();
         match minted {
             Ok(minted) if !minted.token.is_empty() && minted.expires > now => {
+                let replaced = std::mem::replace(&mut current.token, minted.token);
+                if let Some(until) = current.expires.filter(|until| *until > now) {
+                    if replaced != current.token {
+                        current.retired.retain(|(_, kept)| *kept > now);
+                        current.retired.push((replaced, until));
+                        let over = current.retired.len().saturating_sub(RETIRED);
+                        current.retired.drain(..over);
+                    }
+                }
                 current.renew_at = Some(renew_point(now, minted.expires));
                 current.expires = Some(minted.expires);
-                current.token = minted.token;
                 current.after_rejection = rejected.is_some().then_some(now);
                 Ok(current.token.clone())
             }
