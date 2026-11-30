@@ -632,10 +632,15 @@ assertions: []
         if ((@(Get-ChildItem -Force $repo | Sort-Object Name | ForEach-Object Name) -join ',') -cne '.git,web-reader') { throw 'Creation added unexpected repo-root files or markers' }
         Capture 'new-agent-repo-created'
         # The next theme reuses this profile. Native list() puts the original sample first.
-        $selector = Find-Control $script:window 'Agent' ([System.Windows.Automation.ControlType]::ComboBox)
-        Press $selector
-        [System.Windows.Forms.SendKeys]::SendWait('{HOME}{ENTER}')
-        Wait-For 'Original sample selection was not restored' { Find-Control $script:window 'Saved on this computer with local Git history. Nothing is uploaded.' $null } | Out-Null
+        # The keys reach the picker only once it is open, so a press that opened it late is made again.
+        $restored = $null
+        foreach ($attempt in 1..3) {
+            $selector = Find-Control $script:window 'Agent' ([System.Windows.Automation.ControlType]::ComboBox)
+            Press $selector
+            Start-Sleep -Milliseconds 300
+            [System.Windows.Forms.SendKeys]::SendWait('{HOME}{ENTER}')
+            try { $restored = Wait-For 'Original sample selection was not restored' { Find-Control $script:window 'Saved on this computer with local Git history. Nothing is uploaded.' $null } 40; break } catch { if ($attempt -eq 3) { throw } }
+        }
         $commands = Tray-Menu
         Capture 'menu-stop' $true
         Press $commands[1]; Wait-Exit
