@@ -455,7 +455,7 @@ describe('preview backend replies', () => {
     expect(await removeModel()).toMatchObject({ ok: false, category: 'modelReconnect' });
     const replaced = await startFresh();
     expect(replaced).toMatchObject({ state: 'replaced', ai: 'removed', cleaning: true });
-    expect(replaced.state === 'replaced' && replaced.reclaimable[0]).toMatch(/\\discarded-[0-9a-f-]{36}$/);
+    expect(replaced?.state === 'replaced' && replaced.reclaimable[0]).toMatch(/\\discarded-[0-9a-f-]{36}$/);
     // The ordinary first-setup screen: the workspace getting ready, the AI card free to check Copilot early.
     const getting = await setupStatus();
     expect(getting).toMatchObject({ ok: true, status: { selected: 'localVm', workspaceFresh: { state: 'replaced' } } });
@@ -470,7 +470,7 @@ describe('preview backend replies', () => {
     expect(await setupStatus()).toMatchObject({ ok: true, status: { localVm: 'failed', workspaceFailure: { cause: 'stopUnconfirmed' }, workspaceFresh: { state: 'refused' } } });
     await preview('scenario=freshReclaimable&speed=100');
     const replaced = await startFresh();
-    await vi.waitFor(async () => expect(await setupStatus()).toMatchObject({ ok: true, status: { workspaceFresh: { cleaning: false, reclaimable: replaced.state === 'replaced' ? replaced.reclaimable : [] } } }), { timeout: 5000 });
+    await vi.waitFor(async () => expect(await setupStatus()).toMatchObject({ ok: true, status: { workspaceFresh: { cleaning: false, reclaimable: replaced?.state === 'replaced' ? replaced.reclaimable : [] } } }), { timeout: 5000 });
     await preview('scenario=wsVersionUnsupported&speed=100');
     expect(await setupStatus()).toMatchObject({ ok: true, status: { localVm: 'failed', workspaceFailure: { cause: 'workspaceVersionUnsupported' } } });
     expect(await startFresh()).toMatchObject({ state: 'replaced' });

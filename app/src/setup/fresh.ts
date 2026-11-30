@@ -54,14 +54,26 @@ export function isFreshPlan(value: unknown): value is FreshPlan {
   return (i.kind === 'cached' || i.kind === 'unknown') && keys(i) === 'kind';
 }
 
+// What the renderer shows: a native status, or a reply it couldn't read. Never accepted from native.
+export type FreshShown = FreshStatus | { state: 'unconfirmed' };
 const unavailable: FreshStatus = { state: 'refused', reason: 'unavailable', restarted: false };
-export async function startFresh(): Promise<FreshStatus> {
+// Undefined when the reply is lost or unreadable: native's replacement keeps going without its caller, so that is
+// not a refusal. The caller reconciles it from setup_status.workspaceFresh.
+export async function startFresh(): Promise<FreshStatus | undefined> {
   if (!isTauri()) return unavailable;
   try {
     const value = await invoke<unknown>('workspace_fresh_start');
     if (isFreshStatus(value)) return value;
-  } catch { /* An unreadable reply is reported as unavailable. */ }
-  return unavailable;
+  } catch { /* An unreadable reply is unconfirmed. */ }
+  return undefined;
+}
+// Tells native statuses apart for reconciling an unconfirmed reply: a later transaction or another outcome.
+export function freshKey(status?: FreshShown): string | undefined {
+  if (!status) return undefined;
+  if (status.state === 'replaced') return `replaced/${status.transaction}/${!status.cleaning && status.reclaimable.length > 0}`;
+  if (status.state === 'refused') return `refused/${status.reason}/${status.reclaimable?.length ?? 0}`;
+  if (status.state === 'interrupted') return `interrupted/${status.transaction}`;
+  return status.state;
 }
 
 // The confirmation's line about the download, from what native found in the cache.
@@ -88,9 +100,10 @@ export function refusalCopy(status: Extract<FreshStatus, { state: 'refused' }>):
 }
 
 // For Copy details for help: finite states only, never a path.
-export function freshDetails(status?: FreshStatus, plan?: FreshPlan): string[] {
+export function freshDetails(status?: FreshShown, plan?: FreshPlan): string[] {
   const lines: string[] = [];
   if (status?.state === 'replacing') lines.push('Fresh workspace: replacing');
+  if (status?.state === 'unconfirmed') lines.push('Fresh workspace: reply not confirmed');
   if (status?.state === 'refused') lines.push(`Fresh workspace: refused (${status.reason}${status.restarted ? ', workspace started again' : ''})`);
   if (status?.state === 'interrupted') lines.push(`Fresh workspace: interrupted (${status.transaction})`);
   if (status?.state === 'conflict') lines.push(`Fresh workspace: unexpected folders (${status.found.length})`);
