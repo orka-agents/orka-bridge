@@ -265,6 +265,37 @@ async fn refused_cleanup_keeps_resources_and_latches_one_notice() {
     assert!(s.error.is_none() && s.can_send);
 }
 
+// Any cleanup that isn't confirmed is reported as kept, not only a refusal: a failed delete or
+// read, or no connection at all.
+#[tokio::test]
+async fn an_unconfirmed_cleanup_is_reported_as_kept() {
+    for fail in ["DELETE sessions", "GET agents"] {
+        let (orka, channel) = place().await;
+        let (_home, folder) = folder();
+        let id = folder.document_id();
+        let owner = ChatOwner::new(tokio::runtime::Handle::current());
+        owner
+            .send_on(channel.clone(), folder, "First".into())
+            .unwrap();
+        assert_eq!(settled(&owner, &channel, id).await.state, ChatState::Ready);
+        orka.lock().unwrap().fail.insert(fail.into());
+        owner.new_conversation_on(&channel, id).unwrap();
+        let s = until(&owner, &channel, id, |s| s.kept_on_cluster).await;
+        assert!(s.error.is_none() && s.can_send, "{fail}: {s:?}");
+    }
+    let (orka, channel) = place().await;
+    let (_home, folder) = folder();
+    let id = folder.document_id();
+    let owner = ChatOwner::new(tokio::runtime::Handle::current());
+    owner
+        .send_on(channel.clone(), folder, "First".into())
+        .unwrap();
+    assert_eq!(settled(&owner, &channel, id).await.state, ChatState::Ready);
+    orka.lock().unwrap().refuse_opens = 100;
+    owner.new_conversation_on(&channel, id).unwrap();
+    until(&owner, &channel, id, |s| s.kept_on_cluster).await;
+}
+
 // A refused create names the permission and creates nothing further.
 #[tokio::test]
 async fn a_refused_task_create_names_the_missing_permission() {

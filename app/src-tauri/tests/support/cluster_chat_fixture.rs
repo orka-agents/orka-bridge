@@ -26,6 +26,8 @@ pub struct Orka {
     reads: HashMap<String, u32>,
     /// `METHOD collection` pairs refused with 403, as a narrower role would.
     pub deny: HashSet<String>,
+    /// `METHOD collection` pairs answered 500, as a failing API server would.
+    pub fail: HashSet<String>,
     /// Keep Tasks Running until deleted, so Stop has something to stop.
     pub hold: bool,
     /// Drop `sessionRef` from created Tasks, as an Orka without Sessions would.
@@ -58,6 +60,12 @@ impl Orka {
             "every request names the watched namespace: {uri}"
         );
         let parts: Vec<_> = path.split('/').collect();
+        if self.fail.contains(&format!("{method} {}", parts[0])) {
+            return (
+                500,
+                json!({"error":{"code":500,"message":"internal error"}}),
+            );
+        }
         if self.deny.contains(&format!("{method} {}", parts[0])) {
             return (
                 403,

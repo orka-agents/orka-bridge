@@ -1559,15 +1559,18 @@ async fn open(cluster: &ClusterChannel) -> Result<Arc<dyn ClusterWire>, ChatErro
     }
     cluster.open.open().await
 }
+/// Whether anything may be left: only what is confirmed deleted, gone, or replaced by an object
+/// that isn't this conversation's counts as cleaned up, so the notice never says less than is left.
 async fn clean_up_on(cluster: &ClusterChannel, context: &Context) -> bool {
     let Ok(wire) = open(cluster).await else {
-        return false;
+        return true;
     };
     let call = |r: ChatRequest| {
         let wire = wire.clone();
         async move { crate::chat_cluster::send(&*wire, &cluster.namespace, &cluster.provider, &r).await }
     };
     let mut paths = Vec::new();
+    let mut kept = false;
     let tasks = context.earlier.iter().chain(context.task.receipt.as_ref());
     for receipt in tasks.chain(context.agent.receipt.as_ref()) {
         if receipt.kind() == "Agent" && context.task.sent {
@@ -1580,15 +1583,15 @@ async fn clean_up_on(cluster: &ClusterChannel, context: &Context) -> bool {
             {
                 paths.push(receipt.path())
             }
+            Ok(reply) if matches!(reply.status, 200 | 404) => {}
             Err(Refusal::Denied(_)) => return finish(&*wire, true).await,
-            _ => {}
+            _ => kept = true,
         }
     }
-    let mut kept = false;
     for path in paths {
-        if let Err(Refusal::Denied(_)) = call(request(ChatMethod::Delete, &path, None, None)).await
-        {
-            kept = true;
+        match call(request(ChatMethod::Delete, &path, None, None)).await {
+            Ok(reply) if (200..300).contains(&reply.status) || reply.status == 404 => {}
+            _ => kept = true,
         }
     }
     finish(&*wire, kept).await
