@@ -33,6 +33,9 @@ export function useTurn(documentId: string, blocked: string | undefined, options
   const [awaitingTurn, setAwaitingTurn] = useState(false);
   const [failed, setFailed] = useState<FailedSend>();
   const hooks = useRef(options); hooks.current = options;
+  // Read when a command is dispatched, not when the caller's closure was made: a chain of commands (a new
+  // conversation, then a send) must see a block that arrived while the first was on its way.
+  const gate = useRef(blocked); gate.current = blocked;
   const placeKey = options.place ? `${options.place.targetId}/${options.place.providerId}` : '';
   const setDraft = (value: string) => { draftRef.current = value; setDraftState(value); };
   const receive = (value: ChatSnapshot) => {
@@ -89,9 +92,9 @@ export function useTurn(documentId: string, blocked: string | undefined, options
     const current = latest.current;
     if (mutation.current || !current) return;
     // The parent's block covers every conversation reset too; Stop/Reconnect stay available for recovery.
-    if (action === 'agent_chat_new' && blocked) return;
+    if (action === 'agent_chat_new' && gate.current) return;
     const text = message ?? draftRef.current;
-    if (action === 'agent_chat_send' && (blocked || !current.canSend || pending.current || !text.trim())) return;
+    if (action === 'agent_chat_send' && (gate.current || !current.canSend || pending.current || !text.trim())) return;
     mutation.current = true; const request = ++epoch.current; setCommand(action); setError(undefined);
     if (action === 'agent_chat_send' || action === 'agent_chat_new') setFailed(undefined);
     if (action === 'agent_chat_send') {
