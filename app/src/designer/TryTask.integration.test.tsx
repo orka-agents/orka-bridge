@@ -11,7 +11,8 @@ const target = { id: '00000000-0000-4000-8000-000000000011', context_id: '000000
 const provider = { id: '00000000-0000-4000-8000-000000000013', name: 'team-model', ready: true };
 const idle = { documentId: id, state: 'ready', busy: false, canSend: true, versions: [], error: null, denied: null, keptOnCluster: false, readOnly: false };
 let sent: { documentId: string; message: string; saved: string; targetId?: string; providerId?: string }[]; let calls: string[];
-function native(save?: (content: string) => unknown) {
+// `chat` answers Try a task's commands in place of an idle conversation that admits every send.
+function native(save?: (content: string) => unknown, chat?: (command: string, targetId?: string) => unknown) {
   sent = []; calls = []; let saved = source; vi.stubGlobal('isTauri', true);
   mockIPC(async (command, args) => {
     calls.push(command);
@@ -21,7 +22,9 @@ function native(save?: (content: string) => unknown) {
       const result = save ? await save(content) : { ...pair, agent: content };
       saved = content; return result;
     }
-    if (command === 'agent_chat_send') { sent.push({ ...(args as { documentId: string; message: string }), saved }); return { ...idle, state: 'preparing', busy: true, canSend: false }; }
+    if (command === 'agent_chat_send') sent.push({ ...(args as { documentId: string; message: string }), saved });
+    if (chat && command.startsWith('agent_chat_')) return chat(command, (args as { targetId?: string }).targetId);
+    if (command === 'agent_chat_send') return { ...idle, state: 'preparing', busy: true, canSend: false };
     if (command.startsWith('agent_chat_')) return idle;
     if (command.startsWith('agent_run')) return { documentId: id, busy: null, state: 'idle', canRun: true, report: null, acknowledged: [], pending: null, error: null };
     if (command === 'send_history') return [];
@@ -161,6 +164,40 @@ test('on a connected cluster with an AI connection, Try a task runs there', asyn
   await waitFor(() => expect(screen.getByRole('button', { name: 'Run task' }).hasAttribute('disabled')).toBe(false));
   await user.click(screen.getByRole('button', { name: 'Run task' }));
   await waitFor(() => expect(sent).toEqual([{ documentId: id, message: 'A question', targetId: target.id, providerId: provider.id, saved: source }]));
+});
+test('a task on its way while the view, page or place changes and comes back is never offered twice', async () => {
+  // Native keeps one conversation per place and admits one send at a time. This one admits the task at once, and its
+  // turn shows from then on; only the reply is still on its way.
+  const running = { ...idle, state: 'working', busy: true, canSend: false, versions: [{ turns: [{ message: 'A question', answer: null, phase: 'Running', tools: [], contextRetained: true, terminationUnconfirmed: false, stopUnconfirmed: false, startedAt: 1_700_000_000_000, finishedAt: null }] }] };
+  const conversations = new Map<string | undefined, typeof idle | typeof running>(); let reply!: (value: unknown) => void;
+  native(undefined, (command, targetId) => {
+    if (command !== 'agent_chat_send') return conversations.get(targetId) ?? idle;
+    conversations.set(targetId, running);
+    return new Promise(resolve => { reply = resolve; });
+  });
+  const other = { ...target, id: '00000000-0000-4000-8000-000000000021', context_id: '00000000-0000-4000-8000-000000000022', context_name: 'team-shared' };
+  const on = (cluster: typeof target, active = true) => <Example remote active={active} place={{ kind: 'cluster', target: cluster, providers: [provider], providerId: provider.id }} />;
+  const run = () => screen.getByRole('button', { name: 'Run task' });
+  const view = render(on(target)); const user = await tryTask(); compose();
+  await waitFor(() => expect(run().hasAttribute('disabled')).toBe(false));
+  await user.click(run());
+  await waitFor(() => expect(sent).toHaveLength(1));
+  // Agent view, or another page, and back: Try a task stays mounted, hidden, and still waits for its own send.
+  await user.click(screen.getByRole('button', { name: 'Agent' }));
+  view.rerender(on(target, false)); view.rerender(on(target));
+  await user.click(screen.getByRole('button', { name: 'Try a task' }));
+  expect(run().getAttribute('title')).toBe('Wait for this action to finish.');
+  // Another place is another conversation: Try a task forgets this send there and drops its reply.
+  view.rerender(on(other));
+  await screen.findByText('Runs once on team-shared. It does not change test results.');
+  // Back on the first place, the task shows from native's own record of it, and Run stays off while it runs.
+  view.rerender(on(target));
+  await screen.findByRole('article', { name: 'Task result: Running' });
+  expect(run().getAttribute('title')).toBe('Wait for the current task or test to finish.');
+  expect(screen.queryByRole('button', { name: 'Run again' })).toBeNull();
+  fireEvent.keyDown(screen.getByRole('textbox', { name: 'Give reader one task' }), { key: 'Enter' });
+  await act(async () => reply(running));
+  expect(sent).toHaveLength(1); expect(calls.filter(command => command === 'agent_chat_new')).toHaveLength(1);
 });
 test('Try a task asks for instructions before it runs', async () => {
   native(); render(<Example />);
