@@ -11,8 +11,11 @@ export function tabStops(root: ParentNode) {
     && !element.closest('[hidden], [inert], [aria-hidden="true"]') && element.getClientRects().length > 0);
 }
 
-function openOverlay() {
-  try { return !!document.querySelector(':popover-open, dialog[open]'); }
+// Only a modal dialog keeps its own Tab order: it makes the rest of the window inert. A popover doesn't. The pickers
+// are non-modal popovers in the page's DOM after their triggers, so Tab runs through them with the page and must still
+// wrap at the window's ends, or Tab past the last control would stop on the document.
+function modalOpen() {
+  try { return !!document.querySelector('dialog:modal'); }
   catch { return !!document.querySelector('dialog[open]'); }
 }
 
@@ -21,8 +24,7 @@ export function useFocusCycle(root: () => HTMLElement | null) {
     const key = (event: KeyboardEvent) => {
       if (event.key !== 'Tab' || event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey) return;
       const shell = root();
-      // An open popover or dialog keeps its own focus order.
-      if (!shell || openOverlay()) return;
+      if (!shell || modalOpen()) return;
       const stops = tabStops(shell);
       if (!stops.length) return;
       const active = document.activeElement;
