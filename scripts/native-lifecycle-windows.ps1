@@ -202,8 +202,8 @@ function Test-NativeReady {
 # Tauri builds the configured window, including WebView2's environment and
 # controller, before the setup hook writes `ready`. With a new WebView2 profile
 # on a hosted runner that has taken 6-35 s; with an existing profile, under 1 s.
-# Bound native readiness on its own, so the Clusters wait still measures only
-# the frontend after native setup.
+# Bound native readiness on its own, so the first startup-control wait still
+# measures only the frontend after native setup.
 function Wait-NativeReady([int]$TimeoutMs = 60000) {
     Write-StartupEvent 'native-ready-wait-begin'
     $clock = [Diagnostics.Stopwatch]::StartNew()
@@ -403,7 +403,7 @@ try {
         $script:originalPid = $script:app.Id
         Write-StartupEvent 'startup-control-wait-begin'
         try {
-            $startup = Wait-For 'Job start or settled Places missing' { Find-StartupControl } 600
+            $startup = Wait-For 'Job start or settled Places missing' { Find-StartupControl } 300
             Write-StartupEvent 'startup-control-found'
         } catch {
             Write-StartupEvent 'startup-control-wait-failed'

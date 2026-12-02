@@ -22,10 +22,10 @@ $explicitWaitBudgets = @($ast.FindAll({
     $node -is [System.Management.Automation.Language.CommandAst] -and $node.GetCommandName() -eq 'Wait-For' -and
         $node.CommandElements.Count -gt 3
 }, $true))
-if ($coldStartupWait.Count -ne 1 -or $coldStartupWait[0].CommandElements[-1].Extent.Text -ne '600' -or
+if ($coldStartupWait.Count -ne 1 -or $coldStartupWait[0].CommandElements[-1].Extent.Text -ne '300' -or
     $idleClusterWait.Count -ne 1 -or $idleClusterWait[0].CommandElements.Count -ne 3 -or
     $explicitWaitBudgets.Count -ne 1 -or $explicitWaitBudgets[0].Extent.Text -cne $coldStartupWait[0].Extent.Text) {
-    throw 'Only cold renderer startup gets the bounded sixty-second hosted-WebView budget'
+    throw 'Only cold renderer startup gets the bounded thirty-second hosted-WebView budget'
 }
 $trayMenu = $ast.Find({ param($node) $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq 'Tray-Menu' }, $true)
 $trayPoint = $ast.Find({ param($node) $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq 'Find-BridgeTrayPoint' }, $true)
@@ -77,7 +77,7 @@ foreach ($name in @('Write-StartupEvent', 'Test-NativeReady', 'Wait-NativeReady'
     if (!$definition) { throw "$name missing" }
     . ([scriptblock]::Create($definition.Extent.Text))
 }
-# The Clusters wait must start only after native readiness, so Start-Bridge must wait for it.
+# The first startup-control wait must start only after native readiness, so Start-Bridge must wait for it.
 $startBridge = $ast.Find({ param($node) $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq 'Start-Bridge' }, $true)
 $calls = @($startBridge.Body.FindAll({ param($node) $node -is [System.Management.Automation.Language.CommandAst] }, $true))
 $observed = @($calls | Where-Object { $_.GetCommandName() -eq 'Write-StartupEvent' -and $_.Extent.Text -match "'frame-observed'" })
