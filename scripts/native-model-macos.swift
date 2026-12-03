@@ -253,8 +253,10 @@ func capture(_ name: String, _ expected: [String]) throws -> [VNRecognizedTextOb
     } else {
         guard let panel = rows.filter({
             let label = $0.topCandidates(1).first?.string ?? ""
-            // The shell now also says Connect the AI. Anchor below the title bar, in the model column.
-            return (label.contains("Connect the AI") || label.contains("Connect the Al")) && $0.boundingBox.minX > 0.5 && $0.boundingBox.maxY < 0.85
+            // The shell now also says Connect the AI. Anchor below the title bar, in the model column. A connected card is
+            // headed AI instead (Vision may read it as Al), a line of its own.
+            let heading = label.contains("Connect the AI") || label.contains("Connect the Al") || ["AI", "Al"].contains(label.trimmingCharacters(in: .whitespaces))
+            return heading && $0.boundingBox.minX > 0.5 && $0.boundingBox.maxY < 0.85
         }).max(by: { $0.boundingBox.maxY < $1.boundingBox.maxY })
             else { fatalError("Model panel heading was not recognized") }
         visible = rows.filter {
