@@ -33,7 +33,7 @@ const pending = (state: LocalVmState) => ['preparing', 'installing', 'starting',
 export type UpgradeNotice = 'recovery' | 'required' | 'error' | 'unknown' | 'checking' | 'busy';
 // showCluster opens a remembered cluster's card, or Add a cluster without one, as the Clusters list does; showLocal opens This computer.
 export type LocalClusterControl = { showPlaces: () => void; showLocal: () => void; showCluster: (place?: Place, selected?: boolean) => void };
-export default function Setup({ ref, onOpenExample, onOpenAgent, onStatus, onModelState, onWelcome, onExampleName, firstCheck, firstPass, modelUnavailable, firstTestResult, initialAutomatic, onCheckFirstTest, onStarting, onWorkspaceAction, onPlace, place, accessLost = false, onLocalView, onWorkspaceMode, active = true, onView }: {
+export default function Setup({ ref, onOpenExample, onOpenAgent, onStatus, onModelState, onWelcome, onExampleName, firstCheck, firstPass, modelUnavailable, firstTestResult, initialAutomatic, onCheckFirstTest, onStarting, onWorkspaceAction, onPlace, placeChoice, place, accessLost = false, onLocalView, onWorkspaceMode, active = true, onView }: {
   ref?: Ref<LocalClusterControl>;
   onOpenExample: () => void; onOpenAgent?: () => void; active?: boolean;
   onStatus?: (status: SetupStatus | undefined) => void;
@@ -47,6 +47,8 @@ export default function Setup({ ref, onOpenExample, onOpenAgent, onStatus, onMod
   onStarting?: () => void;
   onWorkspaceAction?: (pending: boolean, stopping?: boolean, updating?: boolean, notice?: UpgradeNotice) => void;
   onPlace?: (place: SelectedPlace) => void;
+  /** Advanced by every place choice, so a cluster's Use that returns after another choice leaves it alone. */
+  placeChoice?: { current: number };
   onLocalView?: (visible: boolean) => void;
   /** The view shown, for Back and Forward: the list, This computer, or a cluster's page (no key: Add a cluster). */
   onView?: (view: ClustersView) => void;
@@ -490,7 +492,7 @@ export default function Setup({ ref, onOpenExample, onOpenAgent, onStatus, onMod
         </div>
       </div>
     </div>
-    {entry && <ClusterCard active={active && view === 'cluster'} entry={entry} selection={currentPlace} accessLost={accessLost} onPlace={publishPlace} onContextName={setClusterName} onOpenAgent={onOpenAgent ?? onOpenExample} onDone={back} onRemoved={removed} />}
+    {entry && <ClusterCard active={active && view === 'cluster'} entry={entry} selection={currentPlace} accessLost={accessLost} onPlace={publishPlace} placeChoice={placeChoice} onContextName={setClusterName} onOpenAgent={onOpenAgent ?? onOpenExample} onDone={back} onRemoved={removed} />}
     {!upgradePanel && <UpgradeObservation observation={upgradeObservation} />}
     {displayError && <div role="alert"><p>{displayError}</p>
       <Button type="button" kind="secondary" className="action-spaced" disabled={(retryUpgradeStatus ? sending : busy) || upgradeBusy || upgradeObservation.pending}

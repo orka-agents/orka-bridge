@@ -166,7 +166,7 @@ export default function App() {
     if (pending) setCatalogEpoch(epoch => epoch + 1);
   }, []);
   // Every place choice, and every cluster selection as it starts, advances this: a selection that replies after a newer
-  // one is dropped (OrkaSwitcher, opening a cluster's agent from Overview).
+  // one is dropped (OrkaSwitcher, opening a cluster's agent from Overview, a cluster's Use or Reload kubeconfig).
   const placeChoice = useRef(0);
   const choosePlace = useCallback((value: SelectedPlace) => { overviewOpenRequest.current++; placeChoice.current++; setPlace(value); setCatalogEpoch(epoch => epoch + 1); }, []);
   const [agentName, setAgentName] = useState<string>();
@@ -483,7 +483,7 @@ export default function App() {
           </div>}
         </div>}
         <div hidden={page !== 'Clusters'}>
-          <Setup ref={localCluster} onView={setClustersView} place={place} accessLost={accessLost} onPlace={choosePlace} onLocalView={setLocalSetupView} onWorkspaceMode={setReturningWorkspace} onWorkspaceAction={observeWorkspaceAction} active={page === 'Clusters'} firstPass={firstPass} modelUnavailable={sample?.error === 'model'} firstCheck={firstCheck} firstTestResult={firstTestResult} initialAutomatic={initialAutomatic} onCheckFirstTest={checkFirstTest} onStarting={() => setSetupReadOnly(true)} onStatus={observeSetup} onModelState={observeModel} onWelcome={setWelcome}
+          <Setup ref={localCluster} onView={setClustersView} place={place} accessLost={accessLost} onPlace={choosePlace} placeChoice={placeChoice} onLocalView={setLocalSetupView} onWorkspaceMode={setReturningWorkspace} onWorkspaceAction={observeWorkspaceAction} active={page === 'Clusters'} firstPass={firstPass} modelUnavailable={sample?.error === 'model'} firstCheck={firstCheck} firstTestResult={firstTestResult} initialAutomatic={initialAutomatic} onCheckFirstTest={checkFirstTest} onStarting={() => setSetupReadOnly(true)} onStatus={observeSetup} onModelState={observeModel} onWelcome={setWelcome}
             onOpenExample={() => openDesigner(SAMPLE_DOCUMENT_ID)} onOpenAgent={() => openDesigner()} />
         </div>
         {page === 'Designer' && overviewNotice && <p className="muted" role="status">{overviewNotice}</p>}

@@ -507,3 +507,55 @@ test('ClusterCard stays active by default for callers that do not pass the prop'
   expect(await screen.findByRole('button', { name: 'kubectl context' })).toBeTruthy();
   expect(document.querySelector('.cluster-card')?.hasAttribute('hidden')).toBe(false);
 });
+
+test.each(['team-b', 'This computer'])('a Use that replies after %s was chosen leaves that place in use', async choice => {
+  const other = { ...target, id: '00000000-0000-4000-8000-000000000005', context_name: 'team-b' };
+  const otherPlace = { key: 'k-b', context: 'team-b', service: 'control/orka', namespace: 'agents', stale: false, observedAt: 123, agents: [] };
+  {
+    const use = deferred<unknown>(); let using = false;
+    const ipc = native();
+    ipc.mockImplementation(command => {
+      if (command === 'setup_status') return { selected: null, localVm: 'idle', model: 'locked' };
+      if (command === 'setup_requirements') return null;
+      if (command === 'cluster_contexts') return [context];
+      if (command === 'cluster_discover') return [target];
+      if (command === 'cluster_use') { using = true; return use.promise; }
+      // team-b is already connected in this run by the time the switcher opens.
+      if (command === 'cluster_places' && using) return { places: [otherPlace], selectedKey: 'k-b', persistenceState: 'complete', accessLost: false };
+      if (command === 'cluster_select') return { target: other, providers: [provider] };
+      throw Error('Unsupported');
+    });
+    const user = await open(); await discover(user);
+    const chip = () => document.querySelector<HTMLButtonElement>('.host-chip')!;
+    await user.click(screen.getByRole('button', { name: 'Use this cluster' }));
+    // Another place is chosen while Use is still confirming access to team-dev.
+    await user.click(chip());
+    await user.click(await screen.findByRole('menuitemradio', { name: new RegExp(`^${choice}`) }));
+    await waitFor(() => expect(chip().textContent).toContain(choice));
+    await act(async () => { use.resolve(connected); await new Promise(resolve => setTimeout(resolve, 0)); });
+    expect(chip().textContent).toContain(choice);
+    expect(chip().textContent).not.toContain(context.name);
+  }
+});
+
+test('a Reload kubeconfig that replies after another place was chosen does not reselect the cluster', async () => {
+  vi.stubGlobal('isTauri', true);
+  const reload = deferred<unknown>();
+  mockIPC(vi.fn((command: string) => {
+    if (command === 'cluster_contexts') return [context];
+    if (command === 'cluster_discover') return [target];
+    if (command === 'cluster_reload') return reload.promise;
+    // Native dropped the cluster: its context changed in kubeconfig.
+    if (command === 'cluster_places') return { places: [], selectedKey: null, persistenceState: 'complete', accessLost: false };
+    throw Error('Unsupported');
+  }));
+  const choice = { current: 0 }; const onPlace = vi.fn(() => { choice.current++; }); const user = userEvent.setup();
+  render(<ClusterCard active selection={{ kind: 'cluster', target, providers: [provider], providerId: provider.id }} placeChoice={choice} onPlace={onPlace} onOpenAgent={vi.fn()} />);
+  await selectDirect(user);
+  await reloadConfig(user);
+  // This computer is chosen elsewhere before the reload replies.
+  choice.current++;
+  await act(async () => { reload.resolve([context]); await new Promise(resolve => setTimeout(resolve, 0)); });
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Reload kubeconfig' })).toBeTruthy());
+  expect(onPlace).not.toHaveBeenCalled();
+});

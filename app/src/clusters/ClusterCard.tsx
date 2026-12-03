@@ -18,7 +18,7 @@ const installation = (t: TargetView) => JSON.stringify([t.context_name, t.servic
 // Only an OS-reported connection failure to the cluster or its Orka means the network; everything else needs reconnecting.
 const unreachable = (failure: ClusterFailure) => failure.result === 'connectionFailed' && ['clusterApi', 'orkaConnection'].includes(failure.check) || undefined;
 type Entry = { revision: number; current?: SelectedPlace; remembered?: Place };
-export default function ClusterCard({ active = true, entry, selection, accessLost = false, onPlace, onContextName, onOpenAgent, onDone, onRemoved }: { active?: boolean; entry?: Entry; selection?: SelectedPlace; accessLost?: boolean; onContextName?: (name: string | undefined) => void; onPlace: (place: SelectedPlace) => void; onOpenAgent: () => void; onDone?: () => void; onRemoved?: (key: string, targetId: string | undefined, navigate: boolean) => void }) {
+export default function ClusterCard({ active = true, entry, selection, accessLost = false, onPlace, placeChoice, onContextName, onOpenAgent, onDone, onRemoved }: { active?: boolean; entry?: Entry; selection?: SelectedPlace; accessLost?: boolean; onContextName?: (name: string | undefined) => void; onPlace: (place: SelectedPlace) => void; placeChoice?: { current: number }; onOpenAgent: () => void; onDone?: () => void; onRemoved?: (key: string, targetId: string | undefined, navigate: boolean) => void }) {
   const [choices, setChoices] = useState<ContextView[]>([]);
   const [foundContexts, setFoundContexts] = useState<Set<string>>(new Set());
   const [contextId, setContextId] = useState('');
@@ -48,6 +48,8 @@ export default function ClusterCard({ active = true, entry, selection, accessLos
   const epoch = useRef(0); const admitted = useRef(false); const reloadActive = useRef(false);
   const reloadInterrupted = useRef(false); const initialLoaded = useRef(false); const wasActive = useRef(active);
   const providerName = useRef('');
+  // A reply may only set the place if no place was chosen anywhere since its request began.
+  const placeKept = () => { const choice = placeChoice?.current; return () => placeChoice?.current === choice; };
   const providerField = useRef<HTMLSelectElement>(null);
   const contextField = useRef<HTMLButtonElement>(null);
   useEffect(() => { if (active && changingContext && !busy && !confirmRemoval) contextField.current?.focus(); }, [active, changingContext, busy, confirmRemoval]);
@@ -172,7 +174,7 @@ export default function ClusterCard({ active = true, entry, selection, accessLos
   }
   async function reload() {
     if (!active || reloadActive.current) return;
-    reloadActive.current = true; initialLoaded.current = false; admitted.current = false; const request = ++epoch.current;
+    reloadActive.current = true; initialLoaded.current = false; admitted.current = false; const request = ++epoch.current; const unchosen = placeKept();
     setChangingContext(true); setReloading(true); setBusy(true); setChoices([]); setFoundContexts(new Set()); setContextId(''); setTargets(undefined); setTargetId('');
     setAccess(undefined); setProviderId(''); providerName.current = ''; setAccount(''); setNeedsAccount(false); setError(undefined); setDetails(false); setNotice('');
     try {
@@ -181,7 +183,7 @@ export default function ClusterCard({ active = true, entry, selection, accessLos
       // Reloading keeps the place in use unless its own context changed in kubeconfig.
       if (selection?.kind === 'cluster' && selection.target) {
         const snapshot = await clusterPlaces();
-        if (snapshot && snapshot.selectedKey === null) onPlace({ kind: 'cluster', pending: { name: selection.target.context_name } });
+        if (snapshot && snapshot.selectedKey === null && unchosen()) onPlace({ kind: 'cluster', pending: { name: selection.target.context_name } });
       }
     }
     catch (error) { if (request === epoch.current) setError({ failure: failedCheck(error, 'configuration'), operation: 'Reload kubeconfig' }); }
@@ -215,11 +217,13 @@ export default function ClusterCard({ active = true, entry, selection, accessLos
     // Native Use invalidates the old access before it replies. Do not leave App holding it.
     const pending = { name: target.context_name, key: retained?.key };
     onPlace({ kind: 'cluster', pending });
+    // Choosing another place, or this one again, while Use runs keeps that choice: this reply then changes nothing.
+    const unchosen = placeKept();
     try {
       const usedAccount = accounts.get(installation(target));
       const name = needsAccount && account.trim() ? account.trim() : usedAccount ?? null;
       const value = await connectCluster(target.id, name);
-      if (request !== epoch.current) return;
+      if (request !== epoch.current || !unchosen()) return;
       if (value.status === 'connected' && name) accounts.set(installation(target), name);
       if (value.status === 'needServiceAccount' && usedAccount && !account.trim()) setAccount(usedAccount);
       setAccess(value);
@@ -237,7 +241,7 @@ export default function ClusterCard({ active = true, entry, selection, accessLos
       onPlace(value.status === 'connected' ? { kind: 'cluster', target, providers: value.providers, providerId: selectedProvider }
         : { kind: 'cluster', pending: { ...pending, unreachable: value.failure ? unreachable(value.failure) : undefined } });
     } catch (error) {
-      if (request === epoch.current) {
+      if (request === epoch.current && unchosen()) {
         const failure = failedCheck(error, 'orkaConnection');
         setError({ failure, operation: 'Use cluster' });
         onPlace({ kind: 'cluster', pending: { ...pending, unreachable: unreachable(failure) } });
