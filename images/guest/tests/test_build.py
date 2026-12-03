@@ -280,11 +280,22 @@ class BuildTests(unittest.TestCase):
         self.assertIn("--removable --no-nvram", joined)
         self.assertNotIn("kind create", joined)
 
+    def test_only_unrun_container_tools_are_excluded(self):
+        excludes = (Path(self.api.__file__).with_name("rootfs") / "dpkg-excludes").read_text()
+        rules = [line for line in excludes.splitlines() if line and not line.startswith("#")]
+        self.assertEqual(["path-exclude=/usr/bin/dnet", "path-exclude=/usr/sbin/ovrouter", "path-exclude=/usr/bin/ctr",
+                          "path-exclude=/usr/bin/containerd-shim", "path-exclude=/usr/bin/containerd-shim-runc-v1"], rules[3:])
+        # What Docker and the lifecycle run stays: the daemons, the CLI, runc and the v2 shim.
+        excluded = {rule.removeprefix("path-exclude=") for rule in rules}
+        for kept in ("/usr/sbin/dockerd", "/usr/bin/docker", "/usr/bin/containerd", "/usr/sbin/runc", "/usr/bin/runc",
+                     "/usr/bin/containerd-shim-runc-v2", "/usr/sbin/docker-proxy"):
+            self.assertNotIn(kept, excluded)
+
     def test_unread_documentation_is_excluded_and_removed_but_copyright_kept(self):
         excludes = (Path(self.api.__file__).with_name("rootfs") / "dpkg-excludes").read_text()
         rules = [line for line in excludes.splitlines() if line and not line.startswith("#")]
         self.assertEqual(["path-exclude=/usr/share/man/*", "path-exclude=/usr/share/info/*",
-                          "path-exclude=/usr/share/locale/*/LC_MESSAGES/*.mo"], rules)
+                          "path-exclude=/usr/share/locale/*/LC_MESSAGES/*.mo"], rules[:3])
         self.assertNotIn("/usr/share/doc", excludes)
         self.assertEqual("dpkg-excludes", self.api.ROOTFS_FILES["/etc/dpkg/dpkg.cfg.d/bridge-excludes"])
         commands = self.api.customize_commands([self.root / "docker.deb"], "amd64")

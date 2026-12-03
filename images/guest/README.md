@@ -196,6 +196,12 @@ packages, and assembly removes the base's copies of the same paths before
 regenerating the initramfs. `/usr/share/doc`, including every copyright file, and
 `locale.alias` stay.
 
+The same file keeps out the selected packages' executables that nothing in the guest
+runs: libnetwork's `dnet` and `ovrouter` test tools from `docker.io`, and the host
+`ctr`, the legacy `containerd-shim` and `containerd-shim-runc-v1` from `containerd`.
+Docker 20.10 starts containers through `containerd-shim-runc-v2`, and the lifecycle
+runs `ctr` only inside the kind node, which has its own.
+
 The initramfs hook selects state by `bridge-state` serial, validates its ext4 UUID
 and persistent journal, binds machine identity before systemd, and mounts private
 credential memory before either daemon. Docker and separate containerd have
