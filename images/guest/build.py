@@ -104,12 +104,15 @@ def stage_rootfs(lock, *, source, out):
         target.write_bytes(data)
         target.chmod(0o755 if name == "check-state" or name.startswith("initramfs/") else 0o644)
         hashes[dest] = file_hash(target)
+    native = any(t["name"] == "kmx-offline-manifest" for t in lock["tools"])
     target = out / "usr/local/bin/kind"
     target.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copyfile(inputs["tools"]["kind"], target)
-    target.chmod(0o755)
-    expected = next(t["sha256"] for t in lock["tools"] if t["name"] == "kind")
-    require(file_hash(target) == expected, "kind changed during staging")
+    if not native:
+        # A native bundle carries kind once, under tools/, and links it like kmx, kubectl and helm.
+        shutil.copyfile(inputs["tools"]["kind"], target)
+        target.chmod(0o755)
+        expected = next(t["sha256"] for t in lock["tools"] if t["name"] == "kind")
+        require(file_hash(target) == expected, "kind changed during staging")
     for name, dest in (("bridge-guest", "usr/lib/bridge/bridge-guest"), ("bridge-guest-provenance", "usr/share/doc/bridge-guest/provenance.json")):
         target = out / dest
         target.parent.mkdir(parents=True, exist_ok=True)
@@ -129,7 +132,7 @@ def stage_rootfs(lock, *, source, out):
     enabled = out / "etc/systemd/system/multi-user.target.wants"
     enabled.mkdir(parents=True)
     (enabled / "bridge-guest.service").symlink_to("../bridge-guest.service")
-    if any(t['name'] == 'kmx-offline-manifest' for t in lock['tools']):
+    if native:
         bundle = out / 'opt/bridge/bundle'
         hashes.update({'/opt/bridge/bundle/' + name: digest for name, digest in stage_bundle(lock, source=source, out=bundle).items()})
         modules = out / 'opt/bridge/guest'
@@ -139,7 +142,8 @@ def stage_rootfs(lock, *, source, out):
             shutil.copyfile(Path(__file__).with_name(name), target)
             target.chmod(0o644)
             hashes['/opt/bridge/guest/' + name] = file_hash(target)
-        for name in ('kmx', 'kubectl', 'helm'):
+        # Each boot hashes these bundle copies before running anything, so the hashed bytes are the ones run.
+        for name in ('kind', 'kmx', 'kubectl', 'helm'):
             (out / 'usr/local/bin' / name).symlink_to('/opt/bridge/bundle/tools/' + name)
         unit = out / 'etc/systemd/system/bridge-infrastructure.service'
         shutil.copyfile(Path(__file__).with_name('rootfs') / unit.name, unit)

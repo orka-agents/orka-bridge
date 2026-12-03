@@ -339,7 +339,10 @@ The bundle under `/opt/bridge/bundle` contains exactly `install.json`,
 of the node and each image, `components/<role>.oci.tar` for the controller, AI
 worker, general-worker, publisher and session-loader, and, for v2 locks, the two
 model archives and any selected model indexes. Every file's hash is recorded in `build.json`.
-The factory contains only the native node, controller, AI worker, general-worker,
+`/usr/local/bin/kind`, `kmx`, `kubectl` and `helm` are links to the bundle's
+`tools/` copies, which the lifecycle hashes at every boot before running anything,
+so the bytes it checks are the bytes kmx runs. Without a native bundle, assembly
+installs `kind` at `/usr/local/bin/kind` as its own file. The factory contains only the native node, controller, AI worker, general-worker,
 publisher and session-loader payloads.
 Future Vekil/adapter declarations are not shipped or qualified. Test archives,
 model fixtures and initialized clusters are not part of the factory.
