@@ -17,9 +17,11 @@ let fresh: () => Promise<FreshStatus>;
 let refusals: unknown[] = [];
 // Native holds the workspace's lock while a fresh workspace replaces it; its update status then reads busy.
 let lockHeld = false;
+// Holds status reads, to look at what shows between a reply and the status read after it.
+let statusGate: Promise<void> | undefined;
 const upgradeNone = { state: 'none', transaction: null, createdAt: null, sourceReleases: [], targetRelease: null, retainedAllocatedBytes: null, additionalBytes: null, credential: 'absent', busy: false, error: null, repeated: false, canReplace: false, canRestore: false, canCancel: false };
 const ipc = vi.fn((command: string): unknown => {
-  if (command === 'setup_status') return status;
+  if (command === 'setup_status') return statusGate ? statusGate.then(() => status) : status;
   if (command === 'setup_requirements') return null;
   if (command === 'setup_connect_model' || command === 'setup_remove_model') throw refusals.shift() ?? refused;
   if (command === 'setup_check_model') return { account: 'octocat', models: [{ id: 'gpt-4.1' }], preselected: 'gpt-4.1' };
@@ -38,7 +40,7 @@ beforeEach(() => {
   vi.stubGlobal('isTauri', true); localStorage.setItem('bridge.welcomeSeen.v1', '1');
   localStorage.setItem('bridge.firstTest.v1', 'attempted');
   status = { selected: 'localVm', localVm: 'ready', model: 'available', modelSupported: true, workspaceFreshPlan: { image: { kind: 'cached' } } };
-  refusals = []; lockHeld = false;
+  refusals = []; lockHeld = false; statusGate = undefined;
   fresh = async () => ({ state: 'replaced', transaction, ai: 'removed', reclaimable: [retired], cleaning: true });
   clipboard = ''; ipc.mockClear(); mockIPC(ipc);
 });
@@ -422,6 +424,35 @@ test('while a fresh workspace replaces this one, its card says so: not Ready, an
   status = { selected: 'localVm', localVm: 'preparing', model: 'locked', modelSupported: true, workspaceFresh: { state: 'replaced', transaction, ai: 'removed', reclaimable: [], cleaning: false } };
   await act(async () => finish(status.workspaceFresh!));
   expect(await screen.findByRole('region', { name: 'Fresh workspace' })).toBeTruthy();
+});
+
+test('a reply shows its own outcome, not the one native showed before the action, until the next status read', async () => {
+  status = { ...status, workspaceFresh: { state: 'refused', reason: 'stopUnconfirmed', restarted: false } };
+  let release!: () => void;
+  fresh = async () => {
+    status = { ...status, workspaceFresh: { state: 'refused', reason: 'offline', restarted: true } };
+    statusGate = new Promise(resolve => { release = resolve; });
+    return status.workspaceFresh as FreshStatus;
+  };
+  const user = userEvent.setup();
+  render(<App />);
+  await openLocalSetup(user);
+  expect(await screen.findByText("Bridge couldn't confirm the workspace stopped", { exact: false })).toBeTruthy();
+  const card = screen.getByRole('region', { name: 'Workspace' });
+  await user.click(within(card).getByRole('button', { name: "What's inside" }));
+  await user.click(within(card).getByRole('button', { name: 'Start a fresh workspace…' }));
+  await user.click(within(await screen.findByRole('region', { name: 'Start a fresh workspace?' })).getByRole('button', { name: 'Start a fresh workspace' }));
+  // The reply is in; the status read after it is not.
+  expect(await screen.findByText("couldn't reach the download", { exact: false })).toBeTruthy();
+  expect(screen.queryByText("Bridge couldn't confirm the workspace stopped", { exact: false })).toBeNull();
+  // Nor does the workspace offer its actions again from the status before the action.
+  const again = () => within(card).getByRole('button', { name: 'Start a fresh workspace…' }) as HTMLButtonElement;
+  expect(again().disabled).toBe(true);
+  statusGate = undefined;
+  await act(async () => { release(); });
+  await waitFor(() => expect(again().disabled).toBe(false));
+  expect(screen.getByText("couldn't reach the download", { exact: false })).toBeTruthy();
+  expect(screen.queryByText("Bridge couldn't confirm the workspace stopped", { exact: false })).toBeNull();
 });
 
 test('an unfinished fresh workspace is what This computer waits on, in the list and the shell', async () => {

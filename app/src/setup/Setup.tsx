@@ -100,6 +100,8 @@ export default function Setup({ ref, onOpenExample, onOpenAgent, onStatus, onMod
   const [freshReply, setFreshReply] = useState<FreshShown>();
   // A reply that couldn't be read: native's status settles it, by a change from what it showed before the action.
   const freshWatch = useRef<{ before?: string; sawReplacing: boolean }>(undefined);
+  // A reply (or its loss) no status read has followed yet: the status in hand predates the action.
+  const [freshAwaiting, setFreshAwaiting] = useState(false);
   // While Start a fresh workspace replaces the workspace, native holds the workspace's lock: that busy is this action's own.
   const freshReplacing = freshWorking || (status?.workspaceFresh ?? freshReply)?.state === 'replacing';
   const upgrading = upgradeBusy || !!upgrade?.busy && !!upgrade.canCancel && !upgradeObservation.pending;
@@ -278,7 +280,7 @@ export default function Setup({ ref, onOpenExample, onOpenAgent, onStatus, onMod
         }
         workspaceReplaced.current ||= !!result.status.workspaceReplaced;
         if (workspaceReplaced.current) result.status.workspaceReplaced = true;
-        setStatus(result.status); setError(undefined);
+        setStatus(result.status); setError(undefined); setFreshAwaiting(false);
       }
       else {
         // An unreadable observation pauses actions, not an already admitted connection.
@@ -489,9 +491,11 @@ export default function Setup({ ref, onOpenExample, onOpenAgent, onStatus, onMod
     else timer.current = setTimeout(() => setCheck(value => value + 1), 1000);
   }
 
-  const changing = sending || upgradeBusy || !!upgrade?.busy || upgradeObservation.pending || freshWorking;
-  // An unconfirmed reply stays in view until native's status shows what happened.
-  const freshStatus = freshReply?.state === 'unconfirmed' ? freshReply : status?.workspaceFresh ?? freshReply;
+  const changing = sending || upgradeBusy || !!upgrade?.busy || upgradeObservation.pending || freshWorking || freshAwaiting;
+  // An unconfirmed reply stays in view until native's status shows what happened, and any reply until the next status
+  // read: the status in hand predates it. Not a busy refusal: native keeps the status that says what is happening.
+  const replyFirst = freshReply?.state === 'unconfirmed' || freshAwaiting && !(freshReply?.state === 'refused' && freshReply.reason === 'busy');
+  const freshStatus = replyFirst ? freshReply : status?.workspaceFresh ?? freshReply;
   const shownKey = freshKey(freshStatus);
   const freshShown = freshStatus && shownKey !== freshDismissed ? freshStatus : undefined;
   // Native says when the action can't start (a workspace update's history); then it isn't offered.
@@ -520,7 +524,7 @@ export default function Setup({ ref, onOpenExample, onOpenAgent, onStatus, onMod
     mutation.current = false;
     if (!mounted.current) return;
     onWorkspaceAction?.(false);
-    setFreshWorking(false); setFreshReply(result ?? { state: 'unconfirmed' });
+    setFreshWorking(false); setFreshReply(result ?? { state: 'unconfirmed' }); setFreshAwaiting(true);
     // A lost reply is not a refusal: the replacement may have run. The status reads that follow settle it.
     if (!result) freshWatch.current = { before, sawReplacing: false };
     else if (result.state === 'replaced') replacedWorkspace(result.transaction);
