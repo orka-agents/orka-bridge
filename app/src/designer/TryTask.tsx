@@ -185,8 +185,9 @@ export default function TryTask({ documentId, agentName, model, modelProblem, bl
     : snapshot?.state === 'observationLost' && snapshot.error === 'accessLost' ? chatErrors.accessLost
     : snapshot ? states[snapshot.state] : 'Opening Try a task…';
   const routine = !status || status === states.ready || status === states.contextUnavailable && (!snapshot?.error || clusterErrors.includes(snapshot.error));
-  const canStop = !!snapshot && snapshot.state !== 'ready' && snapshot.state !== 'contextUnavailable';
-  const canReconnect = !!snapshot && snapshot.state !== 'contextUnavailable' && !snapshot.busy && (!snapshot.canSend || !!pending.current?.uncertain);
+  // A stranded task's lost access can only refuse again, so neither recovery is offered for it.
+  const canStop = !!snapshot && !stranded && snapshot.state !== 'ready' && snapshot.state !== 'contextUnavailable';
+  const canReconnect = !!snapshot && !stranded && snapshot.state !== 'contextUnavailable' && !snapshot.busy && (!snapshot.canSend || !!pending.current?.uncertain);
   const snapshotError = snapshot?.state === 'ready' && snapshot.error === 'connection'
     ? place ? `${place.name} could not be reached. Check Clusters, then try running the task again.` : localConnection
     : snapshot ? snapshotErrorMessage(snapshot) : undefined;

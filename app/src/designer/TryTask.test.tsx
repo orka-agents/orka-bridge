@@ -136,6 +136,9 @@ test('a cluster task held on access that can no longer authenticate offers a new
   renew = () => (snapshot = { ...snapshot, state: 'ready', canSend: true, error: null, keptOnCluster: true });
   send = () => (snapshot = { ...snapshot, state: 'preparing', busy: true, canSend: false });
   render(<TryTask documentId={id} agentName="web-reader" place={place} />); await settle();
+  // Stop and Reconnect would reuse the lost access, so neither is offered.
+  expect(screen.queryByRole('button', { name: 'Stop' })).toBeNull();
+  expect(screen.queryByRole('button', { name: 'Reconnect' })).toBeNull();
   fireEvent.change(field(), { target: { value: 'Next' } });
   expect(runButton().hasAttribute('disabled')).toBe(false);
   expect(screen.getByText('A new task starts fresh. The last one stays on team-dev and may still be running there.')).toBeTruthy();
