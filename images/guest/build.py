@@ -221,6 +221,15 @@ def customize_commands(packages, architecture):
     return commands
 
 
+def trim_free_space(raw, root):
+    """Discard the root filesystem's free blocks so deleted package files and old initrds do not ship.
+
+    Assembly writes and deletes files (the uploaded packages, the base's documentation, replaced
+    initrds); their blocks stay in the raw disk until discarded. fstrim punches them out of the raw
+    file, so qemu-img and the package's compressor see holes instead of stale bytes."""
+    run(["guestfish", "--", "add-drive", raw, "format:raw", "discard:enable", ":", "run", ":", "mount", root, "/", ":", "fstrim", "/"])
+
+
 def build(lock, out, *, source):
     out = out.absolute()
     inputs = verify_os_inputs(lock, source=source)
@@ -280,6 +289,7 @@ def build(lock, out, *, source):
         run(["virt-customize", "--no-network", "--format", "raw", "-a", raw, "--commands-from-file", commands])
     efi = "BOOTAA64.EFI" if lock["architecture"] == "arm64" else "BOOTX64.EFI"
     require(run(["guestfish", "--ro", "-a", raw, "-i", "is-file", "/boot/efi/EFI/BOOT/" + efi]) == "true", "missing removable EFI loader")
+    trim_free_space(raw, new_root)
     payload = raw
     if lock["architecture"] == "amd64":
         payload = out / "os.qcow2"

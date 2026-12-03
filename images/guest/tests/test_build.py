@@ -280,6 +280,14 @@ class BuildTests(unittest.TestCase):
         self.assertIn("--removable --no-nvram", joined)
         self.assertNotIn("kind create", joined)
 
+    def test_free_space_is_discarded_on_the_root_filesystem(self):
+        with patch.object(self.api, "run") as run:
+            self.api.trim_free_space(Path("/build/os.raw"), "/dev/sda3")
+        argv = [str(a) for a in run.call_args.args[0]]
+        self.assertEqual(["guestfish", "--", "add-drive", "/build/os.raw", "format:raw", "discard:enable"], argv[:6])
+        self.assertEqual(["mount", "/dev/sda3", "/", ":", "fstrim", "/"], argv[-6:])
+        self.assertNotIn("--ro", argv)
+
     def test_only_unrun_container_tools_are_excluded(self):
         excludes = (Path(self.api.__file__).with_name("rootfs") / "dpkg-excludes").read_text()
         rules = [line for line in excludes.splitlines() if line and not line.startswith("#")]

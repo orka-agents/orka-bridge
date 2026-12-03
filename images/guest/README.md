@@ -186,6 +186,9 @@ not a pre-created cluster. AMD64 output is standalone GPT QCOW2; ARM64 output is
 GPT raw. The OS has 16 GiB virtual capacity. A separate descriptor requests a new
 32 GiB state disk, not a distributed initialized filesystem. Actual file and
 allocated sizes are recorded in `build.json` and differ from virtual capacity.
+Before conversion, assembly runs `fstrim` on the root filesystem through guestfish
+with discard enabled, so the blocks of files it wrote and deleted (uploaded packages,
+removed documentation, replaced initrds) become holes rather than shipped bytes.
 
 Nothing in the guest reads manual pages, info pages or message translations: it
 has no login or SSH, the lifecycle runs its commands with `LANG=C.UTF-8`, and a
