@@ -20,8 +20,11 @@ export const digestSources: ReadonlySet<string> = new Set([...digest.matchAll(/^
 const object = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);
 const keys = (value: Record<string, unknown>, required: string[], optional: string[] = []) =>
   required.every(key => Object.hasOwn(value, key)) && Object.keys(value).every(key => required.includes(key) || optional.includes(key));
+// Control characters other than tab and line breaks, and the invisible and bidirectional formatting characters that
+// can make the text a card shows differ from the text it sends or saves, as the saved job's screen marks them.
+const unsafe = /(?![\t\n\r])[\p{Cc}\u061c\u200b-\u200f\u202a-\u202e\u2060-\u2064\u2066-\u2069\ufeff]/u;
 const text = (value: unknown, max: number, lines = true): value is string =>
-  typeof value === 'string' && value.trim().length > 0 && value.length <= max && (lines || !/[\r\n]/.test(value));
+  typeof value === 'string' && value.trim().length > 0 && value.length <= max && !unsafe.test(value) && (lines || !/[\r\n]/.test(value));
 
 export function validCard(value: unknown): value is Card {
   if (!object(value)) return false;
