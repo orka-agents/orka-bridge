@@ -249,7 +249,7 @@ async fn renewal_stops_once_the_access_is_dropped() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_replaced_token_stays_guarded_until_its_recorded_expiry_and_only_a_few_are_kept() {
+async fn a_replaced_token_stays_guarded_until_its_recorded_expiry() {
     let api = FakeApi::new(Duration::from_secs(600));
     let bearer = Bearer::minted(first(Duration::from_secs(600)), api.clone());
     assert_eq!(bearer.echo_guard(), ["t1"]);
@@ -265,10 +265,48 @@ async fn a_replaced_token_stays_guarded_until_its_recorded_expiry_and_only_a_few
     );
     tokio::time::advance(Duration::from_secs(1)).await;
     assert_eq!(bearer.echo_guard(), ["t2"], "t1 is past its expiry");
-    // Rejections renew at once, each replaced token still unexpired: only the newest few are kept.
-    for used in ["t2", "t3", "t4", "t5", "t6"] {
+}
+
+#[tokio::test(start_paused = true)]
+async fn every_unexpired_replaced_token_stays_guarded_through_many_renewals() {
+    let api = FakeApi::new(Duration::from_secs(600));
+    let bearer = Bearer::minted(first(Duration::from_secs(600)), api.clone());
+    // Eight rejections half a minute apart, all inside one token lifetime: every replaced token
+    // is still accepted by the server, so every one stays guarded.
+    for n in 1..=8 {
         tokio::time::advance(REJECTED_AGAIN).await;
-        bearer.rejected(used).await.unwrap();
+        bearer.rejected(&format!("t{n}")).await.unwrap();
     }
-    assert_eq!(bearer.echo_guard(), ["t7", "t3", "t4", "t5", "t6"]);
+    let mut guarded = vec!["t9".to_string()];
+    guarded.extend((1..=8).map(|n| format!("t{n}")));
+    assert_eq!(bearer.echo_guard(), guarded, "more than four, none dropped");
+    // Each is pruned once its own expiry passes, and only then.
+    let t1_expires = Duration::from_secs(600) - REJECTED_AGAIN * 8;
+    tokio::time::advance(t1_expires).await;
+    assert!(
+        !bearer.echo_guard().contains(&"t1".to_string()),
+        "t1 expired"
+    );
+    assert!(bearer.echo_guard().contains(&"t2".to_string()));
+    tokio::time::advance(REJECTED_AGAIN * 8).await;
+    assert_eq!(bearer.echo_guard(), ["t9"], "every replaced token expired");
+    assert!(!bearer.lost());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_renewal_that_would_forget_a_valid_guard_loses_the_access_instead() {
+    let api = FakeApi::new(Duration::from_secs(600));
+    let bearer = Bearer::minted(first(Duration::from_secs(600)), api.clone());
+    {
+        let mut current = bearer.current.lock().unwrap();
+        let until = Instant::now() + Duration::from_secs(600);
+        current.retired = (0..RETIRED_LIMIT)
+            .map(|n| (format!("old{n}"), until))
+            .collect();
+    }
+    assert_eq!(bearer.rejected("t1").await, Err(Lost));
+    assert!(bearer.lost());
+    let guard = bearer.echo_guard();
+    assert_eq!(guard.len(), RETIRED_LIMIT + 1, "no guard was dropped");
+    assert_eq!(guard[0], "t1", "the new token was never adopted");
 }

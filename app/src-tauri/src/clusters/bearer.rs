@@ -41,8 +41,10 @@ const RENEW_MARGIN: Duration = Duration::from_secs(60);
 const RETRY: Duration = Duration::from_secs(15);
 /// A token minted for a rejection and rejected again this soon means renewal cannot help.
 const REJECTED_AGAIN: Duration = Duration::from_secs(30);
-/// Replaced tokens kept for echo detection: renewal comes well before expiry, so few overlap.
-const RETIRED: usize = 4;
+/// A safety bound on replaced tokens still unexpired at once. Renewal comes well before expiry
+/// and a renewal for a rejection is answered at most every `REJECTED_AGAIN`, so a real access
+/// stays far below it; reaching it loses the access rather than forgetting a guard.
+const RETIRED_LIMIT: usize = 256;
 
 struct Current {
     token: String,
@@ -51,8 +53,9 @@ struct Current {
     /// When this token was minted because Orka rejected the previous one.
     after_rejection: Option<Instant>,
     lost: bool,
-    /// Tokens this bearer replaced, each until its recorded expiry: a renewal comes before it, so
-    /// the server may still accept one, and a reply that echoes it is refused like the current one.
+    /// Every token this bearer replaced that has not reached its recorded expiry: a renewal comes
+    /// before it, so the server may still accept one, and a reply that echoes it is refused like
+    /// the current one. Only expired ones are pruned; none still valid is ever dropped.
     retired: Vec<(String, Instant)>,
 }
 pub(crate) struct Bearer {
@@ -203,15 +206,20 @@ impl Bearer {
         // The mint may outlast the token: whether it still works is judged after it.
         let expired = current.expires.is_some_and(|at| now >= at);
         let renewed = match minted {
-            Ok(minted) if !minted.token.is_empty() && minted.expires > now => {
-                let replaced = std::mem::replace(&mut current.token, minted.token);
-                if let Some(until) = current.expires.filter(|until| *until > now) {
-                    if replaced != current.token {
-                        current.retired.retain(|(_, kept)| *kept > now);
-                        current.retired.push((replaced, until));
-                        let over = current.retired.len().saturating_sub(RETIRED);
-                        current.retired.drain(..over);
+            Ok(minted) if !minted.token.is_empty() && minted.expires > now => 'adopt: {
+                current.retired.retain(|(_, kept)| *kept > now);
+                let still_valid = current.expires.filter(|until| *until > now);
+                if let Some(until) = still_valid.filter(|_| current.token != minted.token) {
+                    if current.retired.len() >= RETIRED_LIMIT {
+                        // Guarding the new token would mean forgetting a valid old one: stop
+                        // instead, so nothing more is sent until Use replaces the access.
+                        current.lost = true;
+                        break 'adopt Err(Lost);
                     }
+                    let replaced = std::mem::replace(&mut current.token, minted.token);
+                    current.retired.push((replaced, until));
+                } else {
+                    current.token = minted.token;
                 }
                 current.renew_at = Some(renew_point(now, minted.expires));
                 current.expires = Some(minted.expires);
