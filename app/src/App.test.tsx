@@ -215,7 +215,8 @@ test('Overview fitting Try a task routes to the saved document on This computer'
   await user.click(screen.getByRole('button', { name: 'Overview' }));
   await user.click(screen.getByRole('button', { name: 'Clusters' }));
   await openLocalSetup(user);
-  await user.click(await screen.findByRole('button', { name: 'Connect the AI' }));
+  // The workspace already reports the AI connected, so the card shows it without a new Connect.
+  await waitFor(() => expect(document.querySelector('.setup-model .model-state')?.textContent).toContain('Connected'));
   await user.click(screen.getByRole('button', { name: 'Overview' }));
   const row = await screen.findByRole('article', { name: 'reader' });
   await user.click(within(row).getByRole('button', { name: 'Show places for reader' }));

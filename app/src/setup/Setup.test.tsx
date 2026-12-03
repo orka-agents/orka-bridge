@@ -163,7 +163,7 @@ test.each([null, 'attempted'])('a lost selection reply preserves durable intent 
   else await screen.findByText('Your workspace is ready on this computer.');
   expect(localStorage.getItem('bridge.firstTest.v1')).toBe(previous ?? 'pending');
   expect(ipc.mock.calls.filter(([command]) => command === 'setup_select_local')).toHaveLength(1);
-  expect(ipc.mock.calls.every(([command]) => ['setup_status', 'workspace_upgrade_status', 'setup_requirements', 'setup_example', 'setup_select_local', 'setup_github_cli', 'cluster_places', 'overview_files', 'agents_list', 'agent_creation_root'].includes(command))).toBe(true);
+  expect(ipc.mock.calls.every(([command]) => ['setup_status', 'workspace_upgrade_status', 'setup_requirements', 'setup_example', 'setup_select_local', 'setup_github_cli', 'cluster_places', 'overview_files', 'agents_list', 'agent_creation_root', 'agent_run_status'].includes(command))).toBe(true);
 });
 
 test('browser preview never pretends that native persistence or integration works', async () => {

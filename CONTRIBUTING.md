@@ -90,11 +90,12 @@ These scenarios open states the ordinary walk can't reach. The workspace ones op
 | `noWorkspaceChosen` | The same build reopened after this computer was chosen earlier, with `team-dev` remembered: Bridge opens on Home, not on a setup that can't move | Opens on Home; Clusters → `team-dev` → Use, then Use this cluster |
 | `navTooOld` | The workspace on this computer is too old for the Navigator: the message box and starters are disabled, with Open Designer (and Switch to a cluster connected in this run) | Opens there |
 | `jobSaved` | First run with a job saved from Welcome: the job's setup screen, with the job, Discard job and Continue setup; its three steps say Run your job | Opens there; Continue setup for the three-step progress |
-| `jobReady` | A saved job with the workspace ready and the AI connected: Connect the AI starts the job and its run screen replaces setup, drafting, working on and reviewing it, with Stop the job, until it is reviewed done; Back to workspace leaves the guided first run, and View job result opens the result again | Opens there; Connect the AI |
+| `jobReady` | A saved job with the workspace ready and the AI connected: Connect the AI starts the job and its run screen replaces setup, drafting, working on and reviewing it, with Stop the job, until it is reviewed done; Continue to Bridge leaves the guided first run for Home with the AI still shown as connected, and Clusters → View job result opens the result again | Opens there; Connect the AI |
 | `jobPartly` | As `jobReady`, reviewed as done in part, with what is still missing | As `jobReady` |
 | `jobNotDone` | As `jobReady`, reviewed as not done | As `jobReady` |
 | `jobUnknown` | As `jobReady`, but the answer can't be reviewed: Result unknown, with the answer kept and Run again | As `jobReady` |
 | `jobBusy` | As `jobReady`, while the example's test holds the workspace: the run screen waits for the workspace, then starts the job | As `jobReady` |
+| `jobQuestion` | As `jobReady`, but the job is `Compare two approaches` with no approaches named: the answer asks which two, and the review passes it | As `jobReady` |
 | `jobUnreadable` | A saved job Bridge can't read: Saved job needs attention, with Discard unreadable job | Opens there |
 
 The Navigator answers in every scenario with the AI connected, with scripted replies chosen by the question: a link or checksum gets a task card, "agent" an agent card, "new to Orka" an explanation, and a repo, monitor or charter question an explanation with no card, as Bridge can't set those up yet. It runs on the selected place: in `clusterReady`, choose `team-dev` in the Orka switcher and the Navigator and Try a task run there; in `clusterUnreachable` it shows the can't-reach card.

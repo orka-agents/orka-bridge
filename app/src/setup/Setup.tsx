@@ -21,7 +21,7 @@ import { localUnavailable, unavailableCopy } from './availability';
 import Upgrade, { UpgradeObservation, type UpgradeObservationState } from './Upgrade';
 import { upgradeCall, type UpgradeStatus } from './upgrade-api';
 import './welcome.css';
-import type { RunSnapshot } from '../designer/run-api';
+import { runCall, type RunSnapshot } from '../designer/run-api';
 import FirstPass from './FirstPass';
 import JobRun from './JobRun';
 import { freshCanHelp, workspaceRecovery } from './recovery-info';
@@ -137,7 +137,13 @@ export default function Setup({ ref, onOpenExample, onOpenAgent, onStatus, onMod
   const clearJobResult = useCallback(() => setJobResultReady(false), []);
   useEffect(() => { if (leaveJobRun && active) viewJobResult.current?.focus(); }, [leaveJobRun, active]);
   const [placeRecovery, setPlaceRecovery] = useState<HTMLDivElement | null>(null);
-  const observeModel = useCallback((value: ModelState) => { setModelState(value); if (value === 'connected') setLeaveJobRun(false); onModelState?.(value); }, [onModelState]);
+  // A connection the person just made returns to the saved job's screen. One the card learns from the workspace (after
+  // leaving that screen) leaves the person where they are.
+  const lastModelState = useRef<ModelState>('idle');
+  const observeModel = useCallback((value: ModelState) => {
+    if (value === 'connected' && lastModelState.current === 'connecting') setLeaveJobRun(false);
+    lastModelState.current = value; setModelState(value); onModelState?.(value);
+  }, [onModelState]);
   const [check, setCheck] = useState(0);
   const [setupCheck, setSetupCheck] = useState(0);
   const [seen] = useState(hasSeenWelcome);
@@ -352,6 +358,22 @@ export default function Setup({ ref, onOpenExample, onOpenAgent, onStatus, onMod
   // Model stays mounted from preparing through ready, so it owns its queued state; no Model means no model state.
   const modelMounted = (!status?.workspaceReplaced || upgradeKnown && !!upgrade) && (!upgrade || ['none', 'fresh', 'consumed'].includes(upgrade.state)) && !upgradeBusy && !upgrade?.busy && upgrade?.credential !== 'attention' && upgrade?.credential !== 'eligible' && status?.selected === 'localVm' && (status.localVm === 'ready' || (!status.workspaceReplaced && canQueueModel(status)));
   useEffect(() => { if (!modelMounted) observeModel('idle'); }, [modelMounted, observeModel]);
+  // Each time the AI card mounts it asks the workspace whether the AI is already connected: the card's own memory starts
+  // empty after a saved job's result, a page change or a relaunch, but the connection is kept in the workspace.
+  const modelKey = `${upgrade?.credential === 'transferred' ? 'shared' : 'ordinary'}-${freshGeneration}`;
+  // A saved job that has not run yet waits for the person's own Connect, which is what starts it.
+  const modelEnabled = !!status && modelMounted && status.model === 'available' && !jobRunMode && (!firstJob || jobRunEntered.current);
+  // Read again whenever Clusters is shown, so the card follows the workspace after a disconnect elsewhere.
+  const [workspaceConnected, setWorkspaceConnected] = useState<{ key: string; connected: boolean; model: string | null }>();
+  useEffect(() => {
+    if (!modelEnabled) { setWorkspaceConnected(undefined); return; }
+    if (!active) return;
+    let current = true;
+    void runCall('agent_run_status').then(result => {
+      if (current && result.ok && typeof result.snapshot.modelConnected === 'boolean') setWorkspaceConnected({ key: modelKey, connected: result.snapshot.modelConnected, model: result.snapshot.model ?? null });
+    });
+    return () => { current = false; };
+  }, [modelEnabled, modelKey, active]);
   // Read once, when the setup card's AI choice first shows: whether GitHub CLI can sign the AI in here
   // decides which route it offers first. Until the answer arrives, and if it never does, Copilot stays first.
   const [cli, setCli] = useState<GithubCli>('unknown');
@@ -554,7 +576,7 @@ export default function Setup({ ref, onOpenExample, onOpenAgent, onStatus, onMod
       {/* A saved job's heading is already its stage; the job itself sits under it, with its own way out. */}
       {view === 'local' && !firstJob && !workspace && !twoCards && selected && !presentation.done && <p className="muted">{localStage}</p>}
       {view === 'local' && firstJob && <div className="first-job-summary"><p><b>Job</b><span>{firstJob.prompt}</span></p>{leaveJobRun && <Button ref={viewJobResult} type="button" kind="primary" onClick={() => setLeaveJobRun(false)}>View job result</Button>}<Button type="button" kind="quiet" disabled={discardingJob || sending || leaveJobRun} onClick={() => { void discardJob(); }}>{discardingJob ? 'Discarding…' : 'Discard job'}</Button>
-        <p className="muted first-job-notice">Connecting AI also starts this saved job and sends its text to the selected provider for the run and review.</p>{jobError && <p role="alert">{jobError}</p>}</div>}
+        {modelState !== 'connected' && <p className="muted first-job-notice">Connecting AI also starts this saved job and sends its text to the selected provider for the run and review.</p>}{jobError && <p role="alert">{jobError}</p>}</div>}
       {view === 'places' && <p className="muted">Choose where agents run</p>}
       {view === 'places' && <Button type="button" kind={noClusters && !localNext ? 'primary' : 'secondary'} onClick={() => chooseCluster()}>Add a cluster</Button>}
     </div>
@@ -609,7 +631,7 @@ export default function Setup({ ref, onOpenExample, onOpenAgent, onStatus, onMod
           <Button type="button" kind="secondary" disabled>Use saved connection</Button>
           <p className="muted">Start the workspace before changing its saved connection</p>
         </> : <p className="muted">{freshUnfinished ? 'Connect the AI again once the fresh workspace is finished.' : status && (['cancelled', 'closed'].includes(status.localVm) || workspaceExited(status)) ? 'Start the workspace before connecting the AI.' : 'Waiting for the workspace to start.'}</p>}</section>}
-        {status && modelMounted && <div className="setup-model-slot" hidden={workspace && status.localVm !== 'ready'}><Model key={`${upgrade?.credential === 'transferred' ? 'shared' : 'ordinary'}-${freshGeneration}`} diagnostic={status.localVmError} helpLines={freshLines} onFreshWorkspace={askFresh} freshBlocked={freshBlocked} sharedConnection={upgrade?.credential === 'transferred'} title={workspace ? 'AI' : undefined} inline={!workspace && !twoCards && !status.workspaceReplaced && canQueueModel(status)} setupCard={!workspace} githubCli={workspace ? undefined : cli} connectStep={firstJob ? 2 : 3} changeRequest={providerChange} onPlaceCard={view === 'places'} recoveryTarget={view === 'places' ? placeRecovery : null} enabled={status.model === 'available'} queueable={!status.workspaceReplaced && canQueueModel(status)} paused={!!error || changing} away={cluster} primary={status.localVm === 'ready'} onConnectRequest={() => { chooseComputer(); if (view === 'places') setPanel('local'); }} onState={observeModel} onSettled={() => setCheck(value => value + 1)} /></div>}
+        {status && modelMounted && <div className="setup-model-slot" hidden={workspace && status.localVm !== 'ready'}><Model key={modelKey} workspaceConnected={workspaceConnected?.key === modelKey ? workspaceConnected : undefined} diagnostic={status.localVmError} helpLines={freshLines} onFreshWorkspace={askFresh} freshBlocked={freshBlocked} sharedConnection={upgrade?.credential === 'transferred'} title={workspace ? 'AI' : undefined} inline={!workspace && !twoCards && !status.workspaceReplaced && canQueueModel(status)} setupCard={!workspace} githubCli={workspace ? undefined : cli} connectStep={firstJob ? 2 : 3} changeRequest={providerChange} onPlaceCard={view === 'places'} recoveryTarget={view === 'places' ? placeRecovery : null} enabled={status.model === 'available'} queueable={!status.workspaceReplaced && canQueueModel(status)} paused={!!error || changing} away={cluster} primary={status.localVm === 'ready'} onConnectRequest={() => { chooseComputer(); if (view === 'places') setPanel('local'); }} onState={observeModel} onSettled={() => setCheck(value => value + 1)} /></div>}
         {!workspace && !twoCards && selected && !firstJob && status && status.localVm !== 'ready' && status.localVm !== 'failed' && <Meet guided={guided} onRead={openExample} onName={onExampleName} />}
         </div>
       </div>

@@ -32,8 +32,8 @@ function preflightStep(error: ModelFailure, hasSignIn: boolean): { summary: stri
 // `onFreshWorkspace` asks for Start a fresh workspace, the way out when the workspace refuses cleanup;
 // `freshBlocked` is native's reason it can't start, and then the card keeps its own retry instead.
 // `githubCli` is what GitHub CLI's configuration says on this computer: without a usable CLI the setup card offers the key first.
-export default function Model({ title = 'Connect the AI', enabled, queueable = false, paused = false, away = false, primary = true, changeRequest = 0, sharedConnection = false, recoveryTarget, choiceTarget, inline = false, onPlaceCard = false, setupCard = false, connectStep = 3, diagnostic, helpLines, onState, onSettled, onConnectRequest, onFreshWorkspace, freshBlocked, githubCli }: {
-  sharedConnection?: boolean; githubCli?: GithubCli; title?: string; choiceTarget?: HTMLElement | null; inline?: boolean; setupCard?: boolean; connectStep?: number; diagnostic?: string | null; helpLines?: string[]; onFreshWorkspace?: () => void; freshBlocked?: FreshRefusal;
+export default function Model({ title = 'Connect the AI', enabled, queueable = false, paused = false, away = false, primary = true, changeRequest = 0, sharedConnection = false, workspaceConnected, recoveryTarget, choiceTarget, inline = false, onPlaceCard = false, setupCard = false, connectStep = 3, diagnostic, helpLines, onState, onSettled, onConnectRequest, onFreshWorkspace, freshBlocked, githubCli }: {
+  sharedConnection?: boolean; workspaceConnected?: { connected: boolean; model: string | null }; githubCli?: GithubCli; title?: string; choiceTarget?: HTMLElement | null; inline?: boolean; setupCard?: boolean; connectStep?: number; diagnostic?: string | null; helpLines?: string[]; onFreshWorkspace?: () => void; freshBlocked?: FreshRefusal;
   enabled: boolean; queueable?: boolean; paused?: boolean; away?: boolean; primary?: boolean; changeRequest?: number; recoveryTarget?: HTMLElement | null; onPlaceCard?: boolean; onState?: (state: ModelState) => void; onSettled?: () => void; onConnectRequest?: () => void;
 }) {
   // In-memory consent only. It never carries a credential and is consumed once.
@@ -120,6 +120,18 @@ export default function Model({ title = 'Connect the AI', enabled, queueable = f
     if (!enabled) { setBusy(undefined); setConnected(false); setRemoved(false); setError(undefined); setRecovery(undefined); setConfirmReset(false); }
     return () => { epoch.current++; };
   }, [enabled]);
+  // The connection lives in the workspace, not in this card. A card that mounts after it was made (after a saved job's
+  // result or a relaunch) takes the workspace's own answer, so it never asks for a connection that is already there.
+  // It only fills in a card nothing has happened on yet, and a connection it learned this way goes when the workspace
+  // later says the AI is not connected.
+  const learned = useRef(false);
+  useEffect(() => {
+    if (!enabled || !workspaceConnected) return;
+    if (workspaceConnected.connected) {
+      if (attempted || connected || busy || error || queued) return;
+      learned.current = true; setConnected(true); setAttempted(true);
+    } else if (learned.current && !busy) { learned.current = false; setConnected(false); setAttempted(false); }
+  }, [enabled, workspaceConnected]);
   useEffect(() => {
     onState?.(!enabled ? error && failedAction === 'connect' ? 'failed' : queued ? checking ? 'checking' : catalog ? 'checked' : 'queued' : 'idle' : busy === 'connect' ? 'connecting' : busy === 'remove' ? 'removing' : busy === 'reset' ? 'resetting' : ready ? 'connected' : error ? failedAction === 'reset' ? 'resetFailed' : failedAction === 'remove' || error.category === 'modelKeyCleanup' ? 'removalFailed' : 'failed' : queued ? 'queued' : 'idle');
   }, [enabled, busy, ready, error, queued, failedAction, onState, checking, catalog]);
@@ -179,6 +191,7 @@ export default function Model({ title = 'Connect the AI', enabled, queueable = f
     (target ?? heading.current)?.focus();
   });
   async function perform(action: 'connect' | 'remove' | 'reset', chosen = model) {
+    learned.current = false;
     if (!enabled || paused || active.current || (action === 'connect' && ready)) return;
     if ((action === 'remove' || action === 'reset') && sharedConnection) return;
     if (action === 'reset' && !recovery) return;
@@ -469,6 +482,7 @@ export default function Model({ title = 'Connect the AI', enabled, queueable = f
       {providerReason && providerReason !== actionReason && <p className="muted">{providerReason}</p>}</>
         : !setupFailure && choiceDetail}
     </>}
+    {ready && !connection && workspaceConnected?.connected && workspaceConnected.model && <p>Model: <code>{workspaceConnected.model}</code></p>}
     {ready && connection && <>
       <p>{connection.kind === 'key' ? `${companies[connection.vendor].name} with your API key` : 'GitHub Copilot'} · <code>{connection.model}</code></p>
       {connection.kind === 'copilot' && <p className="muted">Saved GitHub sign-in: {connection.account ?? 'account unavailable'}</p>}
