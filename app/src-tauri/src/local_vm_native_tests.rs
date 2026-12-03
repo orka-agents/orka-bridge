@@ -1293,6 +1293,44 @@ fn engine_failure(error: RuntimeError) -> WorkspaceFailure {
     );
     WorkspaceFailure::from_error(&error, WorkspaceOperation::Start)
 }
+#[cfg(unix)]
+#[test]
+fn a_missing_or_non_executable_mac_helper_is_an_incomplete_engine() {
+    use crate::runtime::apple_input::helper_path;
+    use std::os::unix::fs::PermissionsExt;
+    let temp = tempfile::tempdir().unwrap();
+    let native = temp.path().join("native");
+    let helper = native.join("BridgeVM");
+    let incomplete = |expected: Option<bool>| {
+        assert_eq!(complete(helper_path(temp.path())), expected);
+        let failure = engine_failure(helper_path(temp.path()).unwrap_err());
+        assert_eq!(failure.operation, WorkspaceOperation::Begin);
+        assert_eq!(failure.cause, WorkspaceCause::EngineMissing);
+    };
+    incomplete(Some(false)); // No native folder.
+    fs::write(&native, b"").unwrap();
+    incomplete(Some(false)); // `native` is not a folder.
+    fs::remove_file(&native).unwrap();
+    fs::create_dir_all(helper.join("dir")).unwrap();
+    incomplete(Some(false)); // The helper is a folder.
+    fs::remove_dir_all(&helper).unwrap();
+    fs::write(&helper, b"#!/bin/sh\n").unwrap();
+    fs::set_permissions(&helper, fs::Permissions::from_mode(0o600)).unwrap();
+    incomplete(Some(false)); // Not executable.
+    fs::set_permissions(&helper, fs::Permissions::from_mode(0o700)).unwrap();
+    assert_eq!(helper_path(temp.path()).unwrap(), helper);
+    assert_eq!(complete(helper_path(temp.path())), Some(true));
+    // Denied access is not an incomplete engine: its cause is kept and the fact stays unknown.
+    fs::set_permissions(&native, fs::Permissions::from_mode(0o000)).unwrap();
+    let denied = helper_path(temp.path());
+    fs::set_permissions(&native, fs::Permissions::from_mode(0o700)).unwrap();
+    let denied = denied.unwrap_err();
+    assert!(
+        matches!(&denied, RuntimeError::Io(e) if e.kind() == std::io::ErrorKind::PermissionDenied),
+        "{denied:?}"
+    );
+    assert_eq!(complete::<()>(Err(denied)), None);
+}
 #[test]
 fn a_missing_vm_engine_folder_is_reported_as_an_incomplete_engine() {
     let temp = tempfile::tempdir().unwrap();
