@@ -280,6 +280,24 @@ class BuildTests(unittest.TestCase):
         self.assertIn("--removable --no-nvram", joined)
         self.assertNotIn("kind create", joined)
 
+    def test_unused_base_packages_are_purged_before_the_initramfs_is_built(self):
+        purged = self.api.UNUSED_PACKAGES
+        self.assertEqual(sorted(set(purged)), list(purged))
+        for kept in ("docker.io", "containerd", "runc", "tini", "jq", "python3", "python3-minimal", "python3.11",
+                     "systemd", "udev", "iptables", "apparmor", "kmod", "util-linux", "e2fsprogs", "initramfs-tools",
+                     "grub-common", "grub-efi-amd64-bin", "grub-efi-arm64-bin", "dpkg", "apt", "ca-certificates"):
+            self.assertNotIn(kept, purged)
+        for architecture in ("amd64", "arm64"):
+            with self.subTest(architecture=architecture):
+                commands = self.api.customize_commands([self.root / "docker.deb"], architecture)
+                purge = commands.index("run-command DEBIAN_FRONTEND=noninteractive SUDO_FORCE_REMOVE=yes dpkg --purge " + " ".join(purged))
+                install = next(i for i, c in enumerate(commands) if "dpkg --force-confold -i" in c)
+                # Purged under the same policy-rc.d as the install, so no maintainer script starts or stops a service.
+                self.assertLess(install, purge)
+                self.assertLess(purge, next(i for i, c in enumerate(commands) if "rm /usr/sbin/policy-rc.d" in c))
+                self.assertLess(purge, next(i for i, c in enumerate(commands) if "update-initramfs" in c))
+                self.assertNotIn(" --force", commands[purge])
+
     def test_free_space_is_discarded_on_the_root_filesystem(self):
         with patch.object(self.api, "run") as run:
             self.api.trim_free_space(Path("/build/os.raw"), "/dev/sda3")

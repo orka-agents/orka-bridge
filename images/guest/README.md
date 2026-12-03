@@ -196,8 +196,15 @@ missing translation only falls back to the untranslated message. The
 staged `/etc/dpkg/dpkg.cfg.d/bridge-excludes` keeps `/usr/share/man`,
 `/usr/share/info` and `/usr/share/locale/*/LC_MESSAGES/*.mo` out of the selected
 packages, and assembly removes the base's copies of the same paths before
-regenerating the initramfs. `/usr/share/doc`, including every copyright file, and
-`locale.alias` stay.
+regenerating the initramfs. `/usr/share/doc`, including every copyright file, stays.
+
+Assembly also purges the base image's packages that nothing in the guest runs
+(`UNUSED_PACKAGES` in `build.py`): editors, manual tooling, `locales` (C.UTF-8
+comes with libc), cloud-init with its Python libraries, netplan and `dhclient`
+(systemd-networkd configures the link), SSH, `sudo`, fetchers, and debugging and
+bug-reporting tools. The guest's Python lifecycle uses only the standard library.
+The purge runs under the install's `policy-rc.d`, before the initramfs is rebuilt,
+and without `--force`, so dpkg refuses it if any remaining package depends on one.
 
 The same file keeps out the selected packages' executables that nothing in the guest
 runs: libnetwork's `dnet` and `ovrouter` test tools from `docker.io`, and the host
