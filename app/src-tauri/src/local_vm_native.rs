@@ -468,15 +468,19 @@ fn engine_complete(root: PathBuf, pin: &FilePin) -> Option<bool> {
         Err(_) => None,
     }
 }
+/// Reading the saved record is still before any stage; `verifying` is called only once it
+/// has opened, as checking its image begins.
 fn reopen(
     root: &Path,
     source: &mut image::ImageSource,
+    verifying: impl FnOnce(),
 ) -> Result<Option<(Journal, Arc<InstalledImageSet>)>, RuntimeError> {
     match fs::symlink_metadata(root) {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(error) => Err(error.into()),
         Ok(_) => {
             let journal = Journal::open(root)?;
+            verifying();
             let image = image::open_selected(source, &journal)?;
             Ok(Some((journal, image)))
         }

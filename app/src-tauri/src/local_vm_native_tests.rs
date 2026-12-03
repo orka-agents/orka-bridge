@@ -1357,12 +1357,12 @@ fn reopen_never_creates_or_repairs_missing_or_incomplete_installations() {
     let root = temp.path().join("local-vm-v1");
     let (_fixture, profile, _) = release_image_tests::profile();
     let mut source = release_image_tests::source(profile);
-    assert!(reopen(&root, &mut source).unwrap().is_none());
+    assert!(reopen(&root, &mut source, || {}).unwrap().is_none());
     assert!(!root.exists());
     let journal = Journal::create(&root, BackendKind::Qemu, b"pc-q35-11.0".to_vec()).unwrap();
     drop(journal);
     let before = fs::read(root.join("record.json")).unwrap();
-    assert!(reopen(&root, &mut source).is_err());
+    assert!(reopen(&root, &mut source, || {}).is_err());
     assert_eq!(fs::read(root.join("record.json")).unwrap(), before);
     assert_eq!(fs::metadata(root.join("state.disk")).unwrap().len(), 0);
     assert!(!root.join("image-binding.json").exists());
@@ -1900,6 +1900,51 @@ mod release_image_tests {
                 ));
             }
             assert!(!temp.path().join("cache").exists());
+        }
+    }
+
+    #[test]
+    fn an_unreadable_saved_record_fails_before_verification_begins() {
+        let (temp, profile, _) = profile();
+        let root = temp.path().join("install");
+        let runtime = runtime();
+        let (_stop, closed) = watch::channel(false);
+        drop(Journal::create(&root, BackendKind::Qemu, vec![1]).unwrap());
+        // Intact record: opening it begins verification, whatever the image check finds.
+        // Malformed, then missing: no stage has begun, so neither claims Checking cluster files.
+        for (record, verified) in [(None, true), (Some(&b"{"[..]), false), (None, false)] {
+            match record {
+                Some(bytes) => fs::write(root.join("record.json"), bytes).unwrap(),
+                None if !verified => fs::remove_file(root.join("record.json")).unwrap(),
+                None => {}
+            }
+            let events = std::sync::Mutex::new(Vec::new());
+            let mut custody = JournalCustody(None);
+            let error = prepare_installation(
+                &source(profile.clone()),
+                &root,
+                &temp.path().join("cache"),
+                &mut custody,
+                closed.clone(),
+                |event| events.lock().unwrap().push(format!("{event:?}")),
+                || panic!("a retained installation is never recreated"),
+                runtime.handle(),
+            )
+            .err()
+            .unwrap();
+            assert_eq!(
+                events
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .any(|e| e.contains("Verifying")),
+                verified
+            );
+            if !verified {
+                let failure = WorkspaceFailure::from_error(&error, WorkspaceOperation::Begin);
+                assert_eq!(failure.operation, WorkspaceOperation::Begin, "{error:?}");
+            }
+            assert!(custody.0.is_none());
         }
     }
 
