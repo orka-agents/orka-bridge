@@ -787,3 +787,10 @@ test('Home says conversations are kept only while Bridge is open', () => {
   home();
   expect(screen.getByText('Conversations are kept only while Bridge is open.')).toBeTruthy();
 });
+
+test('the Navigator\'s Thinking icon turns while it works and stays still with reduced motion', () => {
+  const css = readFileSync('src/home/home.css', 'utf8');
+  expect(css).toContain('.nav-thinking .status-icon { transform-box: fill-box; transform-origin: center; animation: nav-thinking-turn 1.6s linear infinite; }');
+  expect(css).toContain('@keyframes nav-thinking-turn { to { transform: rotate(1turn); } }');
+  expect(css).toContain('@media (prefers-reduced-motion: reduce) { .nav-thinking .status-icon { animation: none; } }');
+});
