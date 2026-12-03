@@ -260,7 +260,8 @@ export default function Setup({ ref, onOpenExample, onOpenAgent, onStatus, onMod
       if (result.ok) {
         // A fresh workspace (also one native finished at launch) is a new first setup: its first test runs again, once.
         const fresh = result.status.workspaceFresh;
-        if (fresh?.state === 'replaced' && rearmFirstTestForFresh(fresh.transaction)) {
+        const savedJob = !!result.status.firstJob || !!result.status.firstJobUnreadable;
+        if (fresh?.state === 'replaced' && rearmFirstTestForFresh(fresh.transaction, savedJob)) {
           returningSession.current = false;
           if (!initialStatus.current) setWorkspace(false);
         }
@@ -269,7 +270,7 @@ export default function Setup({ ref, onOpenExample, onOpenAgent, onStatus, onMod
           if (fresh.state === 'replacing') { watch.sawReplacing = true; setFreshReply(undefined); }
           else if (watch.sawReplacing || freshKey(fresh) !== watch.before) {
             freshWatch.current = undefined; setFreshReply(undefined);
-            if (fresh.state === 'replaced') replacedWorkspace(fresh.transaction);
+            if (fresh.state === 'replaced') replacedWorkspace(fresh.transaction, savedJob);
           }
         }
         if (initialStatus.current) {
@@ -527,14 +528,15 @@ export default function Setup({ ref, onOpenExample, onOpenAgent, onStatus, onMod
     setFreshWorking(false); setFreshReply(result ?? { state: 'unconfirmed' }); setFreshAwaiting(true);
     // A lost reply is not a refusal: the replacement may have run. The status reads that follow settle it.
     if (!result) freshWatch.current = { before, sawReplacing: false };
-    else if (result.state === 'replaced') replacedWorkspace(result.transaction);
+    else if (result.state === 'replaced') replacedWorkspace(result.transaction, pendingJob);
     setCheck(value => value + 1);
   }
   // The new workspace sets up as on a new computer: the ordinary first-setup screen, its AI card ready to connect.
-  function replacedWorkspace(transaction: string) {
+  function replacedWorkspace(transaction: string, savedJob: boolean) {
     setWorkspace(false); setRetriedFailure(undefined); setFreshGeneration(value => value + 1);
-    // A new workspace runs its first test automatically again, once the AI is connected; once per replacement.
-    if (!rearmFirstTestForFresh(transaction)) rearmFirstTest();
+    // A new workspace runs its first test automatically again, once the AI is connected; once per replacement. Not
+    // while a saved job is set up: armed then, the sample would run if the job were later discarded.
+    if (!rearmFirstTestForFresh(transaction, savedJob) && !savedJob) rearmFirstTest();
   }
   const upgradePanel = upgrade && upgrade.state !== 'none' ? <Upgrade status={upgrade} savedConnectionInAiCard={workspace} ordinaryRestartEpoch={ordinaryRestartEpoch.current} observation={upgradeObservation} canUseCredential={status?.localVm === 'ready' || upgrade.state === 'consumed'} disabled={sending || (!!status && pending(status.localVm)) || !!error || !upgradeKnown} onBusy={upgradeAction} onChange={value => { observeUpgrade(value); setCheck(check => check + 1); }} onCheck={() => { void checkWorkspace(); }} /> : undefined;
   const continueAction = <Button type="button" kind="primary" aria-describedby={location === 'local' && requirements ? 'preflight-reason' : undefined} disabled={busy || !status || !!error || (location === 'local' && (changing || !ordinaryRecovery || status.localVm !== 'notIntegrated' && requirements !== null && preflightBlocked))} onClick={() => { if (location === 'cluster') chooseCluster(); else void chooseLocal(); }}>Continue</Button>;

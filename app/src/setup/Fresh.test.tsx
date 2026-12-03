@@ -487,6 +487,21 @@ test('a fresh workspace finished at launch re-arms the first test once for its t
   expect(localStorage.getItem('bridge.firstTest.v1')).toBe('attempted');
 });
 
+test('a fresh workspace replaced while a saved job is set up does not arm the bundled sample, then or once the job is gone', async () => {
+  const firstJob = { id: '12345678-1234-4abc-8def-123456789abc', prompt: 'Summarize the release notes', phase: 'setup' as const };
+  status = { selected: 'localVm', localVm: 'preparing', model: 'locked', modelSupported: true, firstJob, workspaceFresh: { state: 'replaced', transaction, ai: 'removed', reclaimable: [], cleaning: false } };
+  render(<App />);
+  await waitFor(() => expect(calls('setup_status').length).toBeGreaterThan(0));
+  await act(async () => { await new Promise(resolve => setTimeout(resolve, 50)); });
+  // The replacement is recorded, so it never re-arms later, but the saved job keeps the sample from running.
+  expect(localStorage.getItem('bridge.firstTest.freshTransaction.v1')).toBe(transaction);
+  expect(localStorage.getItem('bridge.firstTest.v1')).toBe('attempted');
+  // The job is discarded: the same replacement still doesn't arm the sample.
+  await observe({ ...status, firstJob: undefined });
+  await waitFor(() => expect(calls('setup_status').length).toBeGreaterThan(1));
+  expect(localStorage.getItem('bridge.firstTest.v1')).toBe('attempted');
+});
+
 test('folders Bridge did not expect are named, with what to do', async () => {
   const found = ['C:\\Users\\you\\AppData\\Local\\ai.orka.bridge\\local-vm-v1', retired];
   status = { selected: 'localVm', localVm: 'failed', model: 'locked', localVmError: 'Bridge must finish starting a fresh workspace before starting the local cluster.', workspaceFailure: { operation: 'verify', cause: 'unknown', codes: [] }, workspaceFresh: { state: 'conflict', found } };
