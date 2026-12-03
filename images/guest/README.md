@@ -141,8 +141,8 @@ The public manifest records the v2 input identity and lock hash; it does not add
 a separate launcher digest field or claim publication or credential qualification.
 
 These are OCI archives, not Docker-save archives. Do not feed the node archive
-directly to a Docker version that cannot load OCI layout; the later cluster
-installer must consume/convert it locally without changing image identity.
+directly to a Docker version that cannot load OCI layout; offline assembly converts
+it to a Docker-save archive without changing image identity, and ships only that.
 The later guest path must import application archives in node containerd's
 `k8s.io` namespace, prove exact CRI references, and pass native standalone and
 session-bound Tasks with registry egress blocked. This collector does not claim
@@ -321,11 +321,26 @@ six image identities must agree with the input lock. Source bundles use the
 controller context-token enforcement. This does not approve a production release.
 Missing tools or references fail rather than download.
 
-Assembly normalizes the six OCI archive references with the existing collector,
-retaining original manifest/config/layer bytes. The node additionally becomes a
-Docker-save archive, with original config and verified uncompressed layer diffIDs,
-for Docker's classic outer store. The factory contains only the native node,
-controller, AI worker, general-worker, publisher and session-loader payloads.
+Assembly normalizes the five application OCI archive references with the existing
+collector, retaining original manifest/config/layer bytes. The node ships once, as
+`node.docker.tar`: a Docker-save archive with the original config and verified
+uncompressed layer diffIDs, for Docker's classic outer store. Assembly verifies the
+node's selected OCI archive and converts it, but does not copy it into the factory.
+Nothing at boot would read that copy: lifecycle loads `node.docker.tar` into Docker,
+and kmx reads only the node's index, manifest and config files from the bundle and
+compares Docker's loaded image with them. The runtime `inputs.json` names
+`node.docker.tar` both as the `kind-node-docker` tool and as the node component's
+archive, with one hash. Archive paths are not part of the input identity, so a
+journal written by an earlier bundle with the same inputs still matches.
+
+The bundle under `/opt/bridge/bundle` contains exactly `install.json`,
+`inputs.json`, `node.docker.tar`, the chart and kmx images descriptor, `tools/kmx`,
+`tools/kind`, `tools/helm`, `tools/kubectl`, the index, manifest and config files
+of the node and each image, `components/<role>.oci.tar` for the controller, AI
+worker, general-worker, publisher and session-loader, and, for v2 locks, the two
+model archives and any selected model indexes. Every file's hash is recorded in `build.json`.
+The factory contains only the native node, controller, AI worker, general-worker,
+publisher and session-loader payloads.
 Future Vekil/adapter declarations are not shipped or qualified. Test archives,
 model fixtures and initialized clusters are not part of the factory.
 

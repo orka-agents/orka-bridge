@@ -269,8 +269,9 @@ def verified_inputs(lock):
 
 def verified_archives(lock, tools, manifest, components):
     """The archives only the full path loads or imports: the node and every application image."""
+    # The node ships once, as the Docker-save archive that docker load reads.
     checked_file(BUNDLE, tools['kind-node-docker']['path'], tools['kind-node-docker']['sha256'])
-    for name in ['kind-node'] + [r['component'] for r in manifest['images']]:
+    for name in [r['component'] for r in manifest['images']]:
         checked_file(BUNDLE, components[name]['archive'], components[name]['archiveSha256'])
     for component in model_images(lock):
         checked_file(BUNDLE, component['archive'], component['archiveSha256'])

@@ -370,6 +370,21 @@ class LifecycleTests(unittest.TestCase):
             self.assertIn(visible, stream.getvalue())
             self.assertNotIn('secret-', stream.getvalue())
 
+    def test_full_path_hashes_each_shipped_archive_once(self):
+        with patch.object(self.api, 'checked_file', wraps=self.api.checked_file) as checked:
+            self.assertEqual('infrastructure-ready', self.api.bootstrap(self.lock, self.state)['phase'])
+        hashed = [call.args[1] for call in checked.call_args_list if call.args[1].endswith('.tar')]
+        archives = ['node.docker.tar'] + ['components/' + r['component'] + '.oci.tar' for r in self.manifest['images']]
+        self.assertEqual(sorted(archives), sorted(hashed))
+        self.assertFalse((self.bundle / 'components/kind-node.oci.tar').exists())
+        self.assertIn(['docker', 'load', '--input', str(self.bundle / 'node.docker.tar')], [args for args, _ in self.calls])
+
+    def test_altered_node_archive_blocks_before_commands(self):
+        (self.bundle / 'node.docker.tar').write_bytes(b'wrong')
+        with self.assertRaises(ValueError):
+            self.api.bootstrap(self.lock, self.state)
+        self.assertEqual([], self.calls)
+
     def test_altered_archive_blocks_before_commands(self):
         (self.bundle / 'components/controller.oci.tar').write_bytes(b'wrong')
         with self.assertRaises(ValueError):
