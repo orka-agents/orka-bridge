@@ -47,7 +47,23 @@ export function validCard(value: unknown): value is Card {
   }
 }
 
-const block = /^```navigator-card[ \t]*\r?\n([\s\S]*?)\r?\n```[ \t]*$/gm;
+// A block runs from an opener line to the first closing fence line after it. Each opener is followed by one forward
+// search for its fence, and when none is left no later opener can close either, so a reply is scanned once however
+// many unterminated openers it holds.
+const opener = /^```navigator-card[ \t]*\r?\n/gm;
+const fence = /\r?\n```[ \t]*$/gm;
+function cardBlocks(answer: string): { index: number; length: number; body: string }[] {
+  const blocks: { index: number; length: number; body: string }[] = [];
+  opener.lastIndex = 0;
+  for (let open = opener.exec(answer); open; open = opener.exec(answer)) {
+    fence.lastIndex = open.index + open[0].length;
+    const close = fence.exec(answer);
+    if (!close) break;
+    blocks.push({ index: open.index, length: close.index + close[0].length - open.index, body: answer.slice(open.index + open[0].length, close.index) });
+    opener.lastIndex = close.index + close[0].length;
+  }
+  return blocks;
+}
 // The digest pages one `Sources:` line names, when every one is in the bundled digest.
 function citedSources(line: string): string[] | undefined {
   const match = /^Sources?:\s*(.+)$/.exec(line.trim());
@@ -58,17 +74,17 @@ function citedSources(line: string): string[] | undefined {
 export function parseReply(answer: string): Reply {
   let prose = answer.replace(/\r\n/g, '\n');
   let card: Card | undefined;
-  const blocks = [...prose.matchAll(block)];
+  const blocks = cardBlocks(prose);
   // A card ends the reply, as the instructions say: only its Sources line may follow. Anything after it, such as
   // "don't create this", leaves the block as written.
-  const last = blocks.length === 1 ? prose.slice(blocks[0].index! + blocks[0][0].length).trim() : '';
+  const last = blocks.length === 1 ? prose.slice(blocks[0].index + blocks[0].length).trim() : '';
   // One proposal per reply: two blocks, or one that fails validation, are shown as written.
   if (blocks.length === 1 && (!last || !last.includes('\n') && citedSources(last))) {
     let value: unknown;
-    try { value = JSON.parse(blocks[0][1]); } catch { value = undefined; }
+    try { value = JSON.parse(blocks[0].body); } catch { value = undefined; }
     if (validCard(value)) {
       card = value.kind === 'explain' ? { ...value, actions: value.actions ?? [] } : value;
-      prose = (prose.slice(0, blocks[0].index) + prose.slice(blocks[0].index! + blocks[0][0].length)).trim();
+      prose = (prose.slice(0, blocks[0].index) + prose.slice(blocks[0].index + blocks[0].length)).trim();
     }
   }
   let sources: string[] = [];
