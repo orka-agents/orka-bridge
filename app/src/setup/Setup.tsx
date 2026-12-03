@@ -663,6 +663,8 @@ export default function Setup({ ref, onOpenExample, onOpenAgent, onStatus, onMod
       </div>
     </div>
     {entry && <ClusterCard active={active && view === 'cluster'} entry={entry} selection={currentPlace} accessLost={accessLost} onPlace={publishPlace} placeChoice={placeChoice} onContextName={setClusterName} onOpenAgent={onOpenAgent ?? onOpenExample} onDone={back} onRemoved={removed} />}
+    {/* Without the local workspace a cluster is the only setup, and it may not be ready yet: the guided run keeps its way out here. */}
+    {localOff && onSetUpLater && view !== 'local' && !displayError && <SetUpLater onClick={onSetUpLater} />}
     {!upgradePanel && <UpgradeObservation observation={upgradeObservation} />}
     {displayError && <div role="alert"><p>{displayError}</p>
       <Button type="button" kind="secondary" className="action-spaced" disabled={(retryUpgradeStatus ? sending : busy) || upgradeBusy || upgradeObservation.pending}
