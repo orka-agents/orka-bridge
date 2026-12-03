@@ -30,7 +30,8 @@ const visibleText = (value: string) => [...value].map(character => {
 }).join('');
 // During the guided first run the title bar holds the three steps, so the page doesn't repeat them; Continue to Bridge
 // then moves on from the first run to Home. Outside it, Back to workspace returns to This computer.
-export default function JobRun({ job, onDiscard, onManageConnection = () => {}, onBack = onManageConnection, onResultAvailable = () => {}, onResultInvalidated = () => {}, active = true, guided = false, discarding = false, discardError }: { job: FirstJob; onDiscard: () => void; onManageConnection?: () => void; onBack?: () => void; onResultAvailable?: () => void; onResultInvalidated?: () => void; active?: boolean; guided?: boolean; discarding?: boolean; discardError?: string }) {
+// `resultSeen`: this job's run reached a result before, perhaps in an earlier launch; native keeps a result only in memory.
+export default function JobRun({ job, onDiscard, onManageConnection = () => {}, onBack = onManageConnection, onResultAvailable = () => {}, onResultInvalidated = () => {}, active = true, guided = false, discarding = false, discardError, resultSeen = false }: { job: FirstJob; onDiscard: () => void; onManageConnection?: () => void; onBack?: () => void; onResultAvailable?: () => void; onResultInvalidated?: () => void; active?: boolean; guided?: boolean; discarding?: boolean; discardError?: string; resultSeen?: boolean }) {
   const [snapshot, setSnapshot] = useState<RunSnapshot>();
   const [keptAnswer, setKeptAnswer] = useState<string>();
   const [message, setMessage] = useState<string>();
@@ -81,8 +82,9 @@ export default function JobRun({ job, onDiscard, onManageConnection = () => {}, 
       }
     }
     if (start && automatic && recheck && hasAttempted(job.id)) {
-      setMessage('Bridge may already have started this saved job. Check its status before starting it again.');
-      setRecheckStart(true);
+      // A result reached before is gone once Bridge has quit: say so, rather than suggest the job may still be running.
+      if (resultSeen) { setMessage("This job's earlier result is no longer available. Start the job again for a new result."); setManualStartAvailable(true); }
+      else { setMessage('Bridge may already have started this saved job. Check its status before starting it again.'); setRecheckStart(true); }
       start = false;
     }
     if (start && automatic && !rememberAttempt(job.id)) {

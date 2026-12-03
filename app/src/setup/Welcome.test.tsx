@@ -492,9 +492,11 @@ test.each([
   await screen.findByRole('heading', { level: 1, name: 'Done.' });
   await user.click(screen.getByRole('button', { name: 'Back to workspace' }));
 
-  const jobStep = within(screen.getByRole('list', { name: 'Setup steps' })).getByText('Run your job', { selector: 'b' }).closest('li');
-  expect(jobStep?.textContent).toContain('Result ready');
-  expect(jobStep?.textContent).not.toContain('Not run yet');
+  // With its result reached, the job is no setup step: This computer reads as the ready workspace, the job kept beside it.
+  expect(screen.getByRole('heading', { level: 1 }).textContent).toBe('This computer');
+  expect(screen.queryByRole('list', { name: 'Setup steps' })).toBeNull();
+  expect(within(screen.getByRole('region', { name: 'Saved job' })).getByText('Summarize the release notes')).toBeTruthy();
+  expect(localStorage.getItem('bridge.firstJobResult.v1')).toBe(jobId);
   expect(document.activeElement).toBe(screen.getByRole('button', { name: 'View job result' }));
   await user.click(screen.getByRole('button', { name: 'View job result' }));
   expect(await screen.findByRole('heading', { level: 1, name: 'Done.' })).toBeTruthy();
@@ -511,8 +513,11 @@ test.each([
   }
   await screen.findByRole('heading', { level: 1, name: 'Result unknown.' }, { timeout: 1500 });
   await user.click(screen.getByRole('button', { name: 'Back to workspace' }));
+  // A rerun without a reviewed result leaves the job to finish again.
   const retriedJobStep = within(screen.getByRole('list', { name: 'Setup steps' })).getByText('Run your job', { selector: 'b' }).closest('li');
   expect(retriedJobStep?.textContent).not.toContain('Result ready');
+  expect(screen.queryByRole('region', { name: 'Saved job' })).toBeNull();
+  expect(localStorage.getItem('bridge.firstJobResult.v1')).toBeNull();
   expect(ipc.mock.calls.filter(([command]) => command === 'setup_connect_model')).toHaveLength(1);
 });
 
@@ -621,13 +626,24 @@ test('in the guided first run the job run screen leaves its steps to the title b
   expect(screen.getByRole('navigation', { name: 'Main' })).toBeTruthy();
   expect(screen.getByRole('button', { name: 'Home' }).getAttribute('aria-current')).toBe('page');
   await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Home' })));
+  // The first run is finished: nothing anywhere offers the job as setup to continue.
+  expect(within(screen.getByRole('contentinfo')).getByText('Workspace ready')).toBeTruthy();
+  expect(screen.queryByText('Run your job')).toBeNull();
   await user.click(screen.getByRole('button', { name: 'Clusters' }));
-  expect(await screen.findByRole('button', { name: 'View job result' })).toBeTruthy();
-  expect(within(screen.getByRole('list', { name: 'Setup steps' })).getByText('Run your job', { selector: 'b' }).closest('li')?.textContent).toContain('Result ready');
+  // This computer reads as the ready workspace with its AI; the job is kept as a small way back to its result.
+  await waitFor(() => expect(screen.getByRole('heading', { level: 1 }).textContent).toBe('This computer'));
+  expect(screen.queryByRole('list', { name: 'Setup steps' })).toBeNull();
+  const kept = screen.getByRole('region', { name: 'Saved job' });
+  expect(within(kept).getAllByRole('button').map(button => [button.textContent, button.className])).toEqual([
+    ['View job result', 'button button-secondary'], ['Discard job', 'button button-quiet'],
+  ]);
+  expect(within(kept).getByText('Discard job removes only this saved job. The workspace, the AI connection and your agents are kept.')).toBeTruthy();
+  expect(screen.queryByText('Run your job')).toBeNull();
   // The AI that just ran the job is still connected: the page never asks for it again.
-  await waitFor(() => expect(screen.getByRole('heading', { level: 1 }).textContent).toBe('Run your job'));
   expect(screen.queryByRole('button', { name: 'Connect the AI' })).toBeNull();
   expect(screen.queryByText(/Connecting AI also starts this saved job/)).toBeNull();
+  await user.click(within(kept).getByRole('button', { name: 'View job result' }));
+  expect(await screen.findByRole('heading', { level: 1, name: 'Done.' })).toBeTruthy();
 });
 
 // The AI card forgets its own state while the job's screen is showing, but the connection is kept in the workspace.
@@ -652,16 +668,46 @@ test('leaving a finished saved job shows the AI still connected, with no step as
   expect(within(actions).getByRole('button', { name: 'Back to workspace' }).className).toBe('button button-primary');
   await user.click(screen.getByRole('button', { name: 'Back to workspace' }));
 
-  await waitFor(() => expect(screen.getByRole('heading', { level: 1 }).textContent).toBe('Run your job'));
+  await waitFor(() => expect(screen.getByRole('heading', { level: 1 }).textContent).toBe('This computer'));
   expect(screen.getByRole('button', { name: 'View job result' })).toBeTruthy();
   expect(screen.queryByRole('button', { name: 'Connect the AI' })).toBeNull();
   expect(screen.queryByText(/Connecting AI also starts this saved job/)).toBeNull();
-  const connectStep = within(screen.getByRole('list', { name: 'Setup steps' })).getByText('Connect the AI', { selector: 'b' }).closest('li');
-  expect(connectStep?.textContent).not.toContain('Needs you');
-  expect(screen.getByText('gpt-5.6-terra')).toBeTruthy();
+  expect(screen.queryByRole('list', { name: 'Setup steps' })).toBeNull();
+  expect(screen.getByRole('heading', { level: 2, name: 'AI' })).toBeTruthy();
+  await waitFor(() => expect(screen.getByText('gpt-5.6-terra')).toBeTruthy());
   // Learning the connection from the workspace does not send the person back into the job's screen.
   expect(screen.queryByRole('heading', { level: 1, name: 'Done.' })).toBeNull();
   expect(ipc.mock.calls.filter(([command]) => command === 'setup_connect_model')).toHaveLength(1);
+});
+
+// A relaunch after the first job's result: Bridge opens on Home and This computer is the ready workspace, not the job's setup
+// or its run screen. Native keeps a run's result only while Bridge is open, so View job result says it is gone.
+test('a saved job whose result was reached before this launch opens as a ready workspace', async () => {
+  localStorage.setItem(preference, '1'); localStorage.setItem('bridge.firstRun.v1', 'done');
+  localStorage.setItem('bridge.firstJobResult.v1', jobId); localStorage.setItem('bridge.firstJobRunAttempt.v1', jobId);
+  const job = { id: jobId, prompt: 'Summarize the release notes', phase: 'setup' };
+  const ipc = native({ selected: 'localVm', localVm: 'ready', model: 'available', firstJob: job });
+  const base = { busy: null, canRun: true, canCancel: false, canRetryCancellation: false, canCheckCancellation: false, cancellation: 'none', source: null, report: null, acknowledged: [], pending: null, error: null };
+  mockIPC((command, args) => {
+    if (command === 'agent_run_status') return { ...base, documentId: (args as { documentId: string }).documentId, state: 'idle', stage: null, model: 'gpt-5.6-terra', modelConnected: true };
+    return ipc(command, args);
+  });
+  const user = userEvent.setup(); render(<App />);
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Home' }).getAttribute('aria-current')).toBe('page'));
+  await user.click(screen.getByRole('button', { name: 'Clusters' }));
+  const local = await screen.findByRole('region', { name: 'This computer' });
+  await waitFor(() => expect(within(local).getByText('Ready')).toBeTruthy());
+  expect(within(local).getByRole('button', { name: 'Manage' })).toBeTruthy();
+  expect(within(local).queryByText(/Run your job|saved job is ready/)).toBeNull();
+  expect(screen.queryByRole('button', { name: 'Continue setup' })).toBeNull();
+  await user.click(within(local).getByRole('button', { name: 'Manage' }));
+  expect((await screen.findByRole('heading', { level: 1 })).textContent).toBe('This computer');
+  await waitFor(() => expect(screen.getByText('gpt-5.6-terra')).toBeTruthy());
+  expect(screen.queryByRole('button', { name: 'Connect the AI' })).toBeNull();
+  await user.click(within(screen.getByRole('region', { name: 'Saved job' })).getByRole('button', { name: 'View job result' }));
+  expect(await screen.findByText("This job's earlier result is no longer available. Start the job again for a new result.")).toBeTruthy();
+  expect(screen.getByRole('button', { name: 'Start job now' })).toBeTruthy();
+  expect(ipc.mock.calls.some(([command]) => command === 'job_run_start' || command === 'setup_connect_model')).toBe(false);
 });
 
 test('a ready workspace whose AI is already connected opens with the AI connected', async () => {
