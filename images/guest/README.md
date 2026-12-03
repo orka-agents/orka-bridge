@@ -187,6 +187,15 @@ GPT raw. The OS has 16 GiB virtual capacity. A separate descriptor requests a ne
 32 GiB state disk, not a distributed initialized filesystem. Actual file and
 allocated sizes are recorded in `build.json` and differ from virtual capacity.
 
+Nothing in the guest reads manual pages, info pages or message translations: it
+has no login or SSH, the lifecycle runs its commands with `LANG=C.UTF-8`, and a
+missing translation only falls back to the untranslated message. The
+staged `/etc/dpkg/dpkg.cfg.d/bridge-excludes` keeps `/usr/share/man`,
+`/usr/share/info` and `/usr/share/locale/*/LC_MESSAGES/*.mo` out of the selected
+packages, and assembly removes the base's copies of the same paths before
+regenerating the initramfs. `/usr/share/doc`, including every copyright file, and
+`locale.alias` stay.
+
 The initramfs hook selects state by `bridge-state` serial, validates its ext4 UUID
 and persistent journal, binds machine identity before systemd, and mounts private
 credential memory before either daemon. Docker and separate containerd have

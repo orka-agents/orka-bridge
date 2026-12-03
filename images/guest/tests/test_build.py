@@ -279,3 +279,23 @@ class BuildTests(unittest.TestCase):
         self.assertIn("update-initramfs", joined)
         self.assertIn("--removable --no-nvram", joined)
         self.assertNotIn("kind create", joined)
+
+    def test_unread_documentation_is_excluded_and_removed_but_copyright_kept(self):
+        excludes = (Path(self.api.__file__).with_name("rootfs") / "dpkg-excludes").read_text()
+        rules = [line for line in excludes.splitlines() if line and not line.startswith("#")]
+        self.assertEqual(["path-exclude=/usr/share/man/*", "path-exclude=/usr/share/info/*",
+                          "path-exclude=/usr/share/locale/*/LC_MESSAGES/*.mo"], rules)
+        self.assertNotIn("/usr/share/doc", excludes)
+        self.assertEqual("dpkg-excludes", self.api.ROOTFS_FILES["/etc/dpkg/dpkg.cfg.d/bridge-excludes"])
+        commands = self.api.customize_commands([self.root / "docker.deb"], "amd64")
+        # The excludes are staged with the rootfs before packages install; the base's copies go after.
+        removal = commands.index("run-command " + self.api.UNREAD_PATHS)
+        install = next(i for i, c in enumerate(commands) if "dpkg --force-confold -i" in c)
+        self.assertLess(install, removal)
+        self.assertLess(removal, next(i for i, c in enumerate(commands) if "update-initramfs" in c))
+        self.assertNotIn("/usr/share/doc", self.api.UNREAD_PATHS)
+        self.assertNotIn("initramfs", self.api.UNREAD_PATHS)
+        overlay = self.root / "overlay"
+        result = self.api.stage_rootfs(self.value, source=self.root, out=overlay)
+        self.assertEqual(excludes, (overlay / "etc/dpkg/dpkg.cfg.d/bridge-excludes").read_text())
+        self.assertIn("/etc/dpkg/dpkg.cfg.d/bridge-excludes", result["files"])
