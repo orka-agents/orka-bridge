@@ -1049,14 +1049,14 @@ fn a_cached_image_counts_only_when_its_markers_and_manifest_are_the_caches_own()
     };
     let entry = cache.join("images/v2").join(&sha);
     let stage = entry.join("generation-1");
-    let judged = |cache: &Path| (image_cached(cache, &sha), cached_check(cache, &sha));
+    let judged = |cache: &Path| (image_cached(cache, &sha), cached_image(cache, &sha));
     // Nothing kept yet: first install downloads it, so the download is checked.
-    assert_eq!(judged(&cache), (false, None));
+    assert_eq!(judged(&cache), (false, image_cache::Retained::Absent));
     fs::create_dir_all(&stage).unwrap();
-    assert_eq!(judged(&cache), (false, None));
+    assert_eq!(judged(&cache), (false, image_cache::Retained::Absent));
     // A ready marker the cache would refuse, or whose generation or manifest is not the cache's
     // own, is refused before anything moves: first install could neither use nor replace it.
-    let damaged = (false, Some(Err(Refusal::Unavailable)));
+    let damaged = (false, image_cache::Retained::Damaged);
     fs::write(entry.join("ready.json"), b"{}").unwrap();
     assert_eq!(judged(&cache), damaged);
     fs::write(entry.join("ready.json"), record("ready", 1)).unwrap();
@@ -1068,7 +1068,7 @@ fn a_cached_image_counts_only_when_its_markers_and_manifest_are_the_caches_own()
     fs::write(stage.join("manifest.json"), br#"{"imageId":"other"}"#).unwrap();
     assert_eq!(judged(&cache), damaged, "another manifest");
     fs::write(stage.join("manifest.json"), manifest).unwrap();
-    assert_eq!(judged(&cache), (true, Some(Ok(()))));
+    assert_eq!(judged(&cache), (true, image_cache::Retained::Ready));
     // Another release's marker vouches for nothing here.
     fs::write(
         entry.join("ready.json"),
@@ -1077,7 +1077,46 @@ fn a_cached_image_counts_only_when_its_markers_and_manifest_are_the_caches_own()
     .unwrap();
     assert_eq!(judged(&cache), damaged);
     assert!(!image_cached(&cache, "../a"));
-    assert_eq!(cached_check(&cache, "../a"), None);
+    assert_eq!(cached_image(&cache, "../a"), image_cache::Retained::Absent);
+}
+
+use crate::runtime as fixture_runtime;
+mod image_fixture {
+    include!("../tests/support/runtime_image_fixture.rs");
+}
+#[test]
+fn a_cached_image_is_hashed_in_full_before_anything_moves() {
+    use crate::runtime::image_types::ImageTarget;
+    let temp = tempfile::tempdir().unwrap();
+    let image = image_fixture::verified(temp.path(), ImageTarget::WindowsAmd64)
+        .image()
+        .clone();
+    let cache = temp.path().join("cache");
+    let sha = image.identity().manifest_sha256.clone();
+    // Nothing kept: first install downloads the image, so the download is checked instead.
+    assert_eq!(cached_check(&temp.path().join("none"), &image), None);
+    assert_eq!(cached_check(&cache, &image), Some(Ok(())));
+    // One byte of the disk changed, its size and every marker as the cache wrote them.
+    let disk = cache
+        .join("images/v2")
+        .join(&sha)
+        .join("generation-1/os.disk");
+    let mut permissions = fs::metadata(&disk).unwrap().permissions();
+    #[allow(clippy::permissions_set_readonly_false)]
+    permissions.set_readonly(false);
+    fs::set_permissions(&disk, permissions).unwrap();
+    let mut bytes = fs::read(&disk).unwrap();
+    bytes[0] ^= 1;
+    fs::write(&disk, &bytes).unwrap();
+    assert!(
+        image_cached(&cache, &sha),
+        "the markers alone still say ready"
+    );
+    // Refused while the workspace is still in place, not found by first install after it moved.
+    assert_eq!(
+        cached_check(&cache, &image),
+        Some(Err(Refusal::Unavailable))
+    );
 }
 
 #[test]

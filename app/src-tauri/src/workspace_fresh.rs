@@ -1,7 +1,8 @@
 //! Start a fresh workspace: retire the local workspace on this computer so that first install
 //! builds a new one of the same release. First install reuses the image already in the cache
-//! when it is the current release's; otherwise it downloads it, and the action checks first that
-//! the download can be reached and fits before anything is retired.
+//! when it is the current release's, and the action hashes that image in full first; otherwise it
+//! downloads it, and the action checks first that the download can be reached and fits. Either
+//! check refuses before anything is stopped or retired.
 //!
 //! One durable intent in `workspace-fresh-v1` names the directory being retired by its file
 //! identity. The directory is renamed, never copied or deleted in place, to a Bridge-owned
@@ -1004,13 +1005,25 @@ fn cached_image(cache: &Path, manifest_sha256: &str) -> image_cache::Retained {
     )),
     allow(dead_code)
 )]
-/// Before a fresh workspace stops or retires anything, what the cached image settles: a ready
-/// image needs no download check; a ready marker the cache would refuse is refused now, while the
-/// workspace is still in place, because first install could neither use nor replace it. `None`
-/// means first install downloads the image, so the download must be checked.
-pub(crate) fn cached_check(cache: &Path, manifest_sha256: &str) -> Option<Result<(), Refusal>> {
-    match cached_image(cache, manifest_sha256) {
-        image_cache::Retained::Ready => Some(Ok(())),
+/// Before a fresh workspace stops or retires anything, what the cached image settles. A ready
+/// image is verified as first install verifies it, boot files and the whole disk hashed against
+/// the pinned release, so a damaged disk is refused now, while the workspace is still in place,
+/// instead of being found by first install after the workspace was retired. A ready marker the
+/// cache would refuse is refused the same way: first install could neither use nor replace it.
+/// `None` means first install downloads the image, so the download must be checked. Hashing the
+/// disk takes a while; call this off the async runtime.
+pub(crate) fn cached_check(
+    cache: &Path,
+    image: &crate::runtime::image_types::ResolvedImage,
+) -> Option<Result<(), Refusal>> {
+    match cached_image(cache, &image.identity().manifest_sha256) {
+        image_cache::Retained::Ready => Some(
+            match image_cache::ImageCache::open(cache).and_then(|cache| cache.verified(image)) {
+                Ok(Some(_)) => Ok(()),
+                // Damaged, or no longer ready since the markers were read: nothing has moved.
+                Ok(None) | Err(_) => Err(Refusal::Unavailable),
+            },
+        ),
         image_cache::Retained::Damaged => Some(Err(Refusal::Unavailable)),
         image_cache::Retained::Absent => None,
     }

@@ -451,12 +451,21 @@ impl LocalFactory for NativeFactory {
     fn fresh_download_check(&self) -> crate::local_vm::FreshCheck<'_> {
         use crate::workspace_fresh::{cached_check, download_check, download_sizes};
         Box::pin(async move {
-            let profile = match &self.source {
-                image::ImageSource::Pinned { profile, .. } => profile,
+            let (profile, host) = match &self.source {
+                image::ImageSource::Pinned { profile, host } => (profile, host),
                 #[cfg(debug_assertions)]
                 image::ImageSource::Development => return Ok(()),
             };
-            if let Some(cached) = cached_check(&self.cache, &profile.pin.manifest_sha256) {
+            // First install would refuse an image this host cannot use, so nothing moves for it.
+            let resolved = profile
+                .validate_host(host)
+                .map_err(|_| (crate::workspace_fresh::Refusal::Unavailable, None))?;
+            // A cached image is hashed in full before anything is stopped or retired.
+            let cache = self.cache.clone();
+            let cached = tokio::task::spawn_blocking(move || cached_check(&cache, &resolved))
+                .await
+                .unwrap_or(Some(Err(crate::workspace_fresh::Refusal::Unavailable)));
+            if let Some(cached) = cached {
                 return cached.map_err(|reason| (reason, None));
             }
             let needed = download_sizes(&profile.manifest).map(|(_, needed)| needed);
