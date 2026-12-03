@@ -507,6 +507,8 @@ async fn bridges_own_runs_and_conversations_are_read_only_in_the_dashboard() {
         (Method::DELETE, "/api/v1/tasks/%62ridge-task-0123"),
         (Method::DELETE, "/api//v1/tasks/bridge-task-0123"),
         (Method::DELETE, "/api/v1/tasks/%zz"),
+        (Method::DELETE, "/API/V1/Tasks/bridge-task-0123/"),
+        (Method::POST, "/api/v1/sessions/bridge-chat-0123/cancel"),
     ] {
         assert_eq!(
             send_as(&proxy, method, path, &headers).await.status,

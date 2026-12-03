@@ -265,11 +265,13 @@ impl Gate {
 
 /// Bridge's own runs, conversations and agents (`bridge-*` names) are changed only by Bridge: the
 /// dashboard may read them, never cancel, delete, decide or fork them mid-flight. Orka's router
-/// matches the decoded path, so this reads it decoded too; a path that does not decode is refused.
+/// ignores case and repeated or trailing slashes and matches the decoded path, so this does too;
+/// a path that does not decode is refused.
 fn bridge_owned(path: &str) -> bool {
     let Some(decoded) = percent_decoded(path) else {
         return true;
     };
+    let decoded = decoded.to_ascii_lowercase();
     let mut parts = decoded.split('/').filter(|part| !part.is_empty());
     matches!(
         (parts.next(), parts.next(), parts.next(), parts.next()),
