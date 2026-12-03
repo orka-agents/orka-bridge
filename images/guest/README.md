@@ -342,13 +342,15 @@ Rollout checks read Deployment status that survives a restart, so the lifecycle 
 polls for 600 s until CoreDNS and the three Orka Deployments have pods the kubelet
 reported Ready after the node container last started, and Orka's API answers
 `/readyz` with status `ok` through its Service. Otherwise it refuses with the last
-reason and the journal stays at orka-ready. On a slow first boot the unit's 900 s start
+reason and the journal stays at orka-ready. On a slow first boot the unit's 1200 s start
 timeout can stop the run before that refusal; the journal still stays at orka-ready.
-The unit does not retry, and the next run, such as the next boot, repeats every check.
+The unit does not retry. The next run, such as the next boot, repeats every check unless
+the journal allows reuse, described below.
 A kmx refusal keeps leading context (including progress) and its closing lines in the lifecycle's error, without terminal escapes or its confirmation box. Long output keeps up to 40 leading lines and three closing lines with an omission marker, bounded to 8,192 characters; shorter output keeps all filtered lines. Other commands keep only their fixed name. The unit sends that error to the journal and the serial console.
 Freshness compares kubelet and Docker timestamps, so it relies on the guest clock the
 early endpoint sets from the host.
-This marker is not authority: every resume rechecks ownership, caches and kmx.
+This marker is not authority on its own: every run rechecks ownership, and a run that
+reuses the cluster rechecks its identity and health, not its caches or kmx's install checks.
 
 The fsynced journal records identity-prepared, cluster-ready, cache-verified,
 orka-ready and infrastructure-ready observations. A nonblocking per-state lock
@@ -357,6 +359,52 @@ selected node config and cluster label. Missing/replaced nodes, unjournaled node
 and uncertain creation are retained and refused. A durable creation intent covers
 the window before node IDs are journaled. Imports may safely repeat; failed or
 pending Helm effects are left to kmx's refusal semantics, never forced or reset.
+
+### Reuse after a completed run
+
+A run tries the existing cluster first only when the journal is at infrastructure-ready
+and its installation and input identity equal this boot's, the same comparison that
+otherwise refuses the journal. The input identity is the lock's `input_identity`, a hash
+over every pinned image, chart, tool and the kmx profile. Any other journal takes the
+full path or refuses exactly as before. A reuse still:
+
+- validates the lock and hashes kind, kmx, kubectl, helm, the kmx manifest, the chart,
+  and the node and image index, manifest and config files;
+- runs the state check and starts only the exact journaled node with the selected config
+  and cluster label;
+- runs kmx's cluster step, which checks the node evidence, kubeconfig binding and
+  credential mount and repairs nothing;
+- within 180 s, requires the API's `/readyz`, one Ready node, every `orka-system` PVC
+  Bound (at least one), the latest revision of kmx's `orka` Helm release labelled
+  `deployed`, the four Deployments meeting kmx's rollout condition (latest generation
+  observed, every replica updated, available and ready), and the same
+  pods-ready-since-node-start and Orka `/readyz` checks as the full path;
+- once those serve, looks up every exact image reference and config ID in the node's CRI,
+  as the full path does after importing, without importing.
+
+It does not hash the node and application archives, load the node into Docker, import
+images into the node's containerd, or run `kmx cluster orka install`. Reuse does not
+write the journal. Any failed check, error or timeout fsyncs the journal
+back to cluster-ready and runs the full path, which hashes every archive and repeats
+every step. Only that full run's success writes infrastructure-ready again. A release
+that is not deployed, or an image missing from the node, falls back at once. The unit prints which path ran to the journal
+and the serial console.
+
+What reuse does not recheck:
+
+- The archive bytes. Reuse does not use them, and the full path hashes them before use.
+- The image content behind those references. The full path does not recheck it either:
+  an import of content containerd already holds adds nothing.
+- kmx's exact comparison of the Helm release's chart, values and Deployment pod templates
+  with the bundle. A change to them made while the cluster ran after a completed run, by
+  anything allowed to write to `orka-system`, is not caught at the next boot unless it
+  stops a workload serving or changes the release status.
+
+The OS and state disks are private copies that only this VM writes, so nothing changes
+them between a clean shutdown and the next boot. A reuse that gives up takes at most
+180 s plus one round of checks, each bounded at 5 s (the API request timeout for reads,
+a process timeout for image lookups). The unit's 1200 s start timeout leaves the full
+path the 900 s it had before.
 
 ## Fixed infrastructure and Task reference cases
 
