@@ -677,3 +677,22 @@ test('another AI connection\'s conversation is shown read-only, and the next tas
   await enter('Next');
   expect(commands().slice(0, 2)).toEqual(['agent_chat_new', 'agent_chat_send']);
 });
+test('the model a task ran with stays with its place when the same turn runs on another cluster', async () => {
+  const placeA = { name: 'team-a', targetId: '00000000-0000-4000-8000-00000000000a', providerId: '00000000-0000-4000-8000-000000000002' };
+  const placeB = { name: 'team-b', targetId: '00000000-0000-4000-8000-00000000000b', providerId: '00000000-0000-4000-8000-000000000002' };
+  const shownModel = () => result().querySelector('.try-result-meta code')?.textContent;
+  send = () => (snapshot = { ...idle, versions: [{ turns: [turn] }] });
+  const view = render(<TryTask documentId={id} agentName="web-reader" model="alpha-model" place={placeA} />); await settle();
+  await enter(); await poll();
+  const onA = shownModel();
+  expect(onA).toBeTruthy();
+  // Cluster B has its own conversation, whose first task runs with another model.
+  snapshot = structuredClone(idle);
+  view.rerender(<TryTask documentId={id} agentName="web-reader" model="beta-model" place={placeB} />); await settle(); await poll();
+  await enter(); await poll();
+  expect(shownModel()).not.toBe(onA);
+  // Back on A, its first task still names the model it ran with.
+  snapshot = { ...idle, versions: [{ turns: [turn] }] };
+  view.rerender(<TryTask documentId={id} agentName="web-reader" model="beta-model" place={placeA} />); await settle(); await poll();
+  expect(shownModel()).toBe(onA);
+});
