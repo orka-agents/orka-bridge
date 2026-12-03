@@ -272,6 +272,9 @@ test.each([
   const card = await screen.findByRole('region', { name: 'Workspace' });
   await user.click(within(card).getByRole('button', { name: 'Restart workspace' }));
   await observe(failed);
+  // The raw OS error stays folded until Show details.
+  expect(card.textContent).not.toContain('os error');
+  await user.click(await within(card).findByRole('button', { name: 'Show details' }));
   await waitFor(() => expect(within(card).getByText(`Stage: ${stage}`)).toBeTruthy());
   expect(within(card).queryByRole('button', { name: 'Start a fresh workspace' })).toBeNull();
   expect(card.textContent).not.toContain('start a fresh workspace');
