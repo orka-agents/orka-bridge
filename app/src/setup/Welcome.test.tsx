@@ -620,6 +620,7 @@ test('in the guided first run the job run screen leaves its steps to the title b
   expect(localStorage.getItem('bridge.firstRun.v1')).toBe('done');
   expect(screen.getByRole('navigation', { name: 'Main' })).toBeTruthy();
   expect(screen.getByRole('button', { name: 'Home' }).getAttribute('aria-current')).toBe('page');
+  await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Home' })));
   await user.click(screen.getByRole('button', { name: 'Clusters' }));
   expect(await screen.findByRole('button', { name: 'View job result' })).toBeTruthy();
   expect(within(screen.getByRole('list', { name: 'Setup steps' })).getByText('Run your job', { selector: 'b' }).closest('li')?.textContent).toContain('Result ready');
@@ -673,7 +674,8 @@ test('a ready workspace whose AI is already connected opens with the AI connecte
   render(<SetupHarness onOpenExample={() => {}} />);
   expect(await screen.findByText('gpt-5.6-terra')).toBeTruthy();
   expect(screen.getAllByText('Connected').length).toBeGreaterThan(0);
-  expect(screen.queryByRole('button', { name: 'Connect the AI' })).toBeNull();
+  await waitFor(() => expect(screen.queryByRole('button', { name: 'Connect the AI' })).toBeNull());
+  expect(screen.getByRole('region', { name: 'This computer' }).textContent).not.toContain('Needs you');
   expect(ipc.mock.calls.filter(([command]) => command === 'setup_connect_model')).toHaveLength(0);
 });
 

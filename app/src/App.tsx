@@ -98,7 +98,8 @@ export default function App() {
   const launchOpen = useRef(true);
   const setPage = useCallback((next: Page) => { launchOpen.current = false; setLaunching(false); overviewOpenRequest.current++; setOverviewNotice(undefined); setPageState(next); }, []);
   // A finished first job moves on to Bridge itself: Home, with the sidebar. Leaving Clusters also ends the guided run.
-  const continueToBridge = useCallback(() => { leaveGuided(); setPage('Home'); requestAnimationFrame(() => document.getElementById('page-title')?.focus()); }, [leaveGuided, setPage]);
+  // The button that was pressed goes away, so focus moves to Home's own tab, where the sidebar now starts.
+  const continueToBridge = useCallback(() => { leaveGuided(); setPage('Home'); requestAnimationFrame(() => document.querySelector<HTMLElement>('.page-tab[aria-label="Home"]')?.focus()); }, [leaveGuided, setPage]);
   // Moves the app makes itself replace the current Back/Forward entry instead of adding one.
   const appMove = useRef<() => void>(undefined);
   const observeLaunch = useCallback((home: boolean) => {
