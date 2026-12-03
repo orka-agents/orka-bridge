@@ -357,7 +357,7 @@ export default function Model({ title = 'Connect the AI', enabled, queueable = f
   const choicesShown = !setupFailure || anotherChoice;
   // A queued choice on the setup card reads as the board draws it: the provider and model, Queued, and Cancel.
   const queuedCard = setupCard && queued && !compact && !portaled;
-  const headTitle = removalFailed ? `Couldn't remove the saved ${keyMode ? 'key' : 'sign-in'}` : (ownCard || setupFailure) && !ready ? connectFailed ? "The AI couldn't connect" : 'Connect the AI' : title;
+  const headTitle = removalFailed ? `Couldn't remove the saved ${keyMode ? 'key' : 'sign-in'}` : (ownCard || setupFailure) && !ready ? connectFailed ? "The AI couldn't connect" : 'Connect the AI' : ready ? 'AI' : title;
   const headBusy = ownCard && !!busy;
   const removalConfirm = <div role="group" aria-label={`Remove ${keyMode ? 'key' : 'sign-in'} confirmation`}>
     <p>{keyMode ? 'Disconnect the AI and remove Bridge’s saved key? This does not revoke the key with the company.' : 'Disconnect the AI and remove Bridge’s saved sign-in? GitHub CLI stays signed in.'}</p>

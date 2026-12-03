@@ -7,7 +7,8 @@ vi.mock('@tauri-apps/api/core', () => ({ invoke, isTauri }));
 beforeEach(() => { invoke.mockReset(); isTauri.mockReturnValue(true); });
 afterEach(cleanup);
 const copilot = { kind: 'copilot', model: 'gpt-5.6-terra' };
-const card = () => screen.getByRole('region', { name: 'Connect the AI' });
+// The card is headed Connect the AI until it is connected, then AI.
+const card = () => screen.getByRole('region', { name: /^(Connect the AI|AI)$/ });
 function keyChoice() { fireEvent.click(screen.getByRole('radio', { name: /Your own API key/ })); }
 
 test('a connected Copilot sign-in shows the fixed model and the account verified when it was saved', async () => {
