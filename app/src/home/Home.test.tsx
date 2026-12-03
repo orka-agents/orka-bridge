@@ -16,10 +16,10 @@ const card = (value: unknown) => '```navigator-card\n' + JSON.stringify(value) +
 const webReader = '---\nname: web-reader\ndescription: Answers from the web page named in the request\nmodel: gpt-5.6-terra\nkmx:\n  schemaVersion: 1\n  runtime: orka\n  tools: []\n---\nRead pages.';
 
 // `refuse`: navigator_send throws this native error. `settle`: it is accepted, then ends with this error and no turn.
-let nav: { turns: Turn[]; busy: boolean; state: string; error: string | null; cluster?: boolean; tooOld?: boolean; refuse?: string; settle?: string; denied?: string | null };
+let nav: { turns: Turn[]; busy: boolean; state: string; error: string | null; cluster?: boolean; tooOld?: boolean; refuse?: string; settle?: string; denied?: string | null; model?: string };
 let task: { turns: Turn[]; busy: boolean };
 const calls: { command: string; args: Record<string, unknown> }[] = [];
-const navSnapshot = () => ({ chat: { documentId: NAVIGATOR_ID, state: nav.state, busy: nav.busy, canSend: !nav.busy, versions: [{ turns: nav.turns }], error: nav.error, denied: nav.denied ?? null, keptOnCluster: false, readOnly: false }, thinksWith: nav.cluster ? { kind: 'cluster', model: 'fixture-model' } : { kind: 'copilot', model: 'gpt-5.6-terra' }, workspaceTooOld: !!nav.tooOld });
+const navSnapshot = () => ({ chat: { documentId: NAVIGATOR_ID, state: nav.state, busy: nav.busy, canSend: !nav.busy, versions: [{ turns: nav.turns }], error: nav.error, denied: nav.denied ?? null, keptOnCluster: false, readOnly: false }, thinksWith: nav.cluster ? { kind: 'cluster', model: 'fixture-model' } : { kind: 'copilot', model: nav.model ?? 'gpt-5.6-terra' }, workspaceTooOld: !!nav.tooOld });
 beforeEach(() => {
   resetConversation(); calls.length = 0;
   nav = { turns: [], busy: false, state: 'ready', error: null }; task = { turns: [], busy: false };
@@ -204,9 +204,11 @@ test('a block that fails validation is shown as text and offers nothing', async 
   expect(screen.queryByRole('article')).toBeNull();
 });
 
-test('an agent card writes an ordinary agent file only after Create agent', async () => {
+test('an agent card writes an ordinary agent file on the Navigator’s model only after Create agent', async () => {
   const draft = { kind: 'agent', name: 'issue-summary', description: 'Summarises new issues', instructions: 'Read each issue.', tools: ['web_fetch'] };
   nav.turns = [turn('Q', `A first draft.\n\n${card(draft)}`)];
+  // The connected AI offers the model the Navigator thinks with, not Bridge's built-in default.
+  nav.model = 'gpt-6.1-terra';
   let created = '';
   mockIPC((command, raw) => {
     const args = (raw ?? {}) as Record<string, unknown>;
@@ -220,10 +222,13 @@ test('an agent card writes an ordinary agent file only after Create agent', asyn
   });
   const user = userEvent.setup(); const { onAgentCreated, onOpenAgent } = home();
   const proposed = await screen.findByRole('article', { name: 'Proposed agent' });
+  const thinks = 'gpt-6.1-terra, the model the Navigator thinks with. You can change it in Designer.';
+  await waitFor(() => expect(within(proposed).getByText('Thinks with').nextElementSibling?.textContent).toBe(thinks));
   expect(calls.some(call => call.command === 'agent_create')).toBe(false);
   await user.click(within(proposed).getByRole('button', { name: 'Create agent' }));
   const done = await screen.findByRole('article', { name: 'Agent issue-summary: Created' });
-  expect(calls.find(call => call.command === 'agent_create')?.args).toEqual({ name: 'issue-summary' });
+  expect(calls.find(call => call.command === 'agent_create')?.args).toEqual({ name: 'issue-summary', model: 'gpt-6.1-terra' });
+  expect(within(done).getByText('Thinks with').nextElementSibling?.textContent).toBe(thinks);
   expect(created).toContain('description: "Summarises new issues"');
   expect(created).toContain('Read each issue.');
   expect(created).toContain('web_fetch');
@@ -302,6 +307,17 @@ test('an agent card that remounts while its file is being created offers nothing
   release();
   expect(await screen.findByRole('article', { name: 'Agent issue-summary: Created' })).toBeTruthy();
   expect(calls.filter(call => call.command === 'agent_create')).toHaveLength(1);
+});
+
+test('an agent card that doesn’t know the Navigator’s model names Bridge’s default without claiming it runs', async () => {
+  const view = agentIPC();
+  const user = userEvent.setup();
+  render(view(ready));
+  const proposed = await screen.findByRole('article', { name: 'Proposed agent' });
+  expect(within(proposed).getByText('Thinks with').nextElementSibling?.textContent).toBe('Bridge’s default model, GPT-5.6 Terra. Choose a model your AI offers in Designer.');
+  await user.click(within(proposed).getByRole('button', { name: 'Create agent' }));
+  await screen.findByRole('article', { name: 'Agent issue-summary: Created' });
+  expect(calls.find(call => call.command === 'agent_create')?.args).toEqual({ name: 'issue-summary' });
 });
 
 test('an agent file whose draft could not be written still says so after the card remounts', async () => {

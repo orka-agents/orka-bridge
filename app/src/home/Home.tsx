@@ -280,7 +280,7 @@ function Navigator({ active, revision, gate, onOpenPage, onOpenAgent, onAgentCre
     <ConversationKey.Provider value={conversationKey}><ol className="nav-turns" aria-label="Conversation">
       {turns.map((turn, index) => <Turn key={`${turn.startedAt}-${index}`} turn={turn} newest={index === turns.length - 1 && !awaitingTurn} snapshot={snapshot}
         record={conversation.cards[String(turn.startedAt)]} actionable={kind => latest.get(kind) === String(turn.startedAt)}
-        agents={agents} onAsk={message => { void send(message); }} onRetry={() => { void send(turn.message); }}
+        agents={agents} model={thinksWith?.model} onAsk={message => { void send(message); }} onRetry={() => { void send(turn.message); }}
         onReconnect={() => { void act('agent_chat_reconnect'); }} onStartOver={() => { void startOver(); }}
         onOpenPage={onOpenPage} onOpenAgent={onOpenAgent} onAgentCreated={onAgentCreated} blockedFor={blockedFor} place={place} />)}
       {awaitingTurn && <li className="nav-turn"><p className="nav-user">{pending.current?.message}</p><Thinking /></li>}
@@ -307,11 +307,13 @@ function Thinking() {
 
 type TurnProps = {
   turn: ChatTurn; newest: boolean; snapshot?: ChatSnapshot; record?: CardRecord; actionable: (kind: string) => boolean; agents: AgentEntry[];
+  /** The model the Navigator thinks with on this place, which a new agent starts on. */
+  model?: string;
   onAsk: (message: string) => void; onRetry: () => void; onReconnect: () => void; onStartOver: () => void;
   onOpenPage: (page: HomePage) => void; onOpenAgent: (documentId: string) => void; onAgentCreated: () => void; blockedFor?: (documentId: string) => string | undefined;
   place?: TaskPlace;
 };
-function Turn({ turn, newest, snapshot, record, actionable, agents, onAsk, onRetry, onReconnect, onStartOver, onOpenPage, onOpenAgent, onAgentCreated, blockedFor, place }: TurnProps) {
+function Turn({ turn, newest, snapshot, record, actionable, agents, model, onAsk, onRetry, onReconnect, onStartOver, onOpenPage, onOpenAgent, onAgentCreated, blockedFor, place }: TurnProps) {
   const view = turnView(turn, newest, snapshot);
   // The cluster's access can no longer authenticate: reconnecting the cluster, not this turn, comes first.
   const lost = view.kind === 'held' && view.state === 'observationLost' && snapshot?.error === 'accessLost';
@@ -330,12 +332,12 @@ function Turn({ turn, newest, snapshot, record, actionable, agents, onAsk, onRet
         : <Button type="button" kind="primary" onClick={onReconnect}>Reconnect</Button>}</div>
     </article>}
     {view.kind === 'answer' && <Answer cardKey={String(turn.startedAt)} reply={view.reply} record={record ?? { status: 'proposed' }} actionable={actionable}
-      agents={agents} onAsk={onAsk} onOpenPage={onOpenPage} onOpenAgent={onOpenAgent} onAgentCreated={onAgentCreated} blockedFor={blockedFor} place={place} />}
+      agents={agents} model={model} onAsk={onAsk} onOpenPage={onOpenPage} onOpenAgent={onOpenAgent} onAgentCreated={onAgentCreated} blockedFor={blockedFor} place={place} />}
   </li>;
 }
 
-function Answer({ cardKey, reply, record, actionable, agents, onAsk, onOpenPage, onOpenAgent, onAgentCreated, blockedFor, place }: {
-  cardKey: string; reply: ReturnType<typeof parseReply>; record: CardRecord; actionable: (kind: string) => boolean; agents: AgentEntry[];
+function Answer({ cardKey, reply, record, actionable, agents, model, onAsk, onOpenPage, onOpenAgent, onAgentCreated, blockedFor, place }: {
+  cardKey: string; reply: ReturnType<typeof parseReply>; record: CardRecord; actionable: (kind: string) => boolean; agents: AgentEntry[]; model?: string;
   onAsk: (message: string) => void; onOpenPage: (page: HomePage) => void; onOpenAgent: (documentId: string) => void; onAgentCreated: () => void;
   blockedFor?: (documentId: string) => string | undefined; place?: TaskPlace;
 }) {
@@ -350,7 +352,7 @@ function Answer({ cardKey, reply, record, actionable, agents, onAsk, onOpenPage,
       {words && <Prose text={words} />}
     </div>
     {card?.kind === 'task' && <TaskCard cardKey={cardKey} proposal={card} record={record} actionable={actionable('task')} agents={agents} blockedFor={blockedFor} onOpenAgent={onOpenAgent} onAsk={onAsk} place={place} />}
-    {card?.kind === 'agent' && <AgentCard cardKey={cardKey} proposal={card} record={record} actionable={actionable('agent')} agents={agents}
+    {card?.kind === 'agent' && <AgentCard cardKey={cardKey} proposal={card} record={record} actionable={actionable('agent')} agents={agents} model={model}
       onCreated={onAgentCreated} onOpenAgent={onOpenAgent} />}
     {card?.kind === 'explain' && <Explain card={card} onAsk={onAsk} onOpenPage={onOpenPage} />}
     {/* The digest pages the answer drew on, named by the Navigator and checked against the bundled digest. */}
