@@ -65,10 +65,15 @@ test('key custody copy is neutral about the native store and names the workspace
   expect(card().textContent).not.toMatch(/Keychain|Credential Manager|local cluster/);
 });
 
-test('a key cannot be queued; the card says it can be entered only once the workspace is ready', () => {
+test('a key cannot be queued; the waiting field says beside it that the key is pasted once the workspace is ready', () => {
   render(<Model enabled={false} queueable />); keyChoice();
-  expect(card().textContent).toContain("Bridge can't queue a key. Enter it once the workspace is ready.");
-  expect((screen.getByLabelText('API key') as HTMLInputElement).disabled).toBe(true);
+  const field = screen.getByLabelText('API key') as HTMLInputElement;
+  expect(field.disabled).toBe(true);
+  const wait = card().querySelector('#model-key-wait')!;
+  expect(wait.textContent).toBe("Paste the key once the workspace is ready. Bridge doesn't hold a key before then.");
+  expect(field.getAttribute('aria-describedby')?.split(' ')).toContain('model-key-wait');
+  expect(field.nextElementSibling).toBe(wait);
+  expect(card().textContent).not.toContain("Bridge can't queue a key.");
   expect(screen.getByRole('button', { name: 'Connect the AI' }).hasAttribute('disabled')).toBe(true);
   expect(card().textContent).not.toMatch(/local cluster|Queued/);
   expect(invoke).not.toHaveBeenCalled();
@@ -106,4 +111,13 @@ test('locked and failure copy names the workspace rather than the local cluster'
   fireEvent.click(screen.getByRole('button', { name: 'Connect the AI' }));
   expect((await screen.findByRole('alert')).textContent).toContain('Your workspace and agent files are kept.');
   expect(card().textContent).not.toMatch(/local cluster/);
+});
+
+test('the key field names the chosen company and its key prefix', async () => {
+  render(<Model enabled />); keyChoice();
+  const field = () => screen.getByLabelText('API key') as HTMLInputElement;
+  expect(field().placeholder).toBe('Paste your Anthropic key (sk-ant-…)');
+  fireEvent.click(screen.getByRole('button', { name: 'OpenAI' }));
+  expect(field().placeholder).toBe('Paste your OpenAI key (sk-…)');
+  expect(field().getAttribute('aria-describedby')).toBe('model-key-help');
 });

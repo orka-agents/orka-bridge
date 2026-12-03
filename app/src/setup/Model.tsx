@@ -50,6 +50,8 @@ export default function Model({ title = 'Connect the AI', enabled, queueable = f
   const checkRequest = useRef(0);
   const keyField = useRef<HTMLInputElement>(null);
   const [hasKey, setHasKey] = useState(false);
+  // Change key on a saved key shows the empty field again, for a replacement.
+  const [replacingKey, setReplacingKey] = useState(false);
   const clearKey = useCallback(() => { if (keyField.current) keyField.current.value = ''; setHasKey(false); }, []);
   const [expanded, setExpanded] = useState(false);
   const [changing, setChanging] = useState(false);
@@ -94,6 +96,7 @@ export default function Model({ title = 'Connect the AI', enabled, queueable = f
   const [attempted, setAttempted] = useState(false);
   const ready = enabled && connected;
   const hasSignIn = !removed && attempted;
+  useEffect(() => { if (!hasSignIn || connected) setReplacingKey(false); }, [hasSignIn, connected]);
   // Before the person chooses or tries anything, offer first the route that can work on this computer.
   // When Bridge can't tell, Copilot stays first.
   const routeChosen = useRef(false);
@@ -305,6 +308,7 @@ export default function Model({ title = 'Connect the AI', enabled, queueable = f
   const keyProblem = keyMode && error && !removalFailed;
   // A key the company refused, or one that isn't whole, is an error on the field itself.
   const fieldError = keyProblem && ['modelKeyInvalid', 'modelCredentialRejected'].includes(error.category);
+  const savedKey = keyMode && hasSignIn && !replacingKey && !ready && !busy && !fieldError;
   const callout = !!error && !fieldError;
   const sharedNotice = <p>To change provider, use Remove saved connection in the Workspace card. Its confirmation explains removal for all retained workspaces.</p>;
   const removalAction = sharedConnection ? sharedNotice : hasSignIn && !busy && <Button ref={removal} type="button" kind={removalFailed ? 'primary' : 'quiet'} className={removalFailed ? undefined : 'button-danger'} disabled={!enabled || paused || !!busy}
@@ -373,10 +377,14 @@ export default function Model({ title = 'Connect the AI', enabled, queueable = f
     <fieldset className="view-switch"><legend className="sr-only">Company</legend>
       {(['openai', 'anthropic'] as const).map(item => <button key={item} type="button" aria-pressed={vendor === item} disabled={!!busy || hasSignIn} onClick={() => { clearKey(); setVendor(item); setError(undefined); }}>{companies[item].name}</button>)}
     </fieldset>
+    {/* A saved key is never shown back. Its line replaces the empty field until the person chooses to replace it. */}
+    {savedKey ? <p className="model-key-saved">A key is saved for {company.name}. Bridge doesn't show it again. <Button type="button" kind="quiet" disabled={!!busy || paused} onClick={() => { setReplacingKey(true); requestAnimationFrame(() => keyField.current?.focus()); }}>Change key</Button></p> : <>
     <label htmlFor="model-api-key">API key</label>
-    <input ref={keyField} className="field" onChange={event => setHasKey(!!event.currentTarget.value.trim())} id="model-api-key" type="password" autoComplete="off" spellCheck={false} autoCapitalize="none" disabled={!enabled || paused || !!busy} aria-describedby={fieldError ? 'model-key-error model-key-help' : 'model-key-help'} aria-invalid={error?.category === 'modelKeyInvalid' || error?.category === 'modelCredentialRejected'} />
+    <input ref={keyField} className="field" onChange={event => setHasKey(!!event.currentTarget.value.trim())} id="model-api-key" type="password" autoComplete="off" spellCheck={false} autoCapitalize="none" placeholder={`Paste your ${company.name} key (${company.prefix}…)`} disabled={!enabled || paused || !!busy} aria-describedby={[fieldError && 'model-key-error', !enabled && 'model-key-wait', 'model-key-help'].filter(Boolean).join(' ')} aria-invalid={error?.category === 'modelKeyInvalid' || error?.category === 'modelCredentialRejected'} />
     {fieldError && <p id="model-key-error" role="alert" className="field-error">{keyFailure(error, vendor)}</p>}
-    <p id="model-key-help" className="muted">Stored on this computer, never in your agent files.</p>
+    {/* While the workspace gets ready the field waits, and says why beside it rather than as a bare disabled box. */}
+    {!enabled && <p id="model-key-wait" className="muted">Paste the key once the workspace is ready. Bridge doesn't hold a key before then.</p>}
+    <p id="model-key-help" className="muted">Stored on this computer, never in your agent files.</p></>}
     <a href={`https://${company.site}`} onClick={event => { event.preventDefault(); void help(vendor === 'openai' ? 'openaiKey' : 'anthropicKey'); }}>Where do I get a key?</a>
   </div>;
   const noModels = !!catalog && !catalog.models.length;
@@ -398,7 +406,7 @@ export default function Model({ title = 'Connect the AI', enabled, queueable = f
     {keyMode ? keyForm : !connecting && <p className="muted">Use GitHub Copilot. GitHub CLI must be installed and signed in to github.com.</p>}
     {keyMode ? <p>Model <code>{company.model}</code>, a good default.</p> : copilotModelLine}
     {keyMode && noCli && !ready && !hasSignIn && <p className="muted">{githubCli === 'missing' ? "GitHub Copilot isn't offered first because GitHub CLI isn't installed on this computer. To use it, install GitHub CLI and sign in to github.com." : "GitHub Copilot isn't offered first because GitHub CLI isn't signed in to github.com on this computer. To use it, sign in with GitHub CLI in your terminal."}</p>}
-    {!enabled && keyMode ? <p className="muted">Bridge can't queue a key. Enter it once the workspace is ready.</p>
+    {!enabled && keyMode ? null
       : !enabled && (queueable || queued) ? (!compact || expanded) && <p className="muted">Choose now to connect automatically when the workspace is ready.</p>
       : !enabled ? <p className="muted">Start the workspace before connecting the AI.</p>
       : !keyMode && <p className="muted">Your sign-in is shared only with your workspace.</p>}
