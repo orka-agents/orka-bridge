@@ -606,6 +606,69 @@ jobs:
           osascript -e "tell application \"System Events\" to tell appearance preferences to set dark mode to $dark"
           test "$(osascript -e 'tell application "System Events" to tell appearance preferences to get dark mode')" = "$dark"
           swift ../scripts/native-smoke.swift "native-walk/$theme" "$PWD/smoke-app/Bridge.app" "$theme"
+      # The same sealed bundle as the tar.gz, beside an Applications shortcut. One theme suffices.
+      - name: Mac disk image
+        if: runner.os == 'macOS' && matrix.suite == 'bundle' && matrix.theme == 'light'
+        timeout-minutes: 10
+        run: |
+          stage="$(mktemp -d "$RUNNER_TEMP/dmg-stage.XXXXXX")"
+          ditto src-tauri/target/release/bundle/macos/Bridge.app "$stage/Bridge.app"
+          ln -s /Applications "$stage/Applications"
+          mkdir mac-dmg
+          # hdiutil is occasionally busy on hosted runners.
+          for attempt in 1 2 3; do
+            hdiutil create -volname Bridge -srcfolder "$stage" -fs HFS+ -format UDZO -ov mac-dmg/bridge-macos-arm64.dmg && break
+            test "$attempt" -lt 3
+            sleep 5
+          done
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: runner.os == 'macOS' && matrix.suite == 'bundle' && matrix.theme == 'light'
+        with:
+          name: bridge-macos-arm64-dmg
+          path: app/mac-dmg/bridge-macos-arm64.dmg
+          retention-days: 3
+          compression-level: 0
+          if-no-files-found: error
+      # Check what was uploaded, not the local file.
+      # An artifact can be missing from the run's list for a few seconds after its upload
+      # finishes, so a failed first download waits and tries once more.
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        id: dmg-download
+        if: runner.os == 'macOS' && matrix.suite == 'bundle' && matrix.theme == 'light'
+        continue-on-error: true
+        with:
+          name: bridge-macos-arm64-dmg
+          path: ${{ runner.temp }}/uploaded-dmg
+      - name: Wait for the uploaded disk image to be listed
+        if: runner.os == 'macOS' && matrix.suite == 'bundle' && matrix.theme == 'light' && steps.dmg-download.outcome == 'failure'
+        shell: bash
+        run: sleep 30
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        if: runner.os == 'macOS' && matrix.suite == 'bundle' && matrix.theme == 'light' && steps.dmg-download.outcome == 'failure'
+        with:
+          name: bridge-macos-arm64-dmg
+          path: ${{ runner.temp }}/uploaded-dmg
+      - name: Mac disk image opens with its app and helper intact
+        if: runner.os == 'macOS' && matrix.suite == 'bundle' && matrix.theme == 'light'
+        timeout-minutes: 5
+        run: |
+          dmg="$RUNNER_TEMP/uploaded-dmg/bridge-macos-arm64.dmg"
+          cmp "$dmg" mac-dmg/bridge-macos-arm64.dmg
+          hdiutil verify "$dmg"
+          ls -l "$dmg"
+          mount="$(mktemp -d "$RUNNER_TEMP/dmg-mount.XXXXXX")"
+          hdiutil attach -nobrowse -readonly -noautoopen -mountpoint "$mount" "$dmg"
+          trap 'hdiutil detach "$mount" || hdiutil detach -force "$mount"' EXIT
+          test "$(find "$mount" -mindepth 1 -maxdepth 1 ! -name '.*' -exec basename {} \; | sort | tr '\n' ' ')" = 'Applications Bridge.app '
+          test "$(readlink "$mount/Applications")" = /Applications
+          bundle=src-tauri/target/release/bundle/macos/Bridge.app
+          app="$mount/Bridge.app"
+          test -x "$app/Contents/MacOS/orka-bridge"
+          test "$(lipo -archs "$app/Contents/MacOS/orka-bridge")" = arm64
+          bash ../scripts/check-vm-helper-bundle-macos.sh "$app"
+          bash ../scripts/check-app-opens-macos.sh "$app"
+          diff -r "$bundle" "$app"
+          for notice in public/licenses/*.txt; do cmp "$notice" "$app/Contents/Resources/licenses/${notice##*/}"; done
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always() && runner.os == 'Windows' && matrix.suite == 'bundle'
         with:
