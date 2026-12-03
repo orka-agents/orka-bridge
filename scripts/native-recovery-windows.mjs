@@ -450,10 +450,12 @@ try {
     if (await evaluate(`document.querySelector('main')?.dataset.page === 'Home'`)) await evaluate(`document.querySelector('button.page-tab[aria-label="Clusters"]').click()`);
     if (!keepWelcome && await evaluate(`!!document.querySelector('.welcome-screen')`)) await clickAction('Start with an example');
   }
-  // Find and click in one evaluation: a button that goes away between two calls is retried, then reported by its label.
+  // Wait for the button, then find and click it in one evaluation, so a button that goes away in between is reported by
+  // its label rather than as a TypeError. Waiting first keeps the click's timing as before.
   async function clickAction(label) {
     const action = `[...document.querySelectorAll('button')].find(button => button.textContent === ${JSON.stringify(label)} && !button.disabled && button.getClientRects().length)`;
-    await until(() => evaluate(`(() => { const button = ${action}; if (!button) return false; button.click(); return true; })()`), label);
+    await until(() => evaluate(`!!${action}`), label);
+    if (!await evaluate(`(() => { const button = ${action}; if (!button) return false; button.click(); return true; })()`)) throw Error(`${label}: the button went away before it could be clicked`);
   }
   async function chooseContext(name) {
     await until(() => evaluate(`!!document.querySelector('button#cluster-context:not(:disabled)')`), 'context picker');
