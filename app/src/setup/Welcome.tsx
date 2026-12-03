@@ -10,11 +10,13 @@ export function hasSeenWelcome() {
   catch { return false; }
 }
 
-// Each starter fills the box with a whole job, one the AI can finish without asking for more. The person can still edit it.
+// Each starter fills the box with a whole job, one the AI can finish quickly without asking for more. The person can
+// still edit it. A job's agent can use only web_fetch, so the pages are small, stable plain-text files on long-lived
+// hosts (dl.k8s.io also serves the example agent's test); the last needs no page at all.
 const starters = [
-  { label: 'Summarize a web page', prompt: 'Summarize https://example.com in three short bullet points.' },
-  { label: 'Compare two approaches', prompt: "Compare SQLite and PostgreSQL for a small team's internal app, then recommend one." },
-  { label: 'Draft a release checklist', prompt: 'Draft a release checklist for a small open-source command-line tool.' },
+  { label: 'Summarize a web page', prompt: 'Read RFC 2119 at https://www.rfc-editor.org/rfc/rfc2119.txt and explain in three short bullet points when a specification says MUST, SHOULD and MAY.' },
+  { label: 'Look up a live fact', prompt: 'What is the current stable version of Kubernetes? Read https://dl.k8s.io/release/stable.txt and answer in one sentence, with the version exactly as the page gives it.' },
+  { label: 'Turn notes into a to-do list', prompt: 'Turn these notes into a to-do list with an owner and a due day for each item: Priya sends the launch email on Tuesday. Sam fixes the sign-up bug before Monday. Lee books the venue by Friday and shares the budget with Priya.' },
 ];
 
 // The first screen asks for the job; saving it starts setup on this computer. Start with an example needs no typing:

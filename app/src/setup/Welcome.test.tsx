@@ -371,12 +371,15 @@ test('starter jobs fill and focus the box with a complete job, without saving or
   const ipc = native(); const user = userEvent.setup(); render(<App />);
   await screen.findByRole('heading', { name: headline });
   const field = screen.getByRole<HTMLTextAreaElement>('textbox', { name: headline });
+  expect(screen.getAllByRole('button').filter(button => button.closest('[aria-label="Or try"]')).map(button => button.textContent)).toEqual(['Summarize a web page', 'Look up a live fact', 'Turn notes into a to-do list']);
   await user.click(screen.getByRole('button', { name: 'Summarize a web page' }));
-  expect(field.value).toBe('Summarize https://example.com in three short bullet points.');
-  await user.click(screen.getByRole('button', { name: 'Draft a release checklist' }));
-  expect(field.value).toBe('Draft a release checklist for a small open-source command-line tool.');
-  await user.click(screen.getByRole('button', { name: 'Compare two approaches' }));
-  expect(field.value).toBe("Compare SQLite and PostgreSQL for a small team's internal app, then recommend one.");
+  expect(field.value).toBe('Read RFC 2119 at https://www.rfc-editor.org/rfc/rfc2119.txt and explain in three short bullet points when a specification says MUST, SHOULD and MAY.');
+  await user.click(screen.getByRole('button', { name: 'Turn notes into a to-do list' }));
+  expect(field.value).toBe('Turn these notes into a to-do list with an owner and a due day for each item: Priya sends the launch email on Tuesday. Sam fixes the sign-up bug before Monday. Lee books the venue by Friday and shares the budget with Priya.');
+  await user.click(screen.getByRole('button', { name: 'Look up a live fact' }));
+  expect(field.value).toBe('What is the current stable version of Kubernetes? Read https://dl.k8s.io/release/stable.txt and answer in one sentence, with the version exactly as the page gives it.');
+  // No starter points at a placeholder page.
+  expect(field.value).not.toContain('example.com');
   expect(document.activeElement).toBe(field);
   expect(screen.getByRole('button', { name: 'Save job and set up' }).matches(':disabled')).toBe(false);
   expect(ipc.mock.calls.some(([command]) => ['first_job_begin', 'setup_select_local'].includes(command))).toBe(false);

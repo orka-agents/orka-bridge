@@ -33,11 +33,13 @@ type Props = {
   switchTo?: { name: string; choose: () => void };
 };
 
+// Each starter asks for something the Navigator can do here: a task card, an agent card or an explanation. None asks for
+// what it can't set up yet (instructions.md), such as a repository monitor or a charter.
 const starters: { label: string; message: string }[] = [
-  { label: 'Create a task', message: 'I want to give one of my agents a task.' },
-  { label: 'Watch a repo', message: 'Review new pull requests on my repo automatically.' },
-  { label: 'Write a charter', message: 'I want agents on the team cluster to ask before they change anything.' },
-  { label: 'Set up an agent', message: 'Help me set up a new agent.' },
+  { label: 'Create a task', message: 'Have an agent read https://go.dev/VERSION?m=text and tell me the latest Go release.' },
+  { label: 'Summarize releases', message: 'Make me an agent that reads a GitHub repository’s latest release page and sums up what changed in five bullet points.' },
+  { label: 'Set up an agent', message: 'Make me an agent that reads a web page I name and lists every date and deadline on it, with the sentence each came from.' },
+  { label: 'How tests work', message: 'How do an agent’s tests work, and how can a test show the agent really used its tools?' },
   { label: 'Explain Orka to me', message: 'I’m new to Orka. What is a Task, and how is it different from an agent?' },
 ];
 const vendors: Record<Exclude<ThinksWith['kind'], 'cluster'>, string> = { copilot: 'GitHub Copilot', openai: 'OpenAI', anthropic: 'Anthropic' };

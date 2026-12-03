@@ -66,7 +66,10 @@ test('an empty conversation offers the message box and starters, and sends to th
   expect(screen.getByRole('main', { name: 'What do you want done?' })).toBeTruthy();
   expect(screen.getByText('The Navigator explains Orka and sets things up with you. Nothing is created until you confirm a card.')).toBeTruthy();
   expect(await screen.findByText('gpt-5.6-terra', { exact: false })).toBeTruthy();
-  expect(screen.getByRole('group', { name: 'Or start with' }).textContent).toContain('Explain Orka to me');
+  const starters = screen.getByRole('group', { name: 'Or start with' });
+  expect(within(starters).getAllByRole('button').map(button => button.textContent)).toEqual(['Create a task', 'Summarize releases', 'Set up an agent', 'How tests work', 'Explain Orka to me']);
+  // Every starter is something the Navigator can do here; it can't set up a repository monitor or write a charter yet.
+  expect(starters.textContent).not.toMatch(/Watch a repo|charter/);
   await user.type(screen.getByRole('textbox', { name: 'Message' }), 'What is a Session?');
   await user.click(screen.getByRole('button', { name: 'Send' }));
   await waitFor(() => expect(calls.find(call => call.command === 'navigator_send')?.args).toEqual({ message: 'What is a Session?' }));
@@ -721,11 +724,11 @@ test('a starter that fails behaves exactly as typing its text and sending', asyn
   await waitFor(() => expect(starter.matches(':disabled')).toBe(false));
   await user.click(starter);
   expect(await screen.findByRole('article', { name: 'Not sent' })).toBeTruthy();
-  expect(screen.getByText('I want to give one of my agents a task.', { selector: '.nav-user' })).toBeTruthy();
-  expect((screen.getByRole('textbox', { name: 'Message' }) as HTMLTextAreaElement).value).toBe('I want to give one of my agents a task.');
+  expect(screen.getByText('Have an agent read https://go.dev/VERSION?m=text and tell me the latest Go release.', { selector: '.nav-user' })).toBeTruthy();
+  expect((screen.getByRole('textbox', { name: 'Message' }) as HTMLTextAreaElement).value).toBe('Have an agent read https://go.dev/VERSION?m=text and tell me the latest Go release.');
   nav.refuse = undefined;
   await user.click(screen.getByRole('button', { name: 'Try again' }));
-  await waitFor(() => expect(calls.filter(call => call.command === 'navigator_send').map(call => call.args.message)).toEqual(['I want to give one of my agents a task.', 'I want to give one of my agents a task.']));
+  await waitFor(() => expect(calls.filter(call => call.command === 'navigator_send').map(call => call.args.message)).toEqual(['Have an agent read https://go.dev/VERSION?m=text and tell me the latest Go release.', 'Have an agent read https://go.dev/VERSION?m=text and tell me the latest Go release.']));
   expect(screen.queryByRole('article', { name: 'Not sent' })).toBeNull();
 });
 

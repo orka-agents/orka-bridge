@@ -159,7 +159,7 @@ function digest(text: string) {
 const uuid = (seed: string) => { const d = digest(seed); return `${d.slice(0, 8)}-${d.slice(8, 12)}-4${d.slice(13, 16)}-8${d.slice(17, 20)}-${d.slice(20, 32)}`; };
 const installation = uuid('installation');
 // The saved first job, as native keeps it: one at a time, or one it can't read, with the same refusals.
-let firstJob: { id: string; prompt: string; phase: 'setup' } | null = scenario === 'jobSaved' || jobRunScenario ? { id: uuid('first-job'), prompt: scenario === 'jobQuestion' ? 'Compare two approaches' : 'Summarize https://example.com in three bullet points', phase: 'setup' } : null;
+let firstJob: { id: string; prompt: string; phase: 'setup' } | null = scenario === 'jobSaved' || jobRunScenario ? { id: uuid('first-job'), prompt: scenario === 'jobQuestion' ? 'Compare two approaches' : 'Read RFC 2119 at https://www.rfc-editor.org/rfc/rfc2119.txt and explain in three short bullet points when a specification says MUST, SHOULD and MAY.', phase: 'setup' } : null;
 let firstJobUnreadable: string | null = scenario === 'jobUnreadable' ? uuid('first-job-unreadable') : null;
 const withFirstJob = (value: unknown) => typeof value === 'object' && value !== null
   ? { ...value, ...(firstJob ? { firstJob } : firstJobUnreadable ? { firstJobUnreadable } : {}) } : value;
@@ -230,10 +230,10 @@ function jobWork(prompt: string) {
   // jobQuestion: the reviewer passes a reply that asks for what the job left out. Bridge has no signal for that today.
   if (scenario === 'jobQuestion') return { instructions: 'Compare the two approaches the person names and recommend one.', answer: 'Which two approaches would you like me to compare? Tell me what they are and what you are choosing between, and I will compare them.', review: { verdict: 'done', summary: 'The job names no approaches, so the answer rightly asks which two to compare.', gaps: [] } };
   if (/title/i.test(prompt)) return { instructions: 'Fetch the page and reply with its title only.', answer: 'The title is Example Domain.', review: { verdict: 'done', summary: 'It gives the page’s title.', gaps: [] } };
-  const bullets = ['- Example Domain is a page kept for use in examples in documents.', '- Anyone may use it in examples without asking first.', '- It links to more information about reserved example domains.'];
-  const instructions = 'Fetch https://example.com and summarize what it says in three short bullet points.';
-  if (scenario === 'jobPartly') return { instructions, answer: bullets.slice(0, 2).join('\n'), review: { verdict: 'partly', summary: 'It summarizes the page in two bullet points, not three.', gaps: ['A third bullet point.'] } };
-  if (scenario === 'jobNotDone') return { instructions, answer: 'Example.com is a website.', review: { verdict: 'notDone', summary: 'It names the site instead of summarizing what the page says.', gaps: ['A summary of what the page says.', 'Three bullet points.'] } };
+  const bullets = ['- MUST: RFC 2119 says the requirement is absolute; an implementation that skips it does not conform.', '- SHOULD: there may be valid reasons to do otherwise, but only after weighing the full implications.', '- MAY: the item is truly optional; one implementation can include it and another leave it out.'];
+  const instructions = 'Fetch https://www.rfc-editor.org/rfc/rfc2119.txt and explain, in three short bullet points, when a specification says MUST, SHOULD and MAY, using only what the page says.';
+  if (scenario === 'jobPartly') return { instructions, answer: bullets.slice(0, 2).join('\n'), review: { verdict: 'partly', summary: 'It explains MUST and SHOULD, but not MAY.', gaps: ['When a specification says MAY.'] } };
+  if (scenario === 'jobNotDone') return { instructions, answer: 'RFC 2119 is a document about keywords.', review: { verdict: 'notDone', summary: 'It names the document instead of explaining the three keywords.', gaps: ['When a specification says MUST, SHOULD and MAY.', 'Three bullet points.'] } };
   return { instructions, answer: bullets.join('\n'), review: scenario === 'jobUnknown' ? null : { verdict: 'done', summary: 'It summarizes the page in three bullet points.', gaps: [] } };
 }
 // The example's test running on this computer holds the workspace, as native names it in a job's snapshot.
