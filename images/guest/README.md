@@ -341,8 +341,11 @@ Missing tools or references fail rather than download.
 
 Assembly normalizes the five application OCI archive references with the existing
 collector, retaining original manifest/config/layer bytes. The node ships once, as
-`node.docker.tar`: a Docker-save archive with the original config and verified
-uncompressed layer diffIDs, for Docker's classic outer store. Assembly verifies the
+`node.docker.tar`: a Docker-save archive with the original config, for Docker's
+classic outer store. Assembly decompresses each layer, checks its diffID against the
+config and stores it xz-compressed (single-threaded preset 9, so the bytes repeat).
+`docker load` decompresses the layers with the guest's `xz` and checks the same
+diffIDs before it accepts the image. Assembly verifies the
 node's selected OCI archive and converts it, but does not copy it into the factory.
 Nothing at boot would read that copy: lifecycle loads `node.docker.tar` into Docker,
 and kmx reads only the node's index, manifest and config files from the bundle and
