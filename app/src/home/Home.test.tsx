@@ -237,6 +237,20 @@ test('an agent card writes an ordinary agent file on the Navigator’s model onl
   expect(onOpenAgent).toHaveBeenCalledWith('1b2b93c4-375c-4815-9717-39852a96e412');
 });
 
+test('an agent card naming a saved agent offers that agent, to open or to give a task, instead of a second create', async () => {
+  const draft = { kind: 'agent', name: 'web-reader', description: 'Reads pages', instructions: 'Read the page.', tools: ['web_fetch'] };
+  nav.turns = [turn('Q', `A first draft.\n\n${card(draft)}`)];
+  const user = userEvent.setup(); const { onOpenAgent } = home();
+  const proposed = await screen.findByRole('article', { name: 'Proposed agent' });
+  await waitFor(() => expect(within(proposed).getByText('You already have an agent named web-reader. Open it, give it a task, or choose another name with Edit.')).toBeTruthy());
+  expect(within(proposed).queryByRole('button', { name: 'Create agent' })).toBeNull();
+  await user.click(within(proposed).getByRole('button', { name: 'Open in Designer' }));
+  expect(onOpenAgent).toHaveBeenCalledWith(SAMPLE_DOCUMENT_ID);
+  await user.click(within(proposed).getByRole('button', { name: 'Give it a task' }));
+  await waitFor(() => expect(calls.find(call => call.command === 'navigator_send')?.args.message).toBe('I want to give my agent web-reader a task.'));
+  expect(calls.some(call => call.command === 'agent_create')).toBe(false);
+});
+
 test('an agent created after switching places is recorded in the conversation it was proposed in', async () => {
   const draft = { kind: 'agent', name: 'issue-summary', description: 'Summarises new issues', instructions: 'Read each issue.', tools: [] };
   const places: Record<string, Turn[]> = { '': [turn('Q', `A first draft.\n\n${card(draft)}`)], [cluster.targetId]: [turn('Q', `A first draft.\n\n${card(draft)}`)] };

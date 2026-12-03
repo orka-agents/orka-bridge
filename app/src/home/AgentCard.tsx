@@ -15,9 +15,10 @@ const validName = (name: string) => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.tes
 
 // Create agent writes an ordinary agent file in Bridge's folder: agent_create, then agent_save with the draft.
 // `model` is the model the Navigator thinks with on this place: the connected AI offers it, so the new agent starts on it.
-export default function AgentCard({ cardKey, proposal, record, actionable, agents, model, onCreated, onOpenAgent }: {
+// A name already saved offers that agent instead: open it, or ask the Navigator for a task for it (`onAsk`).
+export default function AgentCard({ cardKey, proposal, record, actionable, agents, model, onCreated, onOpenAgent, onAsk }: {
   cardKey: string; proposal: AgentProposal; record: CardRecord; actionable: boolean; agents: AgentEntry[]; model?: string;
-  onCreated: () => void; onOpenAgent: (documentId: string) => void;
+  onCreated: () => void; onOpenAgent: (documentId: string) => void; onAsk?: (message: string) => void;
 }) {
   const [error, setError] = useState<string>();
   const update = useCardUpdate(cardKey);
@@ -25,7 +26,7 @@ export default function AgentCard({ cardKey, proposal, record, actionable, agent
   const created = record.status === 'created' ? record.agent : undefined;
   // A created card names the model its file was written with; a proposal names the one it would be.
   const thinks = created ? created.model : model;
-  const taken = agents.some(agent => agent.name === proposal.name);
+  const existing = agents.find(agent => agent.name === proposal.name);
   const open = actionable && record.status === 'proposed';
   // A create on its way and a draft that wasn't written are kept in the record, so a card that remounts keeps them.
   const busy = !!record.sending;
@@ -67,14 +68,19 @@ export default function AgentCard({ cardKey, proposal, record, actionable, agent
     </dl>
     {shown && <div className="alert alert-failed"><p className="alert-title" role="alert">{shown}</p></div>}
     {created ? <div className="nav-actions"><Button type="button" kind="primary" onClick={() => onOpenAgent(created.documentId)}>Open in Designer</Button></div>
-      : open && <>
+      : open && existing && !busy ? <>
         <div className="nav-actions">
-          <Button type="button" kind="primary" disabled={busy || taken} aria-busy={busy ? 'true' : undefined} title={taken ? 'Choose another name with Edit.' : undefined} onClick={() => { void create(); }}>Create agent</Button>
-          <Button type="button" kind="secondary" disabled={busy} onClick={() => update(current => ({ ...current, status: 'editing' }))}>Edit</Button>
-          <Button type="button" kind="quiet" disabled={busy} onClick={() => update(current => ({ ...current, status: 'dismissed' }))}>Cancel</Button>
+          <Button type="button" kind="primary" onClick={() => onOpenAgent(existing.id)}>Open in Designer</Button>
+          {onAsk && <Button type="button" kind="secondary" onClick={() => onAsk(`I want to give my agent ${proposal.name} a task.`)}>Give it a task</Button>}
+          <Button type="button" kind="quiet" onClick={() => update(current => ({ ...current, status: 'editing' }))}>Edit</Button>
+          <Button type="button" kind="quiet" onClick={() => update(current => ({ ...current, status: 'dismissed' }))}>Cancel</Button>
         </div>
-        {taken && <p className="muted nav-reason">You already have an agent named {proposal.name}. Choose another name with Edit.</p>}
-      </>}
+        <p className="muted nav-reason">You already have an agent named {proposal.name}. Open it, give it a task, or choose another name with Edit.</p>
+      </> : open && <div className="nav-actions">
+        <Button type="button" kind="primary" disabled={busy} aria-busy={busy ? 'true' : undefined} onClick={() => { void create(); }}>Create agent</Button>
+        <Button type="button" kind="secondary" disabled={busy} onClick={() => update(current => ({ ...current, status: 'editing' }))}>Edit</Button>
+        <Button type="button" kind="quiet" disabled={busy} onClick={() => update(current => ({ ...current, status: 'dismissed' }))}>Cancel</Button>
+      </div>}
   </article>;
 }
 

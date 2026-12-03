@@ -353,7 +353,7 @@ function Answer({ cardKey, reply, record, actionable, agents, model, onAsk, onOp
     </div>
     {card?.kind === 'task' && <TaskCard cardKey={cardKey} proposal={card} record={record} actionable={actionable('task')} agents={agents} blockedFor={blockedFor} onOpenAgent={onOpenAgent} onAsk={onAsk} place={place} />}
     {card?.kind === 'agent' && <AgentCard cardKey={cardKey} proposal={card} record={record} actionable={actionable('agent')} agents={agents} model={model}
-      onCreated={onAgentCreated} onOpenAgent={onOpenAgent} />}
+      onCreated={onAgentCreated} onOpenAgent={onOpenAgent} onAsk={onAsk} />}
     {card?.kind === 'explain' && <Explain card={card} onAsk={onAsk} onOpenPage={onOpenPage} />}
     {/* The digest pages the answer drew on, named by the Navigator and checked against the bundled digest. */}
     {!task && reply.sources.length > 0 && <p className="nav-sources muted">From the docs: {reply.sources.map((source, index) => {
