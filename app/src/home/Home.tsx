@@ -127,7 +127,7 @@ function TooOld({ active, onOpenPage, switchTo }: Pick<Props, 'active' | 'onOpen
     <Hero lede={false} active={active} />
     <article className="card nav-gate" aria-labelledby="nav-gate-title">
       <header className="nav-gate-head"><StatusIcon state="not-started" /><h2 id="nav-gate-title">The Navigator isn’t available on this computer yet.</h2><StatusPill state="not-started">Not available yet</StatusPill></header>
-      <p>The workspace on this computer can’t run the Navigator yet, and setting it up again won’t change that: a later Bridge update brings it. Nothing was sent to the workspace. {switchTo ? `The Navigator can think with ${switchTo.name} instead. ` : 'The Navigator can think with a cluster’s AI instead. '}Designer still works here: Try a task runs on this computer.</p>
+      <p>The workspace on this computer can’t run the Navigator, and setting it up again won’t change that. Nothing was sent to the workspace. {switchTo ? `The Navigator can think with ${switchTo.name} instead. ` : 'The Navigator can think with a cluster’s AI instead. '}Designer still works here: Try a task runs on this computer.</p>
       <div className="nav-actions">
         {switchTo && <Button type="button" kind="primary" onClick={switchTo.choose}>Switch to {switchTo.name}</Button>}
         <Button type="button" kind={switchTo ? 'secondary' : 'primary'} onClick={() => onOpenPage('Designer')}>Open Designer</Button>
@@ -139,10 +139,6 @@ function TooOld({ active, onOpenPage, switchTo }: Pick<Props, 'active' | 'onOpen
       <p className="nav-composer-placeholder">Ask anything, or describe a task</p>
       <div className="nav-composer-foot"><span className="nav-line">Navigator · not available on this computer yet</span><Button type="button" kind="secondary" size="large" disabled title={reason}>Send</Button></div>
     </section>
-    <div className="nav-starters" role="group" aria-label="Or start with">
-      <span className="muted">Or start with</span>
-      {starters.map(starter => <Button key={starter.label} type="button" kind="secondary" disabled title={reason}>{starter.label}</Button>)}
-    </div>
   </section>;
 }
 

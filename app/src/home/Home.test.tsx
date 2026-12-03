@@ -657,7 +657,7 @@ const failures: { kind: string; refuse?: string; settle?: string; says: string }
   { kind: 'lost workspace', settle: 'workspaceUnavailable', says: 'The workspace on this computer stopped answering. Start it again from This computer in Clusters. Your agents and files are kept.' },
   { kind: 'permission', settle: 'permission', says: 'Your access to this cluster doesn’t allow “create agents” in its namespace. Ask the cluster’s administrator to add it.' },
   { kind: 'model', refuse: 'model', says: 'Connect the AI in Clusters, then try again.' },
-  { kind: 'unsupported', settle: 'workspaceOutdated', says: 'The workspace on this computer can’t run the Navigator yet. A later Bridge update brings it. Nothing was sent to the workspace.' },
+  { kind: 'unsupported', settle: 'workspaceOutdated', says: 'The workspace on this computer can’t run the Navigator. Nothing was sent to the workspace.' },
   { kind: 'storage', refuse: 'source', says: 'Bridge could not prepare the Navigator. Try again.' },
 ];
 for (const failure of failures) test(`a ${failure.kind} failure keeps the message and says why`, async () => {
@@ -706,7 +706,9 @@ test('a workspace too old for the Navigator says so before anything is sent, and
   render(<main aria-labelledby="page-title"><Home active revision={0} gate={ready} {...handlers} switchTo={{ name: 'team-dev', choose }} /></main>);
   expect(await screen.findByRole('heading', { name: 'The Navigator isn’t available on this computer yet.' })).toBeTruthy();
   expect(screen.getByRole('button', { name: 'Send' }).matches(':disabled')).toBe(true);
-  for (const starter of within(screen.getByRole('group', { name: 'Or start with' })).getAllByRole('button')) expect(starter.matches(':disabled')).toBe(true);
+  // Starters would lead nowhere here, so none is offered; and nothing promises a later update.
+  expect(screen.queryByRole('group', { name: 'Or start with' })).toBeNull();
+  expect(screen.queryByText(/later Bridge update/)).toBeNull();
   expect(screen.queryByRole('textbox', { name: 'Message' })).toBeNull();
   expect(screen.queryByText(/Start a fresh workspace/)).toBeNull();
   await user.click(screen.getByRole('button', { name: 'Switch to team-dev' }));
