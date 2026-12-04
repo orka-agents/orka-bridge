@@ -253,6 +253,8 @@ function jobSnapshot(documentId: string, job: Job) {
   const answered = stage === 'review';
   const work = jobWork(job.prompt);
   const reviewed = answered && !running && job.cancelledAt === null ? work.review : null;
+  const keepToken = reviewed?.verdict === 'done' ? uuid(`job-result-${documentId}-${job.count}`) : null;
+  const keptDocumentId = keepToken && docs.has(documentId) ? documentId : null;
   const unreviewable = answered && !running && job.cancelledAt === null && !work.review;
   const role = stage === 'draft' ? 'job-drafter' : stage === 'run' ? 'job' : 'job-reviewer';
   const holder = running ? null : testHolding();
@@ -262,7 +264,7 @@ function jobSnapshot(documentId: string, job: Job) {
   return {
     documentId, attemptId: null, source: null, modelConnected, model: runModel, vendor: 'openai', pending: null, error: unreviewable ? 'review' : null, report: null,
     busy: running ? { documentId, name: 'Your job' } : holder,
-    state: running ? 'running' : 'complete', stage: running ? 'observe' : 'done', canRun: !running && !holder && ready() && modelConnected,
+    state: running ? 'running' : 'complete', stage: running ? 'observe' : 'done', canRun: !running && !holder && !docs.has(documentId) && ready() && modelConnected,
     // As native, every snapshot says where cancellation stands.
     canCancel: running, canRetryCancellation: false, canCheckCancellation: false, cancellation: job.cancelledAt !== null ? 'cancelled' : 'none',
     acknowledged: [{ kind: 'Agent', name: `bridge-${role}-${job.count}`, uid: uuid(`${role}-agent${job.count}`) }, { kind: 'Task', name: `bridge-${role}-${job.count}-1`, uid: uuid(`${role}-task${job.count}`) }],
@@ -271,6 +273,7 @@ function jobSnapshot(documentId: string, job: Job) {
       answer: answered ? work.answer : null, used: answered ? ['web_fetch'] : [],
       review: reviewed,
       startedAt: wall(job.startedAt), finishedAt: running ? null : wall(ended),
+      keepToken, keptDocumentId,
     },
   };
 }
@@ -950,6 +953,23 @@ async function commandReply(command: string, args?: Record<string, unknown>): Pr
       return runSnapshot(id);
     }
     case 'job_run_start': return startJob(args);
+    case 'job_keep': {
+      const id = String(args?.id ?? '');
+      const job = jobs.get(id);
+      if (!job || !firstJob || firstJob.id !== id || firstJob.prompt !== args?.prompt) throw 'The saved job is no longer available.';
+      const snapshot = jobSnapshot(id, job);
+      if (snapshot.job.keepToken !== args?.resultToken || snapshot.job.review?.verdict !== 'done') throw 'The checked result is no longer available.';
+      const name = String(args?.name ?? '');
+      if (!/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(name) || /^(web-reader|con|prn|aux|nul|com[1-9]|lpt[1-9])$/.test(name) || [...docs.values()].some(doc => doc.name === name) && !docs.has(id)) throw 'That name is not available.';
+      if (!docs.has(id)) {
+        const work = jobWork(job.prompt);
+        const quote = (value: string) => JSON.stringify(value);
+        const agent = `---\nname: ${quote(name)}\nmodel: ${quote(runModel)}\nkmx:\n  schemaVersion: 1\n  runtime: orka\n  tools:\n    - kind: builtin\n      name: "web_fetch"\n---\n\n${work.instructions}\n`;
+        const tests = `---\nschemaVersion: 1\n---\n\n\`\`\`yaml agent-test\nid: job\ninput: ${quote(job.prompt)}\nassertions:\n  - id: check\n    type: toolCalled\n    tool: "web_fetch"\n\`\`\`\n`;
+        docs.set(id, { name, agent, tests });
+      }
+      return id;
+    }
     case 'agent_run_check_cancellation': return runSnapshot(documentId(args));
     case 'agent_chat_status': case 'agent_chat_reconnect': return chatSnapshot(documentId(args), placeOf(args));
     case 'agent_chat_new': chatNew(documentId(args), args); return chatSnapshot(documentId(args), placeOf(args));

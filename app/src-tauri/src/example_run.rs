@@ -5,7 +5,7 @@ use crate::{
         ErrorKind, NativeRunner, ParsedPair, RunCheckpoint, RunFuture, RunHandle, RunLimits,
         RunReport, RunTransport,
     },
-    local_vm::{LocalVm, LocalVmStatus},
+    local_vm::{LocalVm, LocalVmStatus, WorkspaceIdentity},
     overview::{LocalRunObservation, ReportSummary},
     pair_source::CapturedPair,
     runtime::client::VmClient,
@@ -83,6 +83,10 @@ pub struct JobOutcome {
     pub review: Option<crate::job_run::Review>,
     pub started_at: u64,
     pub finished_at: Option<u64>,
+    /// Opaque admission for preserving this exact completed result.
+    pub keep_token: Option<Uuid>,
+    /// The registered document after a successful Keep in this process.
+    pub kept_document_id: Option<DocumentId>,
 }
 /// A job to run: its id from the saved job and the sentence, checked by `valid_prompt`.
 #[derive(Clone)]
@@ -183,10 +187,20 @@ mod terminal_claim_tests {
         }
     }
 }
+#[derive(Clone)]
+struct CompletedJob {
+    prompt: String,
+    token: Uuid,
+    model: String,
+    draft: crate::job_run::Draft,
+    tests: String,
+    workspace: WorkspaceIdentity,
+}
 #[derive(Default)]
 struct State {
     retired: bool,
     snapshots: HashMap<DocumentId, RunSnapshot>,
+    completed_jobs: HashMap<DocumentId, CompletedJob>,
     active: Option<DocumentRef>,
     observation: Option<LocalRunObservation>,
     recorded_current: bool,
@@ -249,6 +263,7 @@ impl ExampleRun {
         // installation-scoped history), but suppress all of its live projections.
         if state.active.is_none() {
             state.snapshots.clear();
+            state.completed_jobs.clear();
             state.recovery.clear();
             state.observation = None;
             state.recorded_current = false;
@@ -499,7 +514,14 @@ impl ExampleRun {
             // Acquire admission under the retirement lock, never carry an old
             // workspace's lease into a newly unretired live snapshot.
             let admission = vm.try_authoring();
-            if state.active.is_some()
+            let already_kept = matches!(source, Source::Job(_))
+                && state
+                    .snapshots
+                    .get(&id)
+                    .and_then(|snapshot| snapshot.job.as_ref())
+                    .is_some_and(|outcome| outcome.kept_document_id.is_some());
+            if already_kept
+                || state.active.is_some()
                 || vm.status() != LocalVmStatus::Ready
                 || admission
                     .as_ref()
@@ -510,6 +532,7 @@ impl ExampleRun {
             }
             if state.retired {
                 state.snapshots.clear();
+                state.completed_jobs.clear();
                 state.recovery.clear();
                 state.observation = None;
                 state.recorded_current = false;
@@ -538,6 +561,9 @@ impl ExampleRun {
                 started_at: crate::overview::now(),
                 ..JobOutcome::default()
             });
+            if snapshot.job.is_some() {
+                state.completed_jobs.remove(&id);
+            }
             // Only this admission may answer for the request; denials keep the old one.
             snapshot.attempt_id = attempt_id;
             // Keep this document's receipts through preflight failures.
@@ -698,12 +724,12 @@ impl ExampleRun {
         let worker = self.clone();
         let observing = target.clone();
         if target
-            .with_client(move |installation, client| {
+            .with_client_identity(move |workspace, client| {
                 if !observing.authoring_current(&admission) {
                     worker.fail(id, "session");
                     return;
                 }
-                runtime.block_on(worker.execute_job(installation, client, observing, job, stop));
+                runtime.block_on(worker.execute_job(workspace, client, observing, job, stop));
                 if let Some(outcome) = worker
                     .0
                     .lock()
@@ -715,7 +741,7 @@ impl ExampleRun {
                     outcome.finished_at.get_or_insert_with(crate::overview::now);
                 }
                 // Every stage's Agent was recorded; only the job's run stays referenced.
-                worker.cleanup(installation, client);
+                worker.cleanup(workspace.installation, client);
             })
             .await
             .is_err()
@@ -807,13 +833,14 @@ impl ExampleRun {
     /// Drafts (unless a draft for this sentence is saved), runs, then reviews.
     async fn execute_job(
         &self,
-        installation: Uuid,
+        workspace: WorkspaceIdentity,
         client: &mut VmClient,
         vm: Arc<LocalVm>,
         job: JobInput,
         stop: watch::Receiver<bool>,
     ) {
         use crate::job_run;
+        let installation = workspace.installation;
         let id = job.id;
         if *stop.borrow() {
             self.cancelled_before_start(id);
@@ -904,11 +931,19 @@ impl ExampleRun {
                 .unwrap_or_default();
         });
         let Some(answer) = answer else {
-            self.finish_job(id, installation, &job_handle, job_report, None, &stop);
+            self.finish_job(id, installation, &job_handle, job_report, None, None, &stop);
             return;
         };
         let Ok(pair) = job_run::review_pair(&model, &job.prompt, &answer) else {
-            self.finish_job(id, installation, &job_handle, job_report, Some(None), &stop);
+            self.finish_job(
+                id,
+                installation,
+                &job_handle,
+                job_report,
+                Some(None),
+                None,
+                &stop,
+            );
             return;
         };
         self.update_job(id, |outcome| outcome.stage = "review");
@@ -921,12 +956,31 @@ impl ExampleRun {
             return;
         };
         let review = first_answer(&review_report).and_then(job_run::parse_review);
+        let completed = if job_report.verdict == crate::engine::run::Verdict::Passed
+            && review
+                .as_ref()
+                .is_some_and(|review| review.verdict == crate::job_run::ReviewVerdict::Done)
+        {
+            job_run::job_files(&model, &job.prompt, &draft)
+                .ok()
+                .map(|(_, tests)| CompletedJob {
+                    prompt: job.prompt.clone(),
+                    token: Uuid::new_v4(),
+                    model: model.clone(),
+                    draft,
+                    tests,
+                    workspace,
+                })
+        } else {
+            None
+        };
         self.finish_job(
             id,
             installation,
             &job_handle,
             job_report,
             Some(review),
+            completed,
             &stop,
         );
     }
@@ -1001,6 +1055,7 @@ impl ExampleRun {
         handle: &RunHandle,
         report: RunReport,
         review: Option<Option<crate::job_run::Review>>,
+        completed: Option<CompletedJob>,
         stop: &watch::Receiver<bool>,
     ) {
         // Claim the end before any history I/O, so Stop can't be accepted after the work is done.
@@ -1024,11 +1079,73 @@ impl ExampleRun {
             if let Some(outcome) = &mut snapshot.job {
                 outcome.review = review.flatten();
                 outcome.finished_at = Some(crate::overview::now());
+                outcome.keep_token = completed.as_ref().map(|completed| completed.token);
+            }
+            if !state.retired {
+                if let Some(completed) = completed {
+                    state.completed_jobs.insert(id, completed);
+                }
             }
         }
         if let Some(error) = error {
             self.fail(id, error);
         }
+    }
+    pub fn keep_job(
+        &self,
+        agents: &crate::agents::Agents,
+        workspace: WorkspaceIdentity,
+        id: DocumentId,
+        prompt: &str,
+        token: Uuid,
+        name: &str,
+    ) -> Result<DocumentId, &'static str> {
+        let mut state = self
+            .0
+            .lock()
+            .map_err(|_| "The job result is unavailable.")?;
+        let completed = state
+            .completed_jobs
+            .get(&id)
+            .filter(|completed| {
+                !state.retired
+                    && completed.token == token
+                    && completed.prompt == prompt
+                    && completed.workspace == workspace
+            })
+            .cloned()
+            .ok_or("This job result can no longer be kept. Run the job again.")?;
+        state
+            .snapshots
+            .get(&id)
+            .filter(|snapshot| {
+                snapshot.state == RunState::Complete
+                    && snapshot.error.is_none()
+                    && snapshot
+                        .job
+                        .as_ref()
+                        .is_some_and(|outcome| outcome.keep_token == Some(token))
+            })
+            .ok_or("This job result can no longer be kept. Run the job again.")?;
+        let (agent, tests) = crate::job_run::job_files_for_name(
+            &completed.model,
+            &completed.prompt,
+            &completed.draft,
+            name,
+        )
+        .map_err(|_| "The generated agent files are invalid.")?;
+        if tests != completed.tests {
+            return Err("The checked job files no longer match. Run the job again.");
+        }
+        let kept = agents.create_from_pair(id, name, &agent, &tests)?;
+        if let Some(outcome) = state
+            .snapshots
+            .get_mut(&id)
+            .and_then(|snapshot| snapshot.job.as_mut())
+        {
+            outcome.kept_document_id = Some(kept);
+        }
+        Ok(kept)
     }
     /// One pair, submitted and observed. Only the last stage claims the run's end;
     /// earlier stages hand back their report unless Stop or a failure ended the run.

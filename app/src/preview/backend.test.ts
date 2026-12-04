@@ -92,6 +92,23 @@ describe('preview backend replies', () => {
     if (!ready.ok || !ready.status.firstJob) return;
     expect(await jobCall('job_run_start', '12345678-1234-4abc-8def-123456789abc', ready.status.firstJob.prompt)).toEqual({ ok: false, message: 'The job is invalid.' });
     expect(await jobCall('job_run_start', ready.status.firstJob.id, ready.status.firstJob.prompt)).toMatchObject({ ok: true });
+    await new Promise(resolve => setTimeout(resolve, 150));
+    const checked = await jobCall('agent_run_status', ready.status.firstJob.id);
+    expect(checked).toMatchObject({ ok: true, snapshot: { job: { review: { verdict: 'done' } } } });
+    if (!checked.ok || !checked.snapshot.job?.keepToken) throw Error('expected a keep token');
+    const kept = await invoke('job_keep', {
+      id: ready.status.firstJob.id,
+      prompt: ready.status.firstJob.prompt,
+      resultToken: checked.snapshot.job.keepToken,
+      name: 'saved-job',
+    });
+    expect(kept).toBe(ready.status.firstJob.id);
+    expect(await invoke('agent_open', { documentId: kept })).toMatchObject({
+      documentId: ready.status.firstJob.id,
+      name: 'saved-job',
+      agent: expect.stringContaining('name: "saved-job"'),
+      tests: expect.stringContaining(`input: ${JSON.stringify(ready.status.firstJob.prompt)}`),
+    });
     await preview('scenario=jobUnreadable&speed=100');
     const unreadable = await setupStatus();
     expect(unreadable).toMatchObject({ ok: true, status: { selected: null } });

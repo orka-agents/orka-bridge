@@ -188,7 +188,17 @@ pub type FreshCheck<'a> = std::pin::Pin<
             + 'a,
     >,
 >;
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WorkspaceIdentity {
+    pub installation: bridge_runtime_protocol::Uuid,
+    pub generation: u64,
+}
+
 pub trait LocalSession: Send {
+    /// From the installation journal, never renderer input or a probing guest request.
+    fn workspace_identity(&self) -> Option<WorkspaceIdentity> {
+        None
+    }
     /// From the installed guest build metadata, never a probing guest request.
     fn run_cancel_supported(&self) -> bool {
         false
@@ -2031,6 +2041,62 @@ impl LocalVm {
                 Ok(())
             });
             // A request that finds the workspace gone says so for every later one.
+            let lost = live.lost();
+            let result = used.and_then(|()| {
+                if !inner.ready() {
+                    return Err(RuntimeError::Closed);
+                }
+                result.ok_or(RuntimeError::Unavailable)
+            });
+            (result, lost)
+        })
+        .await
+        .map_err(|_| RuntimeError::Unavailable)?;
+        if lost {
+            self.retire_lost(boot);
+        }
+        result
+    }
+    /// Native-only identity admission for work that must remain bound to the live
+    /// workspace. The live session/client custody is held through the closure; no
+    /// guest request is needed.
+    pub async fn with_client_identity<T: Send + 'static>(
+        &self,
+        work: impl FnOnce(WorkspaceIdentity, &mut VmClient) -> T + Send + 'static,
+    ) -> Result<T, RuntimeError> {
+        let Some(boot) = self.inner.ready_boot() else {
+            return Err(RuntimeError::Unavailable);
+        };
+        let mut session = self
+            .inner
+            .session
+            .clone()
+            .try_lock_owned()
+            .map_err(|_| RuntimeError::Busy)?;
+        let inner = self.inner.clone();
+        let (result, lost) = tokio::task::spawn_blocking(move || {
+            if !inner.ready() {
+                return (Err(RuntimeError::Closed), false);
+            }
+            let mut work = Some(work);
+            let mut result = None;
+            let Some(live) = session.as_mut() else {
+                return (Err(RuntimeError::Unavailable), false);
+            };
+            let Some(identity) = live.workspace_identity() else {
+                return (Err(RuntimeError::Unavailable), false);
+            };
+            if identity.installation.is_nil() || identity.generation == 0 {
+                return (Err(RuntimeError::Unavailable), false);
+            }
+            let used = live.with_client(&mut |installation, client| {
+                if installation != identity.installation {
+                    return Err(RuntimeError::RetainedState);
+                }
+                let work = work.take().ok_or(RuntimeError::Unavailable)?;
+                result = Some(work(identity, client));
+                Ok(())
+            });
             let lost = live.lost();
             let result = used.and_then(|()| {
                 if !inner.ready() {

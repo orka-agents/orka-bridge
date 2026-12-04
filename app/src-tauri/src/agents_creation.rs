@@ -46,9 +46,13 @@ pub(super) struct Pending {
 }
 impl Pending {
     pub(super) fn valid(&self) -> bool {
+        let transaction = self
+            .stage
+            .strip_prefix(".bridge-create-")
+            .and_then(|value| Uuid::parse_str(value).ok());
         self.storage.valid_name(&self.name)
             && self.id != DocumentId::SAMPLE
-            && self.stage == format!(".bridge-create-{}", self.id.0)
+            && transaction.is_some_and(|id| !id.is_nil())
     }
     fn matches(&self, parent: &Dir, leaf: &str, agents: &Agents) -> io::Result<()> {
         let root = parent.open_dir_nofollow(leaf)?;
@@ -125,6 +129,109 @@ impl Agents {
     pub fn create(&self, name: &str, model: Option<&str>) -> Result<DocumentId> {
         self.create_with_repo(name, model, None)
     }
+    pub fn create_from_pair(
+        &self,
+        id: DocumentId,
+        name: &str,
+        agent: &str,
+        tests: &str,
+    ) -> Result<DocumentId> {
+        if id == DocumentId::SAMPLE || id.0.is_nil() || !valid_name(name) || name == "web-reader" {
+            return Err("The agent name or identity is invalid.");
+        }
+        let parsed = crate::engine::run::ParsedPair::parse(agent.as_bytes(), tests.as_bytes())
+            .map_err(|_| "The generated agent files are invalid.")?;
+        if parsed.agent().name() != Some(name) {
+            return Err("The generated agent name does not match the selected name.");
+        }
+        self.mutate(|registry, data| {
+            if let Some(entry) = registry.agents.iter().find(|entry| entry.id == id) {
+                if entry.name != name || !entry.storage.is_bridge() {
+                    return Err("The job identity is already registered under another name.");
+                }
+                let exact = self
+                    .folder(entry)?
+                    .inspect()?
+                    .is_some_and(|pair| pair.agent == agent && pair.tests == tests);
+                return if exact {
+                    Ok(id)
+                } else {
+                    Err("The job identity is already registered with different files.")
+                };
+            }
+            if registry.pending.iter().any(|pending| pending.id == id) {
+                return Err("The agent has an unfinished creation. Retry after it recovers.");
+            }
+            if registry
+                .agents
+                .iter()
+                .any(|entry| entry.name == name && entry.storage.is_bridge())
+                || registry
+                    .pending
+                    .iter()
+                    .any(|entry| entry.name == name && entry.storage.is_bridge())
+            {
+                return Err(COLLISION);
+            }
+            let parent = self.creation_dir(true).map_err(|_| CREATE_ERROR)?;
+            match parent.symlink_metadata(name) {
+                Err(e) if e.kind() == io::ErrorKind::NotFound => (),
+                Ok(_) => return Err(COLLISION),
+                Err(_) => return Err(CREATE_ERROR),
+            }
+            let transaction = Uuid::new_v4();
+            if transaction.is_nil() {
+                return Err(CREATE_ERROR);
+            }
+            let stage = format!(".bridge-create-{transaction}");
+            let builder = cap_std::fs::DirBuilder::new();
+            #[cfg(unix)]
+            let builder = {
+                use cap_std::fs::DirBuilderExt;
+                let mut builder = builder;
+                builder.mode(0o700);
+                builder
+            };
+            parent
+                .create_dir_with(&stage, &builder)
+                .map_err(|_| CREATE_ERROR)?;
+            let root = parent.open_dir_nofollow(&stage).map_err(|_| CREATE_ERROR)?;
+            let identity = Identity::read(&root).map_err(|_| CREATE_ERROR)?;
+            let folder = AgentFolder::created(self.home.clone(), name, id)?;
+            folder
+                .seed_created_pair(&root, agent, tests)
+                .map_err(|_| CREATE_ERROR)?;
+            sync(&parent).map_err(|_| CREATE_ERROR)?;
+            let pending = Pending {
+                id,
+                name: name.into(),
+                stage,
+                identity,
+                storage: Storage::Bridge,
+            };
+            registry.pending.push(pending.clone());
+            registry.save(data)?;
+
+            drop(root);
+            publish_no_replace(&parent, &pending.stage, name).map_err(|e| {
+                if matches!(
+                    e,
+                    crate::runtime::image_types::ImageError::Storage(io::ErrorKind::AlreadyExists)
+                ) {
+                    COLLISION
+                } else {
+                    CREATE_ERROR
+                }
+            })?;
+            sync(&parent).map_err(|_| CREATE_ERROR)?;
+            pending
+                .matches(&parent, name, self)
+                .map_err(|_| CREATE_ERROR)?;
+            registry.agents.push(pending.registration());
+            registry.pending.retain(|pending| pending.id != id);
+            Ok(id)
+        })
+    }
     pub fn create_with_repo(
         &self,
         name: &str,
@@ -179,7 +286,7 @@ impl Agents {
                 Err(_) => return Err(CREATE_ERROR),
             }
             let id = DocumentId(Uuid::new_v4());
-            let stage = format!(".bridge-create-{}", id.0);
+            let stage = format!(".bridge-create-{}", Uuid::new_v4());
             let builder = cap_std::fs::DirBuilder::new();
             #[cfg(unix)]
             let builder = {

@@ -300,6 +300,54 @@ fn restart_recovers_complete_staged_or_published_exact_directory() {
 }
 
 #[test]
+fn creation_from_pair_publishes_exact_bytes_and_retries_by_fixed_id() {
+    let home = tempfile::tempdir().unwrap();
+    let data = tempfile::tempdir().unwrap();
+    let agents = owner(home.path(), data.path());
+    let id = DocumentId(Uuid::new_v4());
+    let draft = crate::job_run::Draft {
+        instructions: "Fetch the page and return its title.".into(),
+        tools: vec!["web_fetch".into()],
+        check: crate::job_run::Check::Contains {
+            value: "Example Domain".into(),
+        },
+    };
+    let (agent, tests) = crate::job_run::job_files_for_name(
+        "model/example",
+        "Read https://example.com",
+        &draft,
+        "job-12345678",
+    )
+    .unwrap();
+
+    assert_eq!(
+        agents
+            .create_from_pair(id, "job-12345678", &agent, &tests)
+            .unwrap(),
+        id
+    );
+    assert_eq!(
+        agents
+            .create_from_pair(id, "job-12345678", &agent, &tests)
+            .unwrap(),
+        id,
+        "an exact retry returns the published document"
+    );
+    let pair = agents.get(id).unwrap().open().unwrap();
+    assert_eq!(pair.agent, agent);
+    assert_eq!(pair.tests, tests);
+    assert_eq!(agents.list().unwrap().len(), 2);
+
+    assert!(agents
+        .create_from_pair(id, "different-name", &agent, &tests)
+        .is_err());
+    assert!(agents
+        .create_from_pair(id, "job-12345678", &agent, "different test bytes")
+        .is_err());
+    assert_eq!(agents.get(id).unwrap().open().unwrap().agent, pair.agent);
+}
+
+#[test]
 fn recovery_rejects_replaced_directory_even_with_copied_marker() {
     let home = tempfile::tempdir().unwrap();
     let data = tempfile::tempdir().unwrap();
