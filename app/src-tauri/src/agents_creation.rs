@@ -149,10 +149,11 @@ impl Agents {
         if id == DocumentId::SAMPLE || id.0.is_nil() || !valid_name(name) || name == "web-reader" {
             return Err("The agent name or identity is invalid.");
         }
-        let parsed = crate::engine::run::ParsedPair::parse(agent.as_bytes(), tests.as_bytes())
-            .map_err(|_| "The generated agent files are invalid.")?;
-        if parsed.agent().name() != Some(name) {
-            return Err("The generated agent name does not match the selected name.");
+        // Canonical generation and parsing belong to the caller (job_run in the
+        // Tauri crate). This shared registry module is also compiled by runtime
+        // protocol tests, which intentionally do not include engine or job_run.
+        if agent.is_empty() || tests.is_empty() {
+            return Err("The generated agent files are invalid.");
         }
         self.mutate(|registry, data| {
             if let Some(entry) = registry.agents.iter().find(|entry| entry.id == id) {

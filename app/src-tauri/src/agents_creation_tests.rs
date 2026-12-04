@@ -306,20 +306,7 @@ fn creation_from_pair_publishes_exact_bytes_and_retries_by_fixed_id() {
     let data = tempfile::tempdir().unwrap();
     let agents = owner(home.path(), data.path());
     let id = DocumentId(Uuid::new_v4());
-    let draft = crate::job_run::Draft {
-        instructions: "Fetch the page and return its title.".into(),
-        tools: vec!["web_fetch".into()],
-        check: crate::job_run::Check::Contains {
-            value: "Example Domain".into(),
-        },
-    };
-    let (agent, tests) = crate::job_run::job_files_for_name(
-        "model/example",
-        "Read https://example.com",
-        &draft,
-        "job-12345678",
-    )
-    .unwrap();
+    let (agent, tests) = checked_pair("job-12345678");
 
     assert_eq!(
         agents
@@ -349,15 +336,12 @@ fn creation_from_pair_publishes_exact_bytes_and_retries_by_fixed_id() {
 }
 
 fn checked_pair(name: &str) -> (String, String) {
-    let draft = crate::job_run::Draft {
-        instructions: "Fetch the page and return its title.".into(),
-        tools: vec!["web_fetch".into()],
-        check: crate::job_run::Check::Contains {
-            value: "Example Domain".into(),
-        },
-    };
-    crate::job_run::job_files_for_name("model/example", "Read https://example.com", &draft, name)
-        .unwrap()
+    (
+        format!(
+            "---\nname: {name:?}\nmodel: \"model/example\"\nkmx:\n  schemaVersion: 1\n  runtime: orka\n---\n\nFetch the page and return its title.\n"
+        ),
+        "---\nschemaVersion: 1\n---\n\n```yaml agent-test\nid: job\ninput: \"Read https://example.com\"\nassertions:\n  - id: check\n    type: contains\n    value: \"Example Domain\"\n```\n".into(),
+    )
 }
 
 #[test]
@@ -444,20 +428,10 @@ fn pair_failure_after_publish_recovers_exact_retry_and_refuses_differences() {
             .unwrap(),
         id
     );
-    let different_draft = crate::job_run::Draft {
-        instructions: "Return a different title.".into(),
-        tools: Vec::new(),
-        check: crate::job_run::Check::Contains {
-            value: "A different title".into(),
-        },
-    };
-    let (different_agent, different_tests) = crate::job_run::job_files_for_name(
-        "model/example",
-        "Read https://example.com",
-        &different_draft,
-        "job-12345678",
-    )
-    .unwrap();
+    let (different_agent, different_tests) = (
+        agent.replace("Fetch the page", "Read the page"),
+        tests.replace("Example Domain", "A different title"),
+    );
     assert!(restarted
         .create_from_pair(id, "job-12345678", &different_agent, &different_tests,)
         .is_err());
