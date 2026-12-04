@@ -1863,12 +1863,11 @@ mod tests {
         }
         owner.retire_for_workspace_replacement();
         owner.new_conversation(id).unwrap();
-        // Drive the real detached task through its failed old-client completion.
-        for _ in 0..100 {
-            if vm.try_authoring().is_some() {
-                break;
-            }
-            tokio::task::yield_now().await;
+        // Drive the real detached task through its failed old-client completion. It reads the
+        // agent source on a blocking thread first, so this waits on time, not on a yield count.
+        let waited = Instant::now();
+        while vm.try_authoring().is_none() && waited.elapsed() < Duration::from_secs(10) {
+            tokio::time::sleep(Duration::from_millis(5)).await;
         }
         assert!(
             vm.try_authoring().is_some(),
