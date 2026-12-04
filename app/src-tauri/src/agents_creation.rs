@@ -136,6 +136,16 @@ impl Agents {
         agent: &str,
         tests: &str,
     ) -> Result<DocumentId> {
+        self.create_from_pair_with_hook(id, name, agent, tests, |_| Ok(()))
+    }
+    pub(crate) fn create_from_pair_with_hook(
+        &self,
+        id: DocumentId,
+        name: &str,
+        agent: &str,
+        tests: &str,
+        mut fault: impl FnMut(&'static str) -> Result<()>,
+    ) -> Result<DocumentId> {
         if id == DocumentId::SAMPLE || id.0.is_nil() || !valid_name(name) || name == "web-reader" {
             return Err("The agent name or identity is invalid.");
         }
@@ -202,6 +212,7 @@ impl Agents {
                 .seed_created_pair(&root, agent, tests)
                 .map_err(|_| CREATE_ERROR)?;
             sync(&parent).map_err(|_| CREATE_ERROR)?;
+            fault("before-pending")?;
             let pending = Pending {
                 id,
                 name: name.into(),
@@ -227,6 +238,7 @@ impl Agents {
             pending
                 .matches(&parent, name, self)
                 .map_err(|_| CREATE_ERROR)?;
+            fault("after-publish")?;
             registry.agents.push(pending.registration());
             registry.pending.retain(|pending| pending.id != id);
             Ok(id)
@@ -286,7 +298,7 @@ impl Agents {
                 Err(_) => return Err(CREATE_ERROR),
             }
             let id = DocumentId(Uuid::new_v4());
-            let stage = format!(".bridge-create-{}", Uuid::new_v4());
+            let stage = format!(".bridge-create-{}", id.0);
             let builder = cap_std::fs::DirBuilder::new();
             #[cfg(unix)]
             let builder = {

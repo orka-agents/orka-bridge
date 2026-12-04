@@ -542,6 +542,10 @@ impl ExampleRun {
             state.recorded_current = false;
             state.stop = Some(sender);
             state.recovery.remove(&id);
+            let is_job = matches!(source, Source::Job(_));
+            if is_job {
+                state.completed_jobs.remove(&id);
+            }
             let snapshot = state
                 .snapshots
                 .entry(id)
@@ -556,14 +560,11 @@ impl ExampleRun {
             snapshot.stage = Some("capture");
             snapshot.model = None;
             snapshot.vendor = None;
-            snapshot.job = matches!(source, Source::Job(_)).then(|| JobOutcome {
+            snapshot.job = is_job.then(|| JobOutcome {
                 stage: "draft",
                 started_at: crate::overview::now(),
                 ..JobOutcome::default()
             });
-            if snapshot.job.is_some() {
-                state.completed_jobs.remove(&id);
-            }
             // Only this admission may answer for the request; denials keep the old one.
             snapshot.attempt_id = attempt_id;
             // Keep this document's receipts through preflight failures.
@@ -1048,6 +1049,7 @@ impl ExampleRun {
     }
     /// History keeps the job's own run. `review` None: the job gave no answer;
     /// Some(None): the review was unusable; after the review stage the run already ended.
+    #[allow(clippy::too_many_arguments)]
     fn finish_job(
         &self,
         id: DocumentId,

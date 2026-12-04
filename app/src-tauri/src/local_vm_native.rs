@@ -689,10 +689,7 @@ impl LocalFactory for NativeFactory {
                     let cancel_supported =
                         run_cancel_guest(&installed.identity().build_source_commit);
                     let journal = custody.take_for_launch(&closed)?;
-                    #[cfg(any(
-                        all(windows, target_arch = "x86_64"),
-                        all(target_os = "macos", target_arch = "aarch64")
-                    ))]
+                    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
                     let generation = journal.record().generation;
                     drop(custody); // A stopped worker returns the original owner through this slot.
                     #[cfg(windows)]

@@ -1,7 +1,7 @@
 //! A job drafted, run and reviewed against a fake guest. The fake answers each Task by its
 //! Agent's role (drafter, job, reviewer), so no model is ever called.
 use bridge_engine::{
-    agent_folder::{AgentFolder, DocumentId},
+    agent_folder::DocumentId,
     agents::Agents,
     example_run::{ExampleRun, JobInput, RunSnapshot, RunState},
     job_run::ReviewVerdict,
@@ -529,13 +529,34 @@ async fn a_passed_done_job_keeps_the_exact_pair_once_and_refuses_stale_evidence(
         )
         .is_err());
 
+    let refused = f.run.start_job(f.vm.clone(), input.clone()).unwrap();
+    assert_eq!(refused.state, RunState::Complete, "a kept job cannot rerun");
+    f.vm.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_started_rerun_invalidates_the_previous_keep_token() {
+    let f = fixture(Script::new()).await;
+    let input = job(PROMPT);
     f.run.start_job(f.vm.clone(), input.clone()).unwrap();
-    assert!(
-        f.run
-            .keep_job(&f.agents, f.identity, input.id, PROMPT, token, &name,)
-            .is_err(),
-        "starting a rerun invalidates the earlier result token"
-    );
+    let token = finished(&f, input.id)
+        .await
+        .job
+        .unwrap()
+        .keep_token
+        .unwrap();
+    f.run.start_job(f.vm.clone(), input.clone()).unwrap();
+    assert!(f
+        .run
+        .keep_job(
+            &f.agents,
+            f.identity,
+            input.id,
+            PROMPT,
+            token,
+            "job-12345678",
+        )
+        .is_err());
     f.vm.shutdown().await.unwrap();
 }
 

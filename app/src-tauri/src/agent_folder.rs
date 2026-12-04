@@ -283,11 +283,6 @@ impl AgentFolder {
         self.seed_created_pair(root, &agent, &tests)
     }
     pub(crate) fn seed_created_pair(&self, root: &Dir, agent: &str, tests: &str) -> io::Result<()> {
-        let parsed = crate::engine::run::ParsedPair::parse(agent.as_bytes(), tests.as_bytes())
-            .map_err(|_| invalid())?;
-        if parsed.agent().name() != Some(self.name.as_str()) {
-            return Err(invalid());
-        }
         if self.repo.is_none() {
             replace(root, MARKER, &self.owner)?;
         }
