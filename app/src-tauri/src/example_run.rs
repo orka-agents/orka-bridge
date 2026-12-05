@@ -863,11 +863,7 @@ impl ExampleRun {
         let worker = self.clone();
         let observing = target.clone();
         if target
-            .with_client_identity(move |workspace, client| {
-                if !observing.authoring_current(&admission) {
-                    worker.fail(id, "session");
-                    return;
-                }
+            .with_client_identity(admission, move |workspace, client| {
                 runtime.block_on(worker.execute_job(workspace, client, observing, job, stop));
                 if let Some(outcome) = worker
                     .0

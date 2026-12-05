@@ -1758,7 +1758,7 @@ impl LocalVm {
         }
         Ok(UpgradeCancelOutcome::Completed)
     }
-    /// Atomic Run/Chat admission, separate from each bounded VM request.
+    /// Atomic Run/Chat/Keep admission, separate from each bounded VM request.
     pub fn try_authoring(&self) -> Option<tokio::sync::OwnedMutexGuard<()>> {
         let state = self.inner.state.lock().unwrap();
         if state.stopped == Some(false)
@@ -2057,25 +2057,37 @@ impl LocalVm {
         }
         result
     }
-    /// Native-only identity admission for work that must remain bound to the live
-    /// workspace. The live session/client custody is held through the closure; no
-    /// guest request is needed.
+    /// Hold the current workspace's identity for a local authoring operation.
+    pub async fn with_authoring_identity<T: Send + 'static>(
+        self: &Arc<Self>,
+        work: impl FnOnce(WorkspaceIdentity) -> T + Send + 'static,
+    ) -> Result<T, RuntimeError> {
+        let lease = self.try_authoring().ok_or(RuntimeError::Busy)?;
+        self.with_client_identity(Arc::new(lease), move |workspace, _| work(workspace))
+            .await
+    }
+    /// Hold live session custody under a previously acquired authoring lease.
     pub async fn with_client_identity<T: Send + 'static>(
-        &self,
+        self: &Arc<Self>,
+        admission: Arc<tokio::sync::OwnedMutexGuard<()>>,
         work: impl FnOnce(WorkspaceIdentity, &mut VmClient) -> T + Send + 'static,
     ) -> Result<T, RuntimeError> {
         let Some(boot) = self.inner.ready_boot() else {
             return Err(RuntimeError::Unavailable);
         };
-        let mut session = self
+        let session = self
             .inner
             .session
             .clone()
             .try_lock_owned()
             .map_err(|_| RuntimeError::Busy)?;
-        let inner = self.inner.clone();
+        let vm = self.clone();
         let (result, lost) = tokio::task::spawn_blocking(move || {
-            if !inner.ready() {
+            // Release the session before admitting more authoring work, even if
+            // the caller drops its future while the blocking work is in progress.
+            let lease = admission;
+            let mut session = session;
+            if !vm.inner.ready() {
                 return (Err(RuntimeError::Closed), false);
             }
             let mut work = Some(work);
@@ -2090,6 +2102,9 @@ impl LocalVm {
                 return (Err(RuntimeError::Unavailable), false);
             }
             let used = live.with_client(&mut |installation, client| {
+                if !vm.authoring_current(&lease) {
+                    return Err(RuntimeError::Closed);
+                }
                 if installation != identity.installation {
                     return Err(RuntimeError::RetainedState);
                 }
@@ -2099,7 +2114,7 @@ impl LocalVm {
             });
             let lost = live.lost();
             let result = used.and_then(|()| {
-                if !inner.ready() {
+                if !vm.inner.ready() {
                     return Err(RuntimeError::Closed);
                 }
                 result.ok_or(RuntimeError::Unavailable)

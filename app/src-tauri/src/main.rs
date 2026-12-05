@@ -590,7 +590,7 @@ async fn job_keep(
     let agents = agents.inner().clone();
     let jobs = jobs.inner().clone();
     let state = state.inner().clone();
-    vm.with_client_identity(move |workspace, _| {
+    vm.with_authoring_identity(move |workspace| {
         jobs.with_saved_job(id, &prompt, |job| {
             state.keep_job(&agents, workspace, id, &job.prompt, result_token, &name)
         })
