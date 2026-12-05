@@ -5,8 +5,8 @@ export type ContextView = { id: string; name: string; current: boolean };
 export type TargetView = { id: string; context_id: string; context_name: string; service_name: string; service_namespace: string; watched_namespace: string; image: string };
 export type ProviderView = { id: string; name: string; ready: boolean };
 export type AccessStatus = 'connected' | 'needServiceAccount' | 'denied' | 'unavailable' | 'unsupportedCredential';
-export const clusterChecks = ['configuration', 'credentials', 'clusterApi', 'compatibility', 'serviceAccount', 'permissions', 'orkaIdentity', 'orkaConnection', 'agents', 'providers'] as const;
-export const clusterResults = ['unknown', 'connectionFailed', 'authenticationRejected', 'permissionDenied', 'unsupportedCredential', 'incompatible', 'identityRejected', 'noProviders'] as const;
+export const clusterChecks = ['configuration', 'credentials', 'clusterApi', 'compatibility', 'serviceAccount', 'permissions', 'orkaIdentity', 'orkaConnection', 'orkaPodSelection', 'orkaPeerValidation', 'orkaPortForward', 'agents', 'providers'] as const;
+export const clusterResults = ['unknown', 'connectionFailed', 'timedOut', 'authenticationRejected', 'permissionDenied', 'unsupportedCredential', 'incompatible', 'identityRejected', 'noProviders'] as const;
 export type ClusterFailure = { check: typeof clusterChecks[number]; result: typeof clusterResults[number] };
 export type AccessView = { status: AccessStatus; providers: ProviderView[]; failure: ClusterFailure | null };
 export class ClusterRequestError extends Error {

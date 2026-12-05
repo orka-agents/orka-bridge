@@ -114,6 +114,9 @@ pub enum Check {
     Permissions,
     OrkaIdentity,
     OrkaConnection,
+    OrkaPodSelection,
+    OrkaPeerValidation,
+    OrkaPortForward,
     Agents,
     Providers,
 }
@@ -123,6 +126,7 @@ pub enum Check {
 pub enum CheckResult {
     Unknown,
     ConnectionFailed,
+    TimedOut,
     AuthenticationRejected,
     PermissionDenied,
     UnsupportedCredential,
@@ -153,6 +157,14 @@ impl Check {
     }
     pub(crate) fn unknown(self) -> AccessOutcome {
         self.fail(CheckResult::Unknown)
+    }
+    pub(crate) fn timed_out(self) -> AccessOutcome {
+        match self {
+            Self::OrkaPodSelection | Self::OrkaPeerValidation | Self::OrkaPortForward => {
+                self.fail(CheckResult::TimedOut)
+            }
+            _ => self.unknown(),
+        }
     }
 }
 impl ClusterFailure {

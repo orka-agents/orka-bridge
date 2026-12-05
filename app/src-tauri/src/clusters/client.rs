@@ -1234,7 +1234,7 @@ pub(super) fn echoed(value: &Value, bearer: &str) -> bool {
         _ => false,
     }
 }
-/// Bounds one check by the shared operation deadline; a timeout is unknown at that check.
+/// Bounds one check by the shared operation deadline and keeps its active step.
 async fn within<T>(
     deadline: Instant,
     check: Check,
@@ -1243,7 +1243,7 @@ async fn within<T>(
     check.begin();
     timeout_at(deadline, work)
         .await
-        .unwrap_or_else(|_| Err(check.current().unknown()))
+        .unwrap_or_else(|_| Err(check.current().timed_out()))
         .map_err(|e| e.at(check))
 }
 fn kube_error(check: Check, error: kube::Error) -> AccessOutcome {

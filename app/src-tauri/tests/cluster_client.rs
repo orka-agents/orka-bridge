@@ -1113,6 +1113,7 @@ struct ApiFixture {
     impersonation: Mutex<Vec<ImpersonatedRequest>>,
     deny: Mutex<bool>,
     forward_status: Mutex<Option<u16>>,
+    peer_latency: std::time::Duration,
     replacement: Mutex<bool>,
     deployment_replacement: Mutex<bool>,
     queries: Mutex<Vec<String>>,
@@ -1175,6 +1176,11 @@ impl ApiFixture {
                             })
                             .collect(),
                     ));
+                    if path.starts_with("/api/v1/namespaces/control/")
+                        || path.starts_with("/apis/apps/v1/namespaces/control/")
+                    {
+                        std::thread::sleep(fixture.peer_latency);
+                    }
                     if path.contains("/portforward") {
                         if let Some(status) = *fixture.forward_status.lock().unwrap() {
                             let body = json!({"kind":"Status","apiVersion":"v1","status":"Failure","reason":"Forbidden","message":"unavailable","code":status}).to_string();
@@ -2562,7 +2568,7 @@ async fn use_deadline_during_pod_opening_keeps_the_connection_stage() {
     let _ = last_release.send(());
     assert_eq!(
         result,
-        Some(failed(Check::OrkaConnection, CheckResult::Unknown))
+        Some(failed(Check::OrkaPodSelection, CheckResult::TimedOut))
     );
 }
 
