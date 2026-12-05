@@ -127,7 +127,7 @@ test.each([true, false])('reopening an already kept job (visible: %s) finds the 
   if (!active) {
     expect(onKept).not.toHaveBeenCalled();
   } else {
-    expect(onKept).toHaveBeenCalledExactlyOnceWith(job.id);
+    await waitFor(() => expect(onKept).toHaveBeenCalledExactlyOnceWith(job.id));
   }
   expect(open).toBeTruthy();
   expect(ipc.mock.calls.every(([command]) => command !== 'job_run_start')).toBe(true);
