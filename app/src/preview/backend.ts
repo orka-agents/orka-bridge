@@ -6,8 +6,9 @@ import { mockIPC, mockWindows } from '@tauri-apps/api/mocks';
 import agentSource from '../../src-tauri/example-agent/web-reader.agent.md?raw';
 import testSource from '../../src-tauri/example-agent/web-reader.agent.test.md?raw';
 import { SAMPLE_DOCUMENT_ID } from '../designer/agent-api';
-import type { RunSnapshot } from '../designer/run-api';
+import type { JobReview, RunSnapshot } from '../designer/run-api';
 import { NAVIGATOR_ID } from '../home/navigator-api';
+import type { Observation } from '../overview/api';
 import { orkaPermissions } from '../clusters/api';
 import { sidebarPreference } from '../chrome/sidebar';
 import { themePreference } from '../chrome/theme';
@@ -224,11 +225,11 @@ if (scenario === 'jobBusy') run = { documentId: SAMPLE_DOCUMENT_ID, startedAt: n
 // jobPartly and jobNotDone end with those reviews; jobUnknown keeps the answer but can't review it, as native's review error.
 type Job = { startedAt: number; cancelledAt: number | null; count: number; prompt: string };
 const jobs = new Map<string, Job>();
-const keptChecks = new Map<string, { source: ReturnType<typeof source>; report: NonNullable<RunSnapshot['report']> }>();
+const keptChecks = new Map<string, { result: Observation; report: NonNullable<RunSnapshot['report']> }>();
 let jobCount = 0;
 const jobStageEnds = [['draft', 3], ['run', 8], ['review', 11]] as const;
 const jobPrompt = (prompt: unknown) => typeof prompt === 'string' && prompt.length > 0 && prompt === prompt.trim() && new TextEncoder().encode(prompt).length <= 8 * 1024 && [...prompt].every(c => c === '\n' || c === '\t' || !(c.charCodeAt(0) < 32 || c.charCodeAt(0) >= 127 && c.charCodeAt(0) < 160));
-function jobWork(prompt: string) {
+function jobWork(prompt: string): { instructions: string; answer: string; review: JobReview | null } {
   // jobQuestion: the reviewer passes a reply that asks for what the job left out. Bridge has no signal for that today.
   if (scenario === 'jobQuestion') return { instructions: 'Compare the two approaches the person names and recommend one.', answer: 'Which two approaches would you like me to compare? Tell me what they are and what you are choosing between, and I will compare them.', review: { verdict: 'done', summary: 'The job names no approaches, so the answer rightly asks which two to compare.', gaps: [] } };
   if (/title/i.test(prompt)) return { instructions: 'Fetch the page and reply with its title only.', answer: 'The title is Example Domain.', review: { verdict: 'done', summary: 'It gives the page’s title.', gaps: [] } };
@@ -246,6 +247,9 @@ function testHolding() {
 function runningJob() {
   for (const [id, job] of jobs) if (job.cancelledAt === null && (now() - job.startedAt) / 1000 < jobStageEnds[2][1]) return id;
   return null;
+}
+function jobAgent(role: string, count: number) {
+  return { kind: 'Agent' as const, name: `bridge-${role}-${count}`, uid: uuid(`${role}-agent${count}`) };
 }
 function jobSnapshot(documentId: string, job: Job) {
   const elapsed = ((job.cancelledAt ?? now()) - job.startedAt) / 1000;
@@ -269,7 +273,7 @@ function jobSnapshot(documentId: string, job: Job) {
     state: running ? 'running' : 'complete', stage: running ? 'observe' : 'done', canRun: !running && !holder && !docs.has(documentId) && ready() && modelConnected,
     // As native, every snapshot says where cancellation stands.
     canCancel: running, canRetryCancellation: false, canCheckCancellation: false, cancellation: job.cancelledAt !== null ? 'cancelled' : 'none',
-    acknowledged: [{ kind: 'Agent', name: `bridge-${role}-${job.count}`, uid: uuid(`${role}-agent${job.count}`) }, { kind: 'Task', name: `bridge-${role}-${job.count}-1`, uid: uuid(`${role}-task${job.count}`) }],
+    acknowledged: [jobAgent(role, job.count), { kind: 'Task', name: `bridge-${role}-${job.count}-1`, uid: uuid(`${role}-task${job.count}`) }],
     job: {
       stage, instructions: drafted ? work.instructions : null, tools: drafted ? ['web_fetch'] : [],
       answer: answered ? work.answer : null, used: answered ? ['web_fetch'] : [],
@@ -277,7 +281,7 @@ function jobSnapshot(documentId: string, job: Job) {
       startedAt: wall(job.startedAt), finishedAt: running ? null : wall(ended),
       keepToken, keptDocumentId,
     },
-  };
+  } satisfies RunSnapshot;
 }
 function startJob(args?: Record<string, unknown>) {
   // The same refusals as native: the AI first, then a job's id never names an agent.
@@ -295,7 +299,7 @@ function startJob(args?: Record<string, unknown>) {
   return jobSnapshot(id, job);
 }
 
-function runSnapshot(documentId: string) {
+function runSnapshot(documentId: string): RunSnapshot {
   const job = jobs.get(documentId);
   const doc = docs.get(documentId);
   const kept = keptChecks.get(documentId);
@@ -304,7 +308,7 @@ function runSnapshot(documentId: string) {
     const busy = jobHolding ? { documentId: jobHolding, name: 'Your job' } : testHolding();
     return {
       documentId, busy, modelConnected, model: runModel, vendor: 'openai',
-      ...kept, pending: null, error: null, attemptId: null,
+      source: kept.result.source, report: kept.report, pending: null, error: null, attemptId: null,
       state: 'complete', stage: 'done', canRun: !busy && ready() && modelConnected,
       canCancel: false, canRetryCancellation: false, canCheckCancellation: false,
       cancellation: 'none', acknowledged: [],
@@ -318,7 +322,7 @@ function runSnapshot(documentId: string) {
   const base = { documentId, busy: holder, modelConnected, source: doc ? source(doc) : null, pending: null, error: null };
   if (!run || run.documentId !== documentId) return { ...base, attemptId: null, state: 'idle', stage: null, canRun, report: null, acknowledged: [] };
   const elapsed = ((run.cancelledAt ?? now()) - run.startedAt) / 1000;
-  const acknowledged = [{ kind: 'Agent', name: doc?.name ?? 'agent', uid: uuid(`agent${run.count}`) }, { kind: 'Task', name: `${doc?.name ?? 'agent'}-test-${run.count}`, uid: uuid(`task${run.count}`) }];
+  const acknowledged: RunSnapshot['acknowledged'] = [{ kind: 'Agent', name: doc?.name ?? 'agent', uid: uuid(`agent${run.count}`) }, { kind: 'Task', name: `${doc?.name ?? 'agent'}-test-${run.count}`, uid: uuid(`task${run.count}`) }];
   const captured = { ...base, source: run.source, model: runModel, attemptId: run.attemptId, acknowledged };
   if (run.cancelledAt !== null) return { ...captured, state: 'complete', stage: 'done', canRun, cancellation: 'cancelled', report: { verdict: 'cancelled', cases: [{
     id: 'published-checksum', title: 'Copies the checksum from the page', phase: 'Cancelled', question: kubectlQuestion, answer: null, completedTools: [], assertions: [], verdict: 'cancelled',
@@ -474,19 +478,23 @@ function chatSend(id: string, message: string, args?: Record<string, unknown>) {
   chats.set(key, chat);
 }
 
+function localObservation(documentId: string, source: Observation['source'], agent: { name: string; uid: string }, observedAt: number, report: NonNullable<RunSnapshot['report']>): Observation {
+  return {
+    installation, documentId, source, namespace: 'bridge-runs', agentName: agent.name, agentUid: agent.uid,
+    observedAt, state: 'complete',
+    report: { verdict: report.verdict, passed: report.cases.filter(c => c.verdict === 'passed').length, total: report.cases.length },
+  };
+}
 // The last finished local run, recorded for Overview the way native local-results does.
 function localResult(documentId: string) {
+  const kept = keptChecks.get(documentId);
+  if (kept) return kept.result;
   if (!run || run.documentId !== documentId) return null;
   const snapshot = runSnapshot(documentId);
   if (snapshot.state !== 'complete' || !snapshot.report || !run.source) return null;
-  const cases = snapshot.report.cases;
   const finished = run.cancelledAt ?? run.startedAt + runSeconds * 1000;
-  return {
-    installation, documentId, source: run.source, namespace: 'bridge-runs', agentName: snapshot.acknowledged[0].name, agentUid: snapshot.acknowledged[0].uid,
-    // Native times are Unix milliseconds; the preview clock runs at speed, so convert back to wall time.
-    observedAt: Math.round(finished / speed), state: 'complete',
-    report: { verdict: snapshot.report.verdict, passed: cases.filter(c => c.verdict === 'passed').length, total: cases.length },
-  };
+  // Native times are Unix milliseconds; the preview clock runs at speed, so convert back to wall time.
+  return localObservation(documentId, run.source, snapshot.acknowledged[0], Math.round(finished / speed), snapshot.report);
 }
 function savedFiles() {
   return {
@@ -972,8 +980,8 @@ async function commandReply(command: string, args?: Record<string, unknown>): Pr
       const id = String(args?.id ?? '');
       const job = jobs.get(id);
       if (!job || !firstJob || firstJob.id !== id || firstJob.prompt !== args?.prompt) throw 'The saved job is no longer available.';
-      const snapshot = jobSnapshot(id, job);
-      if (snapshot.job.keepToken !== args?.resultToken || snapshot.job.review?.verdict !== 'done') throw 'The checked result is no longer available.';
+      const { keepToken, review, finishedAt } = jobSnapshot(id, job).job;
+      if (keepToken !== args?.resultToken || review?.verdict !== 'done' || finishedAt === null) throw 'The checked result is no longer available.';
       const name = String(args?.name ?? '');
       if (!/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(name) || /^(web-reader|con|prn|aux|nul|com[1-9]|lpt[1-9])$/.test(name) || [...docs.values()].some(doc => doc.name === name) && !docs.has(id)) throw 'That name is not available.';
       if (!docs.has(id)) {
@@ -983,12 +991,13 @@ async function commandReply(command: string, args?: Record<string, unknown>): Pr
         const tests = `---\nschemaVersion: 1\n---\n\n\`\`\`yaml agent-test\nid: job\ninput: ${quote(job.prompt)}\nassertions:\n  - id: check\n    type: toolCalled\n    tool: "web_fetch"\n\`\`\`\n`;
         const doc = { name, agent, tests };
         docs.set(id, doc);
-        keptChecks.set(id, { source: source(doc), report: { verdict: 'passed', cases: [{
+        const report: NonNullable<RunSnapshot['report']> = { verdict: 'passed', cases: [{
           id: 'job', phase: 'Succeeded', question: job.prompt, answer: work.answer,
           completedTools: ['web_fetch'],
           assertions: [{ id: 'check', kind: 'toolCalled', expected: 'web_fetch', verdict: 'passed' }],
           verdict: 'passed',
-        }] } });
+        }] };
+        keptChecks.set(id, { report, result: localObservation(id, source(doc), jobAgent('job', job.count), finishedAt, report) });
       }
       return id;
     }

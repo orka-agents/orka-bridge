@@ -76,6 +76,7 @@ export default function JobRun({ job, onDiscard, onKept = () => {}, onManageConn
         ? await agentCall('agent_open', undefined, job.id).catch(() => undefined) : undefined;
       if (!mounted.current || request !== epoch.current) return;
       if (saved?.documentId && saved.storage === 'bridge') {
+        setSnapshot(undefined); setStatusLost(false); setRecheckStart(false);
         setKeptId(saved.documentId); start = false;
       } else if (observed.ok && observed.snapshot.job) {
         if (observed.snapshot.state === 'running' || !observed.snapshot.job.review && observed.snapshot.cancellation !== 'cancelled' && observed.snapshot.cancellation !== 'beforeStart') onResultInvalidated();

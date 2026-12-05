@@ -133,6 +133,26 @@ test.each([true, false])('reopening an already kept job (visible: %s) finds the 
   expect(ipc.mock.calls.every(([command]) => command !== 'job_run_start')).toBe(true);
 });
 
+test('checking status after a failed read clears recovery when the job was already kept', async () => {
+  vi.stubGlobal('isTauri', true);
+  let reads = 0;
+  const ipc = vi.fn(command => {
+    if (command === 'agent_run_status') return ++reads === 1 ? Promise.reject(Error('temporary observation')) : idle;
+    if (command === 'agent_open') return { documentId: job.id, name: 'release-summary', agent: 'Instructions', tests: 'First test', storage: 'bridge' };
+    throw Error(`Unexpected ${command}`);
+  });
+  mockIPC(ipc);
+  const user = userEvent.setup();
+  render(<JobRun job={job} onDiscard={() => {}} resultSeen />);
+
+  expect(await screen.findByRole('region', { name: 'Unknown result' })).toBeTruthy();
+  await user.click(screen.getByRole('button', { name: 'Check job status' }));
+  expect(await screen.findByRole('button', { name: 'Open in Designer' })).toBeTruthy();
+  expect(screen.queryByRole('region', { name: 'Unknown result' })).toBeNull();
+  expect(screen.queryByRole('button', { name: 'Check job status' })).toBeNull();
+  expect(ipc.mock.calls.map(([command]) => command)).toEqual(['agent_run_status', 'agent_run_status', 'agent_open']);
+});
+
 for (const [verdict, heading, status] of [
   ['done', 'Done.', 'The job is done.'],
   ['partly', 'Done in part.', 'The job is partly done.'],
