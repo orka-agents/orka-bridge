@@ -345,7 +345,7 @@ fn checked_pair(name: &str) -> (String, String) {
 }
 
 #[test]
-fn pair_failure_before_pending_is_inert_and_exact_retry_uses_a_new_stage() {
+fn pair_failure_before_pending_removes_the_stage_and_exact_retry_succeeds() {
     let home = tempfile::tempdir().unwrap();
     let data = tempfile::tempdir().unwrap();
     let agents = owner(home.path(), data.path());
@@ -376,7 +376,7 @@ fn pair_failure_before_pending_is_inert_and_exact_retry_uses_a_new_stage() {
                 .starts_with(".bridge-create-")
         })
         .collect();
-    assert_eq!(stages.len(), 1, "the pre-Pending stage is never adopted");
+    assert!(stages.is_empty(), "the unjournaled stage is removed");
 
     assert_eq!(
         agents
@@ -394,8 +394,8 @@ fn pair_failure_before_pending_is_inert_and_exact_retry_uses_a_new_stage() {
                 .to_string_lossy()
                 .starts_with(".bridge-create-"))
             .count(),
-        1,
-        "the successful retry publishes a fresh stage and leaves only the inert orphan"
+        0,
+        "the successful retry leaves no stage"
     );
 }
 
@@ -438,6 +438,43 @@ fn pair_failure_after_publish_recovers_exact_retry_and_refuses_differences() {
     let pair = restarted.get(id).unwrap().open().unwrap();
     assert_eq!(pair.agent, agent);
     assert_eq!(pair.tests, tests);
+}
+
+#[test]
+fn a_late_pair_name_collision_allows_the_same_job_to_retry_with_a_free_name() {
+    let home = tempfile::tempdir().unwrap();
+    let data = tempfile::tempdir().unwrap();
+    let agents = owner(home.path(), data.path());
+    let id = DocumentId(Uuid::new_v4());
+    let name = "job-12345678";
+    let root = folder(home.path(), name);
+    let (agent, tests) = checked_pair(name);
+    assert!(agents
+        .create_from_pair_with_hook(id, name, &agent, &tests, |point| {
+            if point == "before-pending" {
+                fs::create_dir(&root).unwrap();
+                fs::write(root.join("keep"), b"creator bytes").unwrap();
+            }
+            Ok(())
+        })
+        .unwrap_err()
+        .contains("Choose another name"));
+    assert_eq!(fs::read(root.join("keep")).unwrap(), b"creator bytes");
+    assert_eq!(fs::read_dir(&root).unwrap().count(), 1);
+
+    let restarted = owner(home.path(), data.path());
+    let next = "different-name";
+    let (agent, tests) = checked_pair(next);
+    assert_eq!(
+        restarted
+            .create_from_pair(id, next, &agent, &tests)
+            .unwrap(),
+        id
+    );
+    let kept = restarted.get(id).unwrap().open().unwrap();
+    assert_eq!((kept.agent, kept.tests), (agent, tests));
+    assert_eq!(fs::read(root.join("keep")).unwrap(), b"creator bytes");
+    assert_eq!(fs::read_dir(folder(home.path(), "")).unwrap().count(), 2);
 }
 
 #[test]

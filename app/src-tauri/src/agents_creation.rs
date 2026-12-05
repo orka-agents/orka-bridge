@@ -207,13 +207,23 @@ impl Agents {
                 .create_dir_with(&stage, &builder)
                 .map_err(|_| CREATE_ERROR)?;
             let root = parent.open_dir_nofollow(&stage).map_err(|_| CREATE_ERROR)?;
-            let identity = Identity::read(&root).map_err(|_| CREATE_ERROR)?;
-            let folder = AgentFolder::created(self.home.clone(), name, id)?;
-            folder
-                .seed_created_pair(&root, agent, tests)
-                .map_err(|_| CREATE_ERROR)?;
-            sync(&parent).map_err(|_| CREATE_ERROR)?;
-            fault("before-pending")?;
+            let mut prepare = || {
+                let identity = Identity::read(&root).map_err(|_| CREATE_ERROR)?;
+                let folder = AgentFolder::created(self.home.clone(), name, id)?;
+                folder
+                    .seed_created_pair(&root, agent, tests)
+                    .map_err(|_| CREATE_ERROR)?;
+                sync(&parent).map_err(|_| CREATE_ERROR)?;
+                fault("before-pending")?;
+                Ok(identity)
+            };
+            let identity = match prepare() {
+                Ok(identity) => identity,
+                Err(error) => {
+                    let _ = root.remove_open_dir_all();
+                    return Err(error);
+                }
+            };
             let pending = Pending {
                 id,
                 name: name.into(),
@@ -222,19 +232,27 @@ impl Agents {
                 storage: Storage::Bridge,
             };
             registry.pending.push(pending.clone());
-            registry.save(data)?;
+            registry.save(data)?; // If the save may have committed, leave the stage for recovery.
 
             drop(root);
-            publish_no_replace(&parent, &pending.stage, name).map_err(|e| {
-                if matches!(
-                    e,
-                    crate::runtime::image_types::ImageError::Storage(io::ErrorKind::AlreadyExists)
-                ) {
-                    COLLISION
-                } else {
-                    CREATE_ERROR
+            match publish_no_replace(&parent, &pending.stage, name) {
+                Ok(()) => (),
+                Err(crate::runtime::image_types::ImageError::Storage(
+                    io::ErrorKind::AlreadyExists,
+                )) => {
+                    // Nothing was published. Release this ID durably before removing its stage.
+                    registry.pending.retain(|entry| entry.id != id);
+                    registry.save(data)?;
+                    if let Ok(root) = parent.open_dir_nofollow(&pending.stage) {
+                        if Identity::read(&root).is_ok_and(|identity| identity == pending.identity)
+                        {
+                            let _ = root.remove_open_dir_all();
+                        }
+                    }
+                    return Err(COLLISION);
                 }
-            })?;
+                Err(_) => return Err(CREATE_ERROR),
+            }
             sync(&parent).map_err(|_| CREATE_ERROR)?;
             pending
                 .matches(&parent, name, self)
