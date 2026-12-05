@@ -117,6 +117,23 @@ describe('preview backend replies', () => {
       agent: expect.stringContaining('name: "saved-job"'),
       tests: expect.stringContaining(`input: ${JSON.stringify(ready.status.firstJob.prompt)}`),
     });
+    const beforeEdit = await agentCall('agent_open', undefined, ready.status.firstJob.id);
+    const edited = await agentCall('agent_save', `${beforeEdit.agent}\nAn edit.`, ready.status.firstJob.id);
+    expect(edited.source?.agent).not.toBe(beforeEdit.source?.agent);
+    expect.soft(await runCall('agent_run_status', ready.status.firstJob.id)).toMatchObject({ ok: true, snapshot: {
+      state: 'complete', report: { verdict: 'passed' }, source: beforeEdit.source,
+    } });
+    expect.soft(await runCall('agent_run', ready.status.firstJob.id)).toMatchObject({ ok: true, snapshot: {
+      state: 'running', report: null, source: edited.source,
+    } });
+    expect((await readFiles()).files.find(file => file.documentId === kept)?.localResult).toBeNull();
+    await vi.waitFor(async () => {
+      expect(await runCall('agent_run_status', ready.status.firstJob!.id)).toMatchObject({ ok: true, snapshot: {
+        state: 'complete', report: { verdict: 'passed', cases: [{ id: 'published-checksum' }] }, source: edited.source,
+      } });
+    });
+    expect((await readFiles()).files.find(file => file.documentId === kept)?.localResult).toMatchObject({ source: edited.source, report: { verdict: 'passed' } });
+
     await preview('scenario=jobUnreadable&speed=100');
     const unreadable = await setupStatus();
     expect(unreadable).toMatchObject({ ok: true, status: { selected: null } });

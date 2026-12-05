@@ -6,6 +6,7 @@ import { mockIPC, mockWindows } from '@tauri-apps/api/mocks';
 import agentSource from '../../src-tauri/example-agent/web-reader.agent.md?raw';
 import testSource from '../../src-tauri/example-agent/web-reader.agent.test.md?raw';
 import { SAMPLE_DOCUMENT_ID } from '../designer/agent-api';
+import type { RunSnapshot } from '../designer/run-api';
 import { NAVIGATOR_ID } from '../home/navigator-api';
 import { orkaPermissions } from '../clusters/api';
 import { sidebarPreference } from '../chrome/sidebar';
@@ -223,6 +224,7 @@ if (scenario === 'jobBusy') run = { documentId: SAMPLE_DOCUMENT_ID, startedAt: n
 // jobPartly and jobNotDone end with those reviews; jobUnknown keeps the answer but can't review it, as native's review error.
 type Job = { startedAt: number; cancelledAt: number | null; count: number; prompt: string };
 const jobs = new Map<string, Job>();
+const keptChecks = new Map<string, { source: ReturnType<typeof source>; report: NonNullable<RunSnapshot['report']> }>();
 let jobCount = 0;
 const jobStageEnds = [['draft', 3], ['run', 8], ['review', 11]] as const;
 const jobPrompt = (prompt: unknown) => typeof prompt === 'string' && prompt.length > 0 && prompt === prompt.trim() && new TextEncoder().encode(prompt).length <= 8 * 1024 && [...prompt].every(c => c === '\n' || c === '\t' || !(c.charCodeAt(0) < 32 || c.charCodeAt(0) >= 127 && c.charCodeAt(0) < 160));
@@ -296,23 +298,19 @@ function startJob(args?: Record<string, unknown>) {
 function runSnapshot(documentId: string) {
   const job = jobs.get(documentId);
   const doc = docs.get(documentId);
-  if (job && doc && jobSnapshot(documentId, job).state === 'complete') {
-    const work = jobWork(job.prompt);
+  const kept = keptChecks.get(documentId);
+  if (kept) {
+    const jobHolding = runningJob();
+    const busy = jobHolding ? { documentId: jobHolding, name: 'Your job' } : testHolding();
     return {
-      documentId, busy: null, modelConnected, model: runModel, vendor: 'openai',
-      source: source(doc), pending: null, error: null, attemptId: null,
-      state: 'complete', stage: 'done', canRun: ready() && modelConnected,
+      documentId, busy, modelConnected, model: runModel, vendor: 'openai',
+      ...kept, pending: null, error: null, attemptId: null,
+      state: 'complete', stage: 'done', canRun: !busy && ready() && modelConnected,
       canCancel: false, canRetryCancellation: false, canCheckCancellation: false,
       cancellation: 'none', acknowledged: [],
-      report: { verdict: 'passed', cases: [{
-        id: 'job', phase: 'Succeeded', question: job.prompt, answer: work.answer,
-        completedTools: ['web_fetch'],
-        assertions: [{ id: 'check', kind: 'toolCalled', expected: 'web_fetch', verdict: 'passed' }],
-        verdict: 'passed',
-      }] },
     };
   }
-  if (job) return jobSnapshot(documentId, job);
+  if (job && !doc) return jobSnapshot(documentId, job);
   // A running job holds the workspace under its fixed name; a job not yet run waits on the example's test.
   const jobHolding = runningJob();
   const holder = jobHolding ? { documentId: jobHolding, name: 'Your job' } : doc ? null : testHolding();
@@ -957,6 +955,7 @@ async function commandReply(command: string, args?: Record<string, unknown>): Pr
       const doc = docs.get(id);
       // firstTestStale: the first run is recorded against an earlier edit of the files, so its result needs running again.
       const ran = doc ? scenario === 'firstTestStale' && runCount === 0 ? { ...source(doc), agent: digest(`${doc.agent}\nAn earlier edit.`) } : source(doc) : null;
+      keptChecks.delete(id);
       run = { documentId: id, startedAt: now(), attemptId: typeof args?.attemptId === 'string' ? args.attemptId : null, count: ++runCount, source: ran, cancelledAt: null };
       return runSnapshot(id);
     }
@@ -982,7 +981,14 @@ async function commandReply(command: string, args?: Record<string, unknown>): Pr
         const quote = (value: string) => JSON.stringify(value);
         const agent = `---\nname: ${quote(name)}\nmodel: ${quote(runModel)}\nkmx:\n  schemaVersion: 1\n  runtime: orka\n  tools:\n    - kind: builtin\n      name: "web_fetch"\n---\n\n${work.instructions}\n`;
         const tests = `---\nschemaVersion: 1\n---\n\n\`\`\`yaml agent-test\nid: job\ninput: ${quote(job.prompt)}\nassertions:\n  - id: check\n    type: toolCalled\n    tool: "web_fetch"\n\`\`\`\n`;
-        docs.set(id, { name, agent, tests });
+        const doc = { name, agent, tests };
+        docs.set(id, doc);
+        keptChecks.set(id, { source: source(doc), report: { verdict: 'passed', cases: [{
+          id: 'job', phase: 'Succeeded', question: job.prompt, answer: work.answer,
+          completedTools: ['web_fetch'],
+          assertions: [{ id: 'check', kind: 'toolCalled', expected: 'web_fetch', verdict: 'passed' }],
+          verdict: 'passed',
+        }] } });
       }
       return id;
     }
