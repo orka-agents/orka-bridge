@@ -156,6 +156,12 @@ jobs:
             ${{ matrix.rust-cache }}-shared-v2-
             ${{ matrix.rust-cache-legacy || matrix.rust-cache }}-shared-v2-
             ${{ matrix.rust-cache-restore || matrix.rust-cache }}-shared-v2-
+      # A Cargo/package version change misses the exact cache key and restores
+      # older target output. Tauri leaves versioned installers and bundles in
+      # place, which can both exhaust the runner and make "one installer" fail.
+      - name: Remove stale Tauri bundles after cache fallback
+        if: steps.rust-cache.outputs.cache-hit != 'true'
+        run: rm -rf src-tauri/target/debug/bundle src-tauri/target/release/bundle
       - run: npm ci
       - run: npm run build
       - name: Clean Intel Mac shell resource check
@@ -171,6 +177,13 @@ jobs:
           bash ../scripts/test-vm-helper-macos.sh
           bash ../scripts/test-app-opens-macos.sh
           cargo +1.98.1 test --manifest-path ../runtime/Cargo.toml --locked -p bridge-runtime-protocol --test runtime_core --test windows_backend --test agents
+      - name: Reclaim temporary Mac cross-target build space
+        if: runner.os == 'macOS' && matrix.suite == 'debug-checks'
+        run: |
+          # The Intel resource check and runtime protocol tests will not run again in this job.
+          # Keep them from exhausting the disk before the app's large, parallel unit suite.
+          du -sh src-tauri/target/x86_64-apple-darwin ../runtime/target 2>/dev/null || true
+          rm -rf src-tauri/target/x86_64-apple-darwin ../runtime/target
       - name: Build opt-in physical Mac shutdown driver (no VM)
         if: runner.os == 'macOS' && matrix.suite == 'release-checks'
         run: |
