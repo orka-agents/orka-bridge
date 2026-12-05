@@ -576,6 +576,7 @@ async fn job_run_start(
 
 /// Keeps one exact checked first-job result as a Bridge-owned agent pair.
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 async fn job_keep(
     id: DocumentId,
     prompt: String,

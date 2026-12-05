@@ -103,6 +103,14 @@ describe('preview backend replies', () => {
       name: 'saved-job',
     });
     expect(kept).toBe(ready.status.firstJob.id);
+    expect(await jobCall('agent_run_status', ready.status.firstJob.id)).toMatchObject({
+      ok: true,
+      snapshot: {
+        state: 'complete',
+        report: { verdict: 'passed' },
+        source: { agent: expect.any(String), tests: expect.any(String) },
+      },
+    });
     expect(await invoke('agent_open', { documentId: kept })).toMatchObject({
       documentId: ready.status.firstJob.id,
       name: 'saved-job',

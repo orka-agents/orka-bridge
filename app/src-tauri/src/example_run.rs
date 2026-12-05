@@ -194,7 +194,9 @@ struct CompletedJob {
     model: String,
     draft: crate::job_run::Draft,
     tests: String,
+    report: RunReport,
     workspace: WorkspaceIdentity,
+    kept_source: Option<SnapshotId>,
 }
 #[derive(Default)]
 struct State {
@@ -516,10 +518,9 @@ impl ExampleRun {
             let admission = vm.try_authoring();
             let already_kept = matches!(source, Source::Job(_))
                 && state
-                    .snapshots
+                    .completed_jobs
                     .get(&id)
-                    .and_then(|snapshot| snapshot.job.as_ref())
-                    .is_some_and(|outcome| outcome.kept_document_id.is_some());
+                    .is_some_and(|completed| completed.kept_source.is_some());
             if already_kept
                 || state.active.is_some()
                 || vm.status() != LocalVmStatus::Ready
@@ -970,7 +971,9 @@ impl ExampleRun {
                     model: model.clone(),
                     draft,
                     tests,
+                    report: job_report.clone(),
                     workspace,
+                    kept_source: None,
                 })
         } else {
             None
@@ -1117,6 +1120,20 @@ impl ExampleRun {
             })
             .cloned()
             .ok_or("This job result can no longer be kept. Run the job again.")?;
+        let (agent, tests) = crate::job_run::job_files_for_name(
+            &completed.model,
+            &completed.prompt,
+            &completed.draft,
+            name,
+        )
+        .map_err(|_| "The generated agent files are invalid.")?;
+        if tests != completed.tests {
+            return Err("The checked job files no longer match. Run the job again.");
+        }
+        let source = SnapshotId::of(agent.as_bytes(), tests.as_bytes());
+        if completed.kept_source.as_ref() == Some(&source) {
+            return Ok(id);
+        }
         state
             .snapshots
             .get(&id)
@@ -1129,23 +1146,23 @@ impl ExampleRun {
                         .is_some_and(|outcome| outcome.keep_token == Some(token))
             })
             .ok_or("This job result can no longer be kept. Run the job again.")?;
-        let (agent, tests) = crate::job_run::job_files_for_name(
-            &completed.model,
-            &completed.prompt,
-            &completed.draft,
-            name,
-        )
-        .map_err(|_| "The generated agent files are invalid.")?;
-        if tests != completed.tests {
-            return Err("The checked job files no longer match. Run the job again.");
-        }
         let kept = agents.create_from_pair(id, name, &agent, &tests)?;
-        if let Some(outcome) = state
+        let snapshot = state
             .snapshots
             .get_mut(&id)
-            .and_then(|snapshot| snapshot.job.as_mut())
-        {
-            outcome.kept_document_id = Some(kept);
+            .ok_or("The job result is unavailable.")?;
+        snapshot.document_id = kept;
+        snapshot.state = RunState::Complete;
+        snapshot.busy = None;
+        snapshot.source = Some(source.clone());
+        snapshot.report = Some(completed.report);
+        snapshot.job = None;
+        snapshot.acknowledged.clear();
+        snapshot.pending = None;
+        snapshot.error = None;
+        snapshot.stage = Some("done");
+        if let Some(record) = state.completed_jobs.get_mut(&id) {
+            record.kept_source = Some(source);
         }
         Ok(kept)
     }

@@ -510,6 +510,16 @@ async fn a_passed_done_job_keeps_the_exact_pair_once_and_refuses_stale_evidence(
         bridge_engine::job_run::job_files_for_name(MODEL, PROMPT, &draft, &name).unwrap();
     assert_eq!(pair.agent, expected_agent);
     assert_eq!(pair.tests, expected_tests);
+    let kept_status = f.run.status_document(&f.vm, input.id);
+    assert!(
+        kept_status.job.is_none(),
+        "registered agents read as ordinary agents"
+    );
+    assert_eq!(
+        kept_status.report.unwrap().verdict,
+        bridge_engine::engine::run::Verdict::Passed
+    );
+    assert_eq!(kept_status.source, Some(pair.source.clone()));
     assert_eq!(
         f.run
             .keep_job(&f.agents, f.identity, input.id, PROMPT, token, &name,)
@@ -531,6 +541,24 @@ async fn a_passed_done_job_keeps_the_exact_pair_once_and_refuses_stale_evidence(
 
     let refused = f.run.start_job(f.vm.clone(), input.clone()).unwrap();
     assert_eq!(refused.state, RunState::Complete, "a kept job cannot rerun");
+
+    let changed_tests = pair.tests.replace("\"web_fetch\"", "\"file_read\"");
+    std::fs::write(
+        f.home
+            .path()
+            .join("Orka/agents")
+            .join(&name)
+            .join(format!("{name}.agent.test.md")),
+        changed_tests,
+    )
+    .unwrap();
+    let changed_pair = f.agents.get(input.id).unwrap().inspect().unwrap().unwrap();
+    let after_edit = f.run.status_document(&f.vm, input.id);
+    assert_eq!(
+        after_edit.report.unwrap().verdict,
+        bridge_engine::engine::run::Verdict::Passed
+    );
+    assert_ne!(after_edit.source.unwrap().tests, changed_pair.source.tests);
     f.vm.shutdown().await.unwrap();
 }
 

@@ -295,8 +295,24 @@ function startJob(args?: Record<string, unknown>) {
 
 function runSnapshot(documentId: string) {
   const job = jobs.get(documentId);
-  if (job) return jobSnapshot(documentId, job);
   const doc = docs.get(documentId);
+  if (job && doc && jobSnapshot(documentId, job).state === 'complete') {
+    const work = jobWork(job.prompt);
+    return {
+      documentId, busy: null, modelConnected, model: runModel, vendor: 'openai',
+      source: source(doc), pending: null, error: null, attemptId: null,
+      state: 'complete', stage: 'done', canRun: ready() && modelConnected,
+      canCancel: false, canRetryCancellation: false, canCheckCancellation: false,
+      cancellation: 'none', acknowledged: [],
+      report: { verdict: 'passed', cases: [{
+        id: 'job', phase: 'Succeeded', question: job.prompt, answer: work.answer,
+        completedTools: ['web_fetch'],
+        assertions: [{ id: 'check', kind: 'toolCalled', expected: 'web_fetch', verdict: 'passed' }],
+        verdict: 'passed',
+      }] },
+    };
+  }
+  if (job) return jobSnapshot(documentId, job);
   // A running job holds the workspace under its fixed name; a job not yet run waits on the example's test.
   const jobHolding = runningJob();
   const holder = jobHolding ? { documentId: jobHolding, name: 'Your job' } : doc ? null : testHolding();
