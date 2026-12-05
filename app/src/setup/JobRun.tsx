@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { Button } from '../components/Button';
 import { Details, StatusIcon, StatusPill, type Status } from '../components/DesignSystem';
+import { agentCall } from '../designer/agent-api';
 import { jobKeep, jobRunStart, errors, runCall, type RunSnapshot } from '../designer/run-api';
 import type { FirstJob } from './first-job';
 import './job-run.css';
@@ -34,6 +35,7 @@ const visibleText = (value: string) => [...value].map(character => {
 export default function JobRun({ job, onDiscard, onKept = () => {}, onManageConnection = () => {}, onBack = onManageConnection, onResultAvailable = () => {}, onResultInvalidated = () => {}, active = true, guided = false, discarding = false, discardError, resultSeen = false }: { job: FirstJob; onDiscard: () => void; onKept?: (documentId: string) => void; onManageConnection?: () => void; onBack?: () => void; onResultAvailable?: () => void; onResultInvalidated?: () => void; active?: boolean; guided?: boolean; discarding?: boolean; discardError?: string; resultSeen?: boolean }) {
   const [snapshot, setSnapshot] = useState<RunSnapshot>();
   const [keptAnswer, setKeptAnswer] = useState<string>();
+  const [keptId, setKeptId] = useState<string>();
   const [message, setMessage] = useState<string>();
   const [action, setAction] = useState<Action>();
   const [recheckStart, setRecheckStart] = useState(false);
@@ -53,13 +55,15 @@ export default function JobRun({ job, onDiscard, onKept = () => {}, onManageConn
   // This launch has read the job itself or started it again, so what it shows replaces a remembered result.
   const freshResult = useRef(false);
   const heading = useRef<HTMLHeadingElement>(null);
+  const outcome = snapshot?.job;
+  const kept = keptId ?? outcome?.keptDocumentId;
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
   useEffect(() => {
     if (active && (!document.activeElement || !heading.current?.closest('.job-run-screen')?.contains(document.activeElement))) heading.current?.focus();
   }, [active]);
 
   async function admit(recheck: boolean, automatic = false) {
-    if (mutation.current || discarding) return;
+    if (mutation.current || kept || discarding) return;
     mutation.current = 'start';
     const request = ++epoch.current;
     setAction('start'); setMessage(undefined); setManualStartAvailable(false); setWaitingToStart(false); pollError.current = false; actionError.current = false;
@@ -67,7 +71,13 @@ export default function JobRun({ job, onDiscard, onKept = () => {}, onManageConn
     if (recheck) {
       const observed = await runCall('agent_run_status', job.id);
       if (!mounted.current || request !== epoch.current) return;
-      if (observed.ok && observed.snapshot.job) {
+      // Keep promotes this ID to an ordinary document; its job outcome may no longer exist.
+      const saved = observed.ok && !observed.snapshot.job
+        ? await agentCall('agent_open', undefined, job.id).catch(() => undefined) : undefined;
+      if (!mounted.current || request !== epoch.current) return;
+      if (saved?.documentId && saved.storage === 'bridge') {
+        setKeptId(saved.documentId); start = false;
+      } else if (observed.ok && observed.snapshot.job) {
         if (observed.snapshot.state === 'running' || !observed.snapshot.job.review && observed.snapshot.cancellation !== 'cancelled' && observed.snapshot.cancellation !== 'beforeStart') onResultInvalidated();
         setSnapshot(observed.snapshot); setStatusLost(false); setRecheckStart(false); start = false;
       } else if (observed.ok && observed.snapshot.state === 'idle' && !observed.snapshot.busy && observed.snapshot.canRun && observed.snapshot.modelConnected === true && !automatic) {
@@ -171,12 +181,12 @@ export default function JobRun({ job, onDiscard, onKept = () => {}, onManageConn
   }, [snapshot?.state, snapshotSettled, job.id]);
   async function keepResult() {
     const token = snapshot?.job?.keepToken;
-    if (mutation.current || !token || !keepNameValid || discarding) return;
+    if (mutation.current || kept || !token || !keepNameValid || discarding) return;
     mutation.current = 'keep';
     setAction('keep'); setMessage(undefined);
     const result = await jobKeep(job.id, job.prompt, token, keepName);
     if (!mounted.current) return;
-    if (result.ok) onKept(result.documentId);
+    if (result.ok) setKeptId(result.documentId);
     else setMessage(result.message);
     mutation.current = undefined;
     setAction(undefined);
@@ -196,16 +206,15 @@ export default function JobRun({ job, onDiscard, onKept = () => {}, onManageConn
     setAction(undefined);
   }
 
-  const outcome = snapshot?.job;
   const keepNameValid = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(keepName)
     && !/^(web-reader|con|prn|aux|nul|com[1-9]|lpt[1-9])$/.test(keepName);
   useEffect(() => { if (outcome?.answer) setKeptAnswer(outcome.answer); }, [outcome?.answer]);
   useEffect(() => {
-    if (outcome?.keptDocumentId && keptNotified.current !== outcome.keptDocumentId) {
-      keptNotified.current = outcome.keptDocumentId;
-      onKept(outcome.keptDocumentId);
+    if (kept && keptNotified.current !== kept) {
+      keptNotified.current = kept;
+      if (active) onKept(kept);
     }
-  }, [outcome?.keptDocumentId, onKept]);
+  }, [kept, active, onKept]);
   const prompt = visibleText(job.prompt);
   const confirmedCancellation = snapshot?.cancellation === 'cancelled' || snapshot?.cancellation === 'beforeStart';
   const settledReview = !!outcome?.review && outcome.finishedAt !== null;
@@ -236,15 +245,15 @@ export default function JobRun({ job, onDiscard, onKept = () => {}, onManageConn
   useEffect(() => { if (active && (statusLost || action === 'start') && document.activeElement === document.body) heading.current?.focus(); }, [active, action, statusLost]);
   const verdict = review?.verdict;
   const truncated = !!outcome?.answer && new TextEncoder().encode(outcome.answer).length > 16 * 1024;
-  const title = running ? prompt : verdict ? truncated ? ({ done: 'Done for the reviewed part.', partly: 'Partly done in the reviewed part.', notDone: 'Needs more work in the reviewed part.' } as const)[verdict] : verdictCopy[verdict][0] : cancelled ? 'Job stopped.' : unknown ? 'Result unknown.' : prompt;
-  const status: Status = running ? 'running' : verdict === 'done' ? 'passed' : verdict === 'partly' ? 'needs-you' : verdict === 'notDone' ? 'failed' : 'stale';
+  const title = running ? prompt : kept && !verdict ? 'Agent kept.' : verdict ? truncated ? ({ done: 'Done for the reviewed part.', partly: 'Partly done in the reviewed part.', notDone: 'Needs more work in the reviewed part.' } as const)[verdict] : verdictCopy[verdict][0] : cancelled ? 'Job stopped.' : unknown ? 'Result unknown.' : prompt;
+  const status: Status = running ? 'running' : kept && !verdict ? 'not-started' : verdict === 'done' ? 'passed' : verdict === 'partly' ? 'needs-you' : verdict === 'notDone' ? 'failed' : 'stale';
   const stage = cancelling ? 'Stopping the job' : waitingToStart ? 'Waiting for the workspace' : outcome ? stageCopy[outcome.stage] : action === 'start' ? 'Starting the job' : 'Reading job status';
   const stageIndex = outcome?.stage === 'review' ? 3 : outcome?.stage === 'run' ? 2 : 1;
   const visibleError = message ?? discardError;
   const uncertainTask = snapshot?.error === 'observe' || snapshot?.error === 'submit' || snapshot?.error === 'session';
   // When nothing needs fixing, moving on is the main action and Run again comes second. Any recovery action stays first.
-  const keepAvailable = !!outcome?.keepToken && review?.verdict === 'done' && !running;
-  const runAgain = !!snapshot?.canRun && !outcome?.keptDocumentId && !recheckStart && !unconfirmed && !uncertainTask && snapshot.modelConnected !== false;
+  const keepAvailable = !kept && !!outcome?.keepToken && review?.verdict === 'done' && !running;
+  const runAgain = !kept && !!snapshot?.canRun && !recheckStart && !unconfirmed && !uncertainTask && snapshot.modelConnected !== false;
   const leaveShown = !running && !unconfirmed && !awaitingRelease;
   const forward = runAgain && leaveShown && !keepAvailable;
   const leave = <Button type="button" kind={forward ? 'primary' : 'quiet'} disabled={!!action || discarding} onClick={onBack}>{guided ? 'Continue to Bridge' : 'Back to workspace'}</Button>;
@@ -255,10 +264,10 @@ export default function JobRun({ job, onDiscard, onKept = () => {}, onManageConn
       <div className="job-run-heading">
         <p className="job-run-label">{running ? `Step ${stageIndex} of 3` : 'Your job'}</p>
         <h1 ref={heading} tabIndex={-1} id={active ? 'page-title' : undefined} className={title === prompt ? 'job-run-prompt-title' : undefined}>{title}</h1>
-        <p className="sr-only" role="status" aria-live="polite" aria-atomic="true">{!running && (snapshot || statusLost) ? `${title}${review ? ` ${visibleText(review.summary)}` : ''}${review && truncated ? ' The review read only the first 16 KiB of the answer.' : ''}` : ''}</p>
+        <p className="sr-only" role="status" aria-live="polite" aria-atomic="true">{!running && (kept || snapshot || statusLost) ? `${title}${review ? ` ${visibleText(review.summary)}` : ''}${review && truncated ? ' The review read only the first 16 KiB of the answer.' : ''}` : ''}</p>
         {!running && <p className="job-prompt">{prompt}</p>}
       </div>
-      <div className="job-run-state"><StatusPill state={status}>{waitingToStart ? 'Waiting' : running ? 'Running' : verdict ? 'Reviewed' : cancelled ? 'Stopped' : 'Unknown'}</StatusPill>
+      <div className="job-run-state"><StatusPill state={status}>{kept ? 'Kept' : waitingToStart ? 'Waiting' : running ? 'Running' : verdict ? 'Reviewed' : cancelled ? 'Stopped' : 'Unknown'}</StatusPill>
         {running && !waitingToStart && <Button type="button" kind="secondary" disabled={!!action || cancelling || !snapshot?.canCancel} onClick={() => { void cancellation('agent_run_cancel'); }}>{cancelling ? 'Stopping…' : 'Stop the job'}</Button>}
       </div>
     </div>
@@ -299,7 +308,8 @@ export default function JobRun({ job, onDiscard, onKept = () => {}, onManageConn
         {forward && <p className="muted job-run-next">{nextLine}</p>}
         {!running && <div className="workspace-step-actions job-run-actions">
           {forward && leave}
-          {(recheckStart || uncertainTask || !snapshot && !!visibleError || snapshot && !running && !snapshot.canRun && !awaitingRelease) && <Button type="button" kind="primary" disabled={!!action || discarding} onClick={() => { void admit(true); }}>Check job status</Button>}
+          {kept && <Button type="button" kind="primary" onClick={() => onKept(kept)}>Open in Designer</Button>}
+          {!kept && (recheckStart || uncertainTask || !snapshot && !!visibleError || snapshot && !running && !snapshot.canRun && !awaitingRelease) && <Button type="button" kind="primary" disabled={!!action || discarding} onClick={() => { void admit(true); }}>Check job status</Button>}
           {manualStartAvailable && <Button type="button" kind="primary" disabled={!!action || discarding} onClick={() => { void admit(false); }}>Start job now</Button>}
           {runAgain && <Button type="button" kind={forward ? 'secondary' : 'primary'} disabled={!!action || discarding} onClick={() => { void admit(false); }}>Run again</Button>}
           {snapshot?.modelConnected === false && <Button type="button" kind="primary" disabled={!!action || discarding} onClick={onManageConnection}>Reconnect the AI</Button>}

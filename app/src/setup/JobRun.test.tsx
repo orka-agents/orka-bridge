@@ -1,5 +1,5 @@
 import { clearMocks, mockIPC } from '@tauri-apps/api/mocks';
-import { cleanup, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, render, screen, waitFor } from '@testing-library/react';
 import { StrictMode } from 'react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, expect, test, vi } from 'vitest';
@@ -86,6 +86,51 @@ test('a checked job can be kept with the editable default and opens the new agen
     command: 'job_keep',
     args: { id: job.id, prompt: job.prompt, resultToken: token, name: 'release-summary' },
   });
+  expect(screen.queryByRole('button', { name: 'Keep as an agent' })).toBeNull();
+  expect(screen.queryByRole('button', { name: 'Run again' })).toBeNull();
+  expect(screen.getByText(outcome.answer)).toBeTruthy();
+});
+
+test('a late Keep reply preserves the result without leaving the page the user chose', async () => {
+  vi.stubGlobal('isTauri', true);
+  const onKept = vi.fn();
+  let finish!: (id: string) => void;
+  const reply = new Promise<string>(resolve => { finish = resolve; });
+  const result = { ...base, job: { ...outcome, stage: 'review', review: { verdict: 'done', summary: 'Done.', gaps: [] }, keepToken: job.id } };
+  mockIPC(command => command === 'agent_run_status' ? result : command === 'job_keep' ? reply : undefined);
+  const page = (active: boolean) => <JobRun job={job} onDiscard={() => {}} onKept={onKept} active={active} />;
+  const view = render(page(true));
+  const user = userEvent.setup();
+  await user.click(await screen.findByRole('button', { name: 'Keep as an agent' }));
+  view.rerender(page(false));
+  await act(async () => { finish(job.id); });
+  expect(onKept).not.toHaveBeenCalled();
+
+  view.rerender(page(true));
+  expect(onKept).not.toHaveBeenCalled();
+  expect(screen.getByText(outcome.answer)).toBeTruthy();
+  await user.click(screen.getByRole('button', { name: 'Open in Designer' }));
+  expect(onKept).toHaveBeenCalledExactlyOnceWith(job.id);
+});
+
+test.each([true, false])('reopening an already kept job (visible: %s) finds the agent without a job outcome', async active => {
+  vi.stubGlobal('isTauri', true);
+  const onKept = vi.fn();
+  const ipc = vi.fn(command => {
+    if (command === 'agent_run_status') return { ...base, report: { verdict: 'passed', cases: [{ id: 'job', question: job.prompt, phase: 'Succeeded', answer: outcome.answer, completedTools: ['web_fetch'], assertions: [{ id: 'check', kind: 'toolCalled', expected: 'web_fetch', verdict: 'passed' }], verdict: 'passed' }] } };
+    if (command === 'agent_open') return { documentId: job.id, name: 'release-summary', agent: 'Instructions', tests: 'First test', storage: 'bridge' };
+    throw Error(`Unexpected ${command}`);
+  });
+  mockIPC(ipc);
+  render(<JobRun job={job} onDiscard={() => {}} onKept={onKept} active={active} resultSeen />);
+  const open = await screen.findByRole('button', { name: 'Open in Designer' });
+  if (!active) {
+    expect(onKept).not.toHaveBeenCalled();
+  } else {
+    expect(onKept).toHaveBeenCalledExactlyOnceWith(job.id);
+  }
+  expect(open).toBeTruthy();
+  expect(ipc.mock.calls.every(([command]) => command !== 'job_run_start')).toBe(true);
 });
 
 for (const [verdict, heading, status] of [
