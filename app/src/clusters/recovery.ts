@@ -6,13 +6,14 @@ const checks: Record<ClusterFailure['check'], string> = {
   permissions: "Couldn't confirm your access to this cluster.", orkaIdentity: "Couldn't verify your account and namespace.", orkaConnection: "Couldn't connect to Orka.",
   orkaPodSelection: "Couldn't select an Orka Pod.", orkaPeerValidation: "Couldn't verify the Orka Pod.",
   orkaPortForward: "Couldn't open the Kubernetes port-forward to Orka.",
-  agents: "Couldn't read agents from this cluster.", providers: "Couldn't read AI connections from this cluster.",
+  agents: "Couldn't read agents from this cluster.", providers: "Couldn't read AI connections from this cluster.", tools: "Couldn't check the required tools on this cluster.",
 };
 const results: Record<ClusterFailure['result'], string> = {
   unknown: 'The reason is unknown.', connectionFailed: 'The connection could not be opened.',
   timedOut: 'The check timed out.', authenticationRejected: 'The sign-in was rejected.', permissionDenied: 'Access was denied.',
   unsupportedCredential: 'This credential method could not be used.', incompatible: 'The Orka schema or watch namespace is incompatible.',
   identityRejected: 'The cluster rejected the account or namespace.', noProviders: 'No AI connections are configured on this cluster.',
+  notFound: 'A required item was not found.', notReady: 'The selected AI connection is not ready.',
 };
 // What each check was doing, in words for the Details on screen. Copy details for help keeps the raw names.
 const steps: Record<ClusterFailure['check'], string> = {
@@ -20,7 +21,7 @@ const steps: Record<ClusterFailure['check'], string> = {
   compatibility: 'Checking the Orka installation', serviceAccount: 'Using the ServiceAccount', permissions: 'Checking your access',
   orkaIdentity: 'Checking your account and namespace', orkaConnection: 'Connecting to Orka', agents: 'Reading agents',
   orkaPodSelection: 'Selecting an Orka Pod', orkaPeerValidation: 'Verifying the Orka Pod',
-  orkaPortForward: 'Opening the Kubernetes port-forward to Orka', providers: 'Reading AI connections',
+  orkaPortForward: 'Opening the Kubernetes port-forward to Orka', providers: 'Reading AI connections', tools: 'Checking the required tools',
 };
 export function clusterFailureWords(failure: ClusterFailure) {
   return { step: steps[failure.check], result: results[failure.result] };

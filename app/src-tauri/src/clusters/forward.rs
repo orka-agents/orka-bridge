@@ -38,14 +38,9 @@ impl OrkaRead for PodOrkaRead {
     ) -> Pin<Box<dyn Future<Output = Result<Value, AccessOutcome>> + Send + 'a>> {
         Box::pin(async move {
             let deadline = Instant::now() + REQUEST_TIMEOUT;
-            let connection =
-                Connection::open(creator, binding, deadline)
-                    .await
-                    .map_err(|(check, error)| match error {
-                        ErrorKind::Deadline => check.timed_out(),
-                        ErrorKind::Transport => check.fail(CheckResult::ConnectionFailed),
-                        _ => orka_error(check, error),
-                    })?;
+            let connection = Connection::open(creator, binding, deadline)
+                .await
+                .map_err(|(check, error)| open_error(check, error))?;
             resource.check().begin();
             let result = connection
                 .request(
@@ -83,8 +78,8 @@ impl OrkaRead for OrkaStreamTransport {
         namespace: &'a str,
         after: Option<&'a str>,
     ) -> Pin<Box<dyn Future<Output = Result<Value, AccessOutcome>> + Send + 'a>> {
+        let deadline = Instant::now() + REQUEST_TIMEOUT;
         Box::pin(async move {
-            let deadline = Instant::now() + REQUEST_TIMEOUT;
             self.connection
                 .request(
                     path(resource),
@@ -97,8 +92,18 @@ impl OrkaRead for OrkaStreamTransport {
                     resource == OrkaResource::AgentInventory,
                 )
                 .await
-                .map_err(|e| orka_error(resource.check(), e))
+                .map_err(|e| match e {
+                    ErrorKind::Deadline => resource.check().fail(CheckResult::TimedOut),
+                    _ => orka_error(resource.check(), e),
+                })
         })
+    }
+}
+fn open_error(check: Check, error: ErrorKind) -> AccessOutcome {
+    match error {
+        ErrorKind::Deadline => check.timed_out(),
+        ErrorKind::Transport => check.fail(CheckResult::ConnectionFailed),
+        _ => orka_error(check, error),
     }
 }
 /// Orka's own status codes; never relabelled as a Kubernetes permission check.
@@ -214,11 +219,24 @@ impl RemoteAccess {
         current: &ClusterClient,
         provider: ProviderId,
     ) -> Result<OrkaStreamTransport, ClusterError> {
+        self.transport_checked(current, provider)
+            .await
+            .map_err(transport_error)
+    }
+    pub(crate) async fn transport_checked(
+        &self,
+        current: &ClusterClient,
+        provider: ProviderId,
+    ) -> Result<OrkaStreamTransport, ClusterFailure> {
         let provider = self
             .providers()
             .iter()
             .find(|p| p.id == provider)
-            .ok_or(ClusterError::Unavailable)?;
+            .ok_or_else(|| {
+                Check::Providers
+                    .fail(CheckResult::NotFound)
+                    .failure(Check::Providers)
+            })?;
         self.open_transport(current, provider.name.clone(), false)
             .await
     }
@@ -227,14 +245,19 @@ impl RemoteAccess {
         &self,
         current: &ClusterClient,
     ) -> Result<OrkaStreamTransport, ClusterError> {
-        self.open_transport(current, String::new(), true).await
+        self.open_transport(current, String::new(), true)
+            .await
+            .map_err(transport_error)
     }
     /// Independent control lease: GETs and exact-UID cancellation, never creates.
     pub(crate) async fn cancel_transport(
         &self,
         current: &ClusterClient,
     ) -> Result<OrkaStreamTransport, ClusterError> {
-        let mut transport = self.open_transport(current, String::new(), true).await?;
+        let mut transport = self
+            .open_transport(current, String::new(), true)
+            .await
+            .map_err(transport_error)?;
         transport.cancel_only = true;
         Ok(transport)
     }
@@ -243,18 +266,24 @@ impl RemoteAccess {
         current: &ClusterClient,
         provider: String,
         read_only: bool,
-    ) -> Result<OrkaStreamTransport, ClusterError> {
+    ) -> Result<OrkaStreamTransport, ClusterFailure> {
+        // Keep one bounded admission budget for the fresh binding and pinned forward.
+        let validation = Check::Configuration;
         let deadline = Instant::now() + REQUEST_TIMEOUT;
-        timeout_at(deadline, current.revalidate(self))
-            .await
-            .map_err(|_| ClusterError::Unavailable)??;
+        ACTIVE_CHECK
+            .scope(std::cell::Cell::new(validation), async {
+                timeout_at(
+                    deadline,
+                    current.check_binding(&self.binding, &self.creator, deadline),
+                )
+                .await
+                .unwrap_or_else(|_| Err(validation.current().fail(CheckResult::TimedOut)))
+                .map_err(|e| e.failure(validation))
+            })
+            .await?;
         let connection = Connection::open(&self.creator, &self.binding, deadline)
             .await
-            .map_err(|(_, error)| match error {
-                ErrorKind::Authentication | ErrorKind::Permission => ClusterError::Denied,
-                ErrorKind::Identity => ClusterError::DestinationMismatch,
-                _ => ClusterError::Unavailable,
-            })?;
+            .map_err(|(check, error)| open_error(check, error).failure(check))?;
         Ok(OrkaStreamTransport {
             connection,
             namespace: self.binding.watched_namespace.clone(),
@@ -267,6 +296,13 @@ impl RemoteAccess {
             creator: self.creator.clone(),
             binding: self.binding.clone(),
         })
+    }
+}
+fn transport_error(failure: ClusterFailure) -> ClusterError {
+    if failure.result == CheckResult::IdentityRejected {
+        ClusterError::DestinationMismatch
+    } else {
+        failure.legacy()
     }
 }
 impl RunTransport for OrkaStreamTransport {
