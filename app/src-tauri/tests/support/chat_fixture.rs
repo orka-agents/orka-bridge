@@ -30,6 +30,12 @@ pub struct Guest {
     pub wrong_events: bool,
     pub bad_cursor: bool,
     pub event_total: u64,
+    /// Events served per page; one by default, so a stream is deliberately paginated.
+    pub events_per_page: u64,
+    /// Overrides the reported latest cursor, for a stream claiming more than it serves.
+    pub latest_seq: Option<u64>,
+    /// The tool name every event carries.
+    pub tool_name: Option<String>,
     pub fail_events: bool,
     pub fail_result: bool,
     pub no_result: bool,
@@ -38,6 +44,8 @@ pub struct Guest {
     pub boot: Uuid,
     pub session_reads: usize,
     pub result_reads: usize,
+    /// The serving hello advertises the Navigator's family, as a newer image does.
+    pub navigator: bool,
 }
 impl Guest {
     fn new() -> Self {
@@ -59,6 +67,9 @@ impl Guest {
             wrong_events: false,
             bad_cursor: false,
             event_total: 2,
+            events_per_page: 1,
+            latest_seq: None,
+            tool_name: None,
             fail_events: false,
             fail_result: false,
             no_result: false,
@@ -67,6 +78,7 @@ impl Guest {
             boot: Uuid::new_v4(),
             session_reads: 0,
             result_reads: 0,
+            navigator: true,
         }
     }
     pub fn posts(&self, path: &str) -> Vec<Value> {
@@ -159,19 +171,18 @@ impl Guest {
             let agent = self.objects[&format!("tasks/{name}")]["spec"]["agentRef"]["name"].clone();
             let after = r.after.unwrap();
             // Deliberately paginated: the latest cursor is ahead of the first page.
-            let events = if after < self.event_total {
-                vec![
+            let tool = self.tool_name.clone().unwrap_or_else(|| "web_fetch".into());
+            let events = (after..self.event_total.min(after + self.events_per_page))
+                .map(|at| {
                     json!({"namespace":"orka-system","streamType":"task","streamID":name,
-                "seq":if self.bad_cursor {after} else {after+1},"type":if after==0 {"ToolCallStarted"} else {"ToolCallCompleted"},
-                "taskName":name,"agentName":agent,"toolName":"web_fetch","toolCallID":"call-1"}),
-                ]
-            } else {
-                vec![]
-            };
+                "seq":if self.bad_cursor {at} else {at+1},"type":if at==0 {"ToolCallStarted"} else {"ToolCallCompleted"},
+                "taskName":name,"agentName":agent,"toolName":tool,"toolCallID":"call-1"})
+                })
+                .collect::<Vec<_>>();
             return (
                 200,
                 json!({"namespace":"orka-system","streamType":"task","streamID":if self.wrong_events {"foreign"} else {name},
-                "afterSeq":after,"latestSeq":self.event_total,"events":events}),
+                "afterSeq":after,"latestSeq":self.latest_seq.unwrap_or(self.event_total),"events":events}),
             );
         }
         if r.path.ends_with("/result") {
@@ -325,14 +336,26 @@ impl LocalFactory for Factory {
         _: Arc<dyn Fn(bridge_engine::local_vm::LocalProgress) + Send + Sync>,
     ) -> StartFuture<'_> {
         Box::pin(async {
-            let nonce = self.0.lock().unwrap().boot;
-            let client = VmClient::established(
+            let (nonce, navigator) = {
+                let guest = self.0.lock().unwrap();
+                (guest.boot, guest.navigator)
+            };
+            let hello = StageHello {
+                version: VERSION,
+                stage: Stage::Serve,
+                guest_nonce: Uuid::new_v4(),
+                accepted_boot_nonce: Some(nonce),
+                run_cleanup: false,
+                navigator_chat: navigator,
+            };
+            let client = VmClient::established_with_hello(
                 Box::new(Channel {
                     guest: self.0.clone(),
                     input: io::Cursor::new(vec![]),
                     output: vec![],
                 }),
                 nonce,
+                &hello,
             )
             .unwrap();
             Ok(Box::new(Session(client, self.1)) as Box<dyn LocalSession>)
@@ -347,7 +370,18 @@ pub struct Fixture {
 }
 impl Fixture {
     pub async fn new() -> Self {
-        let guest = Arc::new(Mutex::new(Guest::new()));
+        Self::with_image(true).await
+    }
+    /// A workspace whose image predates the Navigator's names: its hello does not offer them.
+    #[allow(dead_code)] // Only the cluster and place tests use it.
+    pub async fn older_image() -> Self {
+        Self::with_image(false).await
+    }
+    async fn with_image(navigator: bool) -> Self {
+        let guest = Arc::new(Mutex::new(Guest {
+            navigator,
+            ..Guest::new()
+        }));
         let vm = LocalVm::new(Arc::new(Factory(guest.clone(), Uuid::new_v4())));
         vm.start();
         for _ in 0..500 {

@@ -9,12 +9,14 @@ import { setTimeout as delay } from 'node:timers/promises';
 
 if (process.platform !== 'win32' || process.env.GITHUB_ACTIONS !== 'true') throw Error('Hosted Windows CI only');
 const [executableArgument, outputArgument, captureScope = 'all'] = process.argv.slice(2);
-if (!executableArgument || !outputArgument || process.argv.length > 5) throw Error('Expected executable, output directory and optional capture scope');
-if (!['all', 'core', 'chat-agent-clusters'].includes(captureScope)) throw Error('Unknown capture scope');
+const usage = 'Usage: node native-recovery-windows.mjs <executable> <output-directory> [all|core|chat-agent-clusters|workspace-upgrade]';
+if (!executableArgument || !outputArgument || process.argv.length > 5) throw Error(`Expected executable, output directory and optional capture scope. ${usage}`);
+if (!['all', 'core', 'chat-agent-clusters', 'workspace-upgrade'].includes(captureScope)) throw Error(`Unknown capture scope. ${usage}`);
 const executable = resolve(executableArgument), output = resolve(outputArgument);
-// Keep the added UI matrix out of the existing recovery step's fixed deadline.
-const runCore = captureScope !== 'chat-agent-clusters';
-const runUi = captureScope !== 'core';
+// Partition complete capture groups across fixed four-minute CI steps.
+const runCore = captureScope === 'all' || captureScope === 'core';
+const runUi = captureScope === 'all' || captureScope === 'chat-agent-clusters';
+const runUpgrade = captureScope === 'all' || captureScope === 'workspace-upgrade';
 for (const root of [process.env.APPDATA, process.env.LOCALAPPDATA]) {
   if (!root) throw Error('Missing native profile root');
   for (const leaf of ['setup-v1/local-vm', 'local-vm-v1']) {
@@ -24,7 +26,7 @@ for (const root of [process.env.APPDATA, process.env.LOCALAPPDATA]) {
 const source = process.env.BRIDGE_DEV_IMAGE_DIR;
 if (!source || !(await stat(source)).isDirectory() || (await readdir(source)).length) throw Error('Expected empty development image source');
 await mkdir(output, { recursive: true });
-const replyReason = 'Conversation replies need an authenticated gateway conversation, which local tests and Chat do not have.';
+const replyReason = 'Conversation replies need an authenticated gateway conversation, which local tests and Try a task do not have.';
 const replySavedAgent = '---\nname: web-reader\nmodel: fixture-model\nkmx:\n  runtime: orka\n  schemaVersion: 1\n  tools:\n    - kind: builtin\n      name: reply_in_conversation\n---\nFetch before answering.';
 let socket;
 const child = spawn(executable, [], { stdio: 'ignore', env: { ...process.env,
@@ -66,7 +68,46 @@ try {
     });
   }
   let contextId;
+  const preferenceContexts = new Set();
+  // Worlds share the native DOM and origin storage, but not scenario intent.
+  // A retired old scene must not overwrite a later scene's first-test marker.
+  const fixtureStorage = `(() => {
+    const values = new Map();
+    Object.defineProperty(window, 'localStorage', { configurable: true, value: {
+      getItem: key => values.get(String(key)) ?? null,
+      setItem: (key, value) => values.set(String(key), String(value)),
+      removeItem: key => values.delete(String(key)), clear: () => values.clear(),
+      key: index => [...values.keys()][index] ?? null, get length() { return values.size; }
+    } });
+  })();`;
+  // innerText applies CSS text-transform, so pills and section labels read in capitals. In this walk's world only,
+  // innerText returns the same visible text with each capitalised element's authored copy put back, so checks
+  // compare against the words the app wrote; any other casing still fails. The app itself never reads innerText.
+  const authoredInnerText = `(() => {
+    const native = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'innerText');
+    Object.defineProperty(HTMLElement.prototype, 'innerText', { configurable: true, set: native.set, get() {
+      let text = native.get.call(this);
+      // Fast path: without a run of three capitals, CSS capitalised nothing a check could read.
+      if (!/[A-Z]{3}/.test(text)) return text;
+      for (const node of [this, ...this.querySelectorAll('*')]) {
+        // Cheap string tests first: only an element whose capitalised copy appears in the text needs its computed style.
+        const authored = node.textContent;
+        const upper = authored ? authored.toUpperCase() : '';
+        if (!authored || upper === authored || !text.includes(upper)) continue;
+        if (!(node instanceof HTMLElement) || getComputedStyle(node).textTransform !== 'uppercase') continue;
+        text = text.split(upper).join(authored);
+      }
+      return text;
+    } });
+  })();`;
   async function evaluate(expression) {
+    if (contextId !== undefined && !preferenceContexts.has(contextId)) {
+      for (const setup of [fixtureStorage, authoredInnerText]) {
+        const initialized = await call('Runtime.evaluate', { expression: setup, contextId, returnByValue: true });
+        if (initialized.exceptionDetails) throw Error(JSON.stringify(initialized.exceptionDetails));
+      }
+      preferenceContexts.add(contextId);
+    }
     const result = await call('Runtime.evaluate', { expression, contextId, awaitPromise: true, returnByValue: true });
     if (result.exceptionDetails) throw Error(JSON.stringify(result.exceptionDetails));
     return result.result.value;
@@ -83,9 +124,12 @@ try {
     ['preflight', null, 'Virtualization is turned off or unavailable on this PC.'],
     ['prepare', { operation: 'prepare', cause: 'preparation', codes: [] }, 'existing cluster and agent files are kept'],
     ['download-reserved', { operation: 'download', cause: 'network', codes: [] }, 'Your agent files are kept'],
+    ['engine-missing', { operation: 'begin', cause: 'engineMissing', codes: [3] }, 'Extract the whole download again'],
     ['unknown', { operation: 'start', cause: 'unknown', codes: [] }, "Your workspace didn't start."],
+    // A failure before any stage began (as a missing folder beside the app) names no stage it never reached.
+    ['before-start', { operation: 'begin', cause: 'unknown', codes: [3] }, "Your workspace didn't start. Bridge couldn't tell why."],
     ['cli', 'modelCaptureUnavailable', 'gh auth login --hostname github.com --web'],
-    ['sign-in', 'modelCaptureFailed', 'gh auth status --hostname github.com'],
+    ['sign-in', 'modelCaptureFailed', 'Sign in to github.com with GitHub CLI in your terminal'],
     ['model-store', 'modelStore', 'could not save or load your sign-in'],
     ['model-copy', 'modelCaptureFailed', 'Share the visible error message'],
     ['cluster-empty', null, 'No kubectl contexts were found'],
@@ -120,13 +164,14 @@ try {
           if (command === 'cluster_use') return failure ? { status: 'unavailable', providers: [], failure } : { status: 'connected', providers: [provider], failure: null };
           if (command === 'cluster_reload') return ${JSON.stringify(name)} === 'cluster-reload-pending' ? new Promise(() => {}) : [{ ...context, id: '00000000-0000-4000-8000-000000000004', name: 'corrected-context' }];
           if (command === 'setup_requirements') return null;
-          if (command === 'cluster_places') return { places: [], selectedKey: null, persistenceState: 'complete' };
+          if (command === 'cluster_places') return { places: [], selectedKey: null, persistenceState: 'complete', accessLost: false };
           if (command === 'engine_call') throw { kind: 'unavailable' };
           throw Error('Unmocked fixture command: ' + command);
         } };
         document.getElementById('root').replaceWith(Object.assign(document.createElement('div'), { id: 'root' }));
       })()`);
       await evaluate(bundle);
+      await openClustersAfterLaunch();
       // VM-ready is unfinished until the AI is connected.
       if (model) await clickAction('Connect the AI');
       if (model) {
@@ -175,38 +220,85 @@ try {
       const rect = node => { if (!node) return null; const r = node.getBoundingClientRect(); return { x: r.x, y: r.y, right: r.right, bottom: r.bottom, width: r.width }; };
       const main = document.querySelector('main');
       return {
-        width: innerWidth, scrollWidth: main.scrollWidth, clientWidth: main.clientWidth, scrollHeight: main.scrollHeight, clientHeight: main.clientHeight,
-        tabs: shown('.page-tab').map(node => ({ ...rect(node), grow: getComputedStyle(node).flexGrow })),
-        host: rect(document.querySelector('.host-chip')), hostLabel: rect(document.querySelector('.host-label')),
+        width: innerWidth, height: innerHeight, documentScrollHeight: document.scrollingElement.scrollHeight, scrollWidth: main.scrollWidth, clientWidth: main.clientWidth, scrollHeight: main.scrollHeight, clientHeight: main.clientHeight,
+        tabs: shown('.page-tab').map(node => rect(node)), page: rect(main),
+        host: rect(document.querySelector('.host-chip')), hostLabel: rect(document.querySelector('.host-label')), statusLine: rect(document.querySelector('.status-lines')), statusText: document.querySelector('.status-lines')?.textContent.trim() ?? '',
+        names: shown('.tab-copy b').filter(node => node.getBoundingClientRect().width > 1).length,
+        // The icon rail keeps each name and status line in the page for assistive technology, clipped to a point.
+        railNames: shown('.tab-copy').filter(node => node.getBoundingClientRect().width <= 1 && node.querySelector('b')?.textContent.trim()).length,
+        labels: shown('.page-tab').map(node => node.getAttribute('aria-label')),
+        described: shown('.page-tab').filter(node => document.getElementById(node.getAttribute('aria-describedby') ?? '')?.textContent.trim()).length,
+        brand: !!(document.querySelector('.brand b')?.getBoundingClientRect().width > 1 && document.querySelector('.sidebar-toggle')?.getClientRects().length),
+        // The title bar's controls in reading order; Windows has no in-page File menu (Quit is the tray icon's Quit Bridge and the switcher menu's last item).
+        titleBar: (() => { const bar = document.querySelector('header.title-bar'); const get = selector => { const node = bar?.querySelector(selector); return node?.getClientRects().length ? rect(node) : null; }; return { bar: rect(bar), toggle: get('.sidebar-toggle'), back: get('.history-back'), forward: get('.history-forward'), brand: get('.brand'), theme: get('.theme-button'), controls: get('.window-controls'), fileMenu: shown('.file-menu, .file-menu-button').length }; })(),
         subtitles: shown('.tab-copy small').filter(node => getComputedStyle(node).display !== 'none').length,
         quiet: shown('.button-quiet').map(node => ({ start: getComputedStyle(node).paddingInlineStart, end: getComputedStyle(node).paddingInlineEnd })),
         scrollbar: { width: getComputedStyle(main).scrollbarWidth, color: getComputedStyle(main).scrollbarColor },
+        theme: { page: getComputedStyle(document.body).backgroundColor, ink: getComputedStyle(document.body).color },
         hostTone: document.querySelector('.host-chip .live-dot')?.className,
         overview: document.querySelector('#tab-status-Overview')?.textContent,
-        forms: shown('.cluster-card > :not(.cluster-actions):not([role="group"]), .local-preflight > .card').map(node => ({ ...rect(node), limit: node.matches('.local-preflight > .card') ? 554 : 520 })),
+        forms: shown('.cluster-card > :is(label, select, p, .account-choice):not(.cluster-notice)').map(node => ({ ...rect(node), limit: 520 })),
         rows: shown('.place-row').map(row => ({ name: rect(row.querySelector('.place-summary')), pill: rect(row.querySelector(':scope > .pill')), action: rect(row.querySelector(':scope > button')), row: rect(row) })),
         checks: shown('.cluster-checks li').map(row => ({ row: rect(row), card: rect(row.closest('.cluster-card')) })),
         setup: (() => { const root = shown('.workspace-setup-grid')[0]; if (!root) return null; const get = selector => rect(root.querySelector(selector)); return { progress: get('.setup-progress'), model: get('.setup-model-slot:not(:empty)'), meet: get('.workspace-meet') }; })(),
-        designer: (() => { const root = shown('.designer-work')[0]; if (!root) return null; const get = selector => rect([...root.querySelectorAll(selector)].find(node => node.getClientRects().length)); return { tests: get('.designer-tests:not([hidden])'), editor: get('.designer-file'), send: get('.send-panel:not([hidden])'), history: get('.send-history') }; })(),
+        designer: (() => { const root = shown('.designer-work')[0]; if (!root) return null; const get = selector => rect([...root.querySelectorAll(selector)].find(node => node.getClientRects().length)); return { tests: get('.designer-tests:not([hidden])'), editor: get('.designer-editing') ?? get('.designer-file'), send: get('.send-panel:not([hidden])'), history: get('.send-history') }; })(),
         fallback: { file: rect(shown('.designer > .designer-file')[0]), history: rect(shown('.designer > .designer-checks .send-history')[0]) },
+        guided: !!document.querySelector('.app-shell.guided'), hostShown: shown('.host-chip').length,
+        // Guidance has no title-bar way out; a screen where setup stopped (a failed check, start, AI connection or test) offers Set up later.
+        exit: shown('button').filter(node => node.textContent.trim() === 'Show all of Bridge').length,
+        stopped: shown('.workspace-failure, .workspace-preflight.alert-failed, .first-test-recovery').length,
+        later: shown('button').filter(node => node.textContent.trim() === 'Set up later' && !node.disabled).length,
+        statusRegion: (() => { const footer = document.querySelector('footer.status-bar'), region = footer?.querySelector('[role="status"]'); return !!region && [footer, region].every(node => getComputedStyle(node).display !== 'none' && getComputedStyle(node).visibility !== 'hidden'); })(),
       };
     })()`);
     const fail = reason => { throw Error(`${name}/${size}: ${reason}: ${JSON.stringify(layout)}`); };
+    if ((layout.designer?.send || name.startsWith('chat-') || name.startsWith('upgrade-')) && layout.documentScrollHeight > layout.height + 2) fail('document overflows outside the page scroll');
     if (layout.scrollWidth > layout.clientWidth + 2) fail('page overflows horizontally');
     if (size === 'setup-fit' && layout.scrollHeight > layout.clientHeight + 2) fail('page overflows vertically');
-    if (layout.width > 820 && (layout.tabs.length !== 3 || layout.tabs.some(tab => Math.abs(tab.width - 180) > 1 || tab.grow !== '0') || layout.host.x - layout.tabs.at(-1).right < 16)) fail('wide tabs must stay 180px/non-growing with a 16px host gap');
-    if (layout.width <= 820 && (layout.subtitles || layout.hostLabel.width > 160)) fail('compact subtitles/host label exceed their bounds');
+    if (layout.titleBar?.fileMenu) fail('title bar must not draw a File menu');
+    if (layout.guided) {
+      if (layout.titleBar?.back || layout.titleBar?.forward) fail('guided first run must not show Back and Forward');
+      // The guided first run is the whole window under the title bar: no sidebar or status card on screen. The
+      // status card's live region stays in the accessibility tree. The way out is offered only where setup stopped.
+      if (layout.tabs.length || layout.names || layout.hostShown) fail('guided first run must not show the sidebar or status card');
+      if (layout.page.x > 1 || layout.page.right < layout.width - 1) fail('guided page must span the window');
+      if (!layout.statusRegion) fail('guided first run must keep the status live region in the accessibility tree');
+      if (layout.exit) fail('guided screens must not offer Show all of Bridge');
+      if (layout.stopped && !layout.later) fail('guided screens where setup stopped must offer Set up later');
+    } else {
+      // Back and Forward follow the sidebar toggle, before Bridge; the whole row fits the window down to its 540 minimum.
+      const bar = layout.titleBar;
+      const row = bar && [bar.toggle, bar.back, bar.forward, bar.brand, bar.theme, bar.controls].filter(Boolean);
+      if (!bar?.toggle || !bar.back || !bar.forward || !bar.brand || !bar.theme) fail('title bar must show the sidebar toggle, Back, Forward, Bridge and the theme button');
+      if (row.some((item, index) => index > 0 && item.x < row[index - 1].right - 0.5) || row.at(-1).right > layout.width + 1) fail('title bar controls must sit in one row, in order, inside the window');
+      if (layout.tabs.length !== 4 || layout.tabs.some(tab => Math.abs(tab.x - layout.tabs[0].x) > 1 || Math.abs(tab.width - layout.tabs[0].width) > 1 || tab.right > layout.page.x) || layout.tabs.some((tab, index) => index > 0 && tab.y < layout.tabs[index - 1].bottom)) fail('sidebar tabs must stack in one column left of the page');
+      // Wide windows show the full sidebar with the status card below the tabs; narrow ones the 60px icon rail, whose
+      // status card keeps only its dot and whose names and status lines stay for assistive technology, off screen.
+      if (layout.host.right > layout.page.x || layout.host.y < layout.tabs.at(-1).bottom) fail('status card must sit in the sidebar below the tabs');
+      if (layout.width <= 820) {
+        if (layout.page.x > 62 || layout.tabs.some(tab => tab.width > 46)) fail('narrow sidebar must be the 60px icon rail');
+        if (layout.names || layout.railNames !== 4 || layout.labels?.join() !== 'Home,Overview,Designer,Clusters' || layout.described !== 4) fail('rail tabs must keep their names and status descriptions for assistive technology, off screen');
+        if (!(layout.hostLabel && layout.hostLabel.width <= 1) || layout.statusText && !(layout.statusLine && layout.statusLine.width <= 1)) fail('rail status card must show only its dot and keep the place and status line for assistive technology');
+        if (!layout.brand) fail('narrow title bar must keep Bridge and the sidebar toggle');
+      } else if (layout.names !== 4 || layout.statusText && !(layout.statusLine?.width > 1) || !(layout.hostLabel?.width > 1)) fail('page names, place and status line must stay visible');
+    }
     if (layout.quiet.some(item => item.start !== '0px' || item.end !== '0px')) fail('quiet control has inline padding');
     if (layout.scrollbar.width !== 'thin' || layout.scrollbar.color === 'auto') fail('page scrollbar must be thin and themed');
+    const expectedTheme = theme === 'dark' ? { page: 'rgb(9, 9, 10)', ink: 'rgb(244, 244, 245)' } : { page: 'rgb(255, 255, 255)', ink: 'rgb(11, 11, 12)' };
+    if (layout.theme.page !== expectedTheme.page || layout.theme.ink !== expectedTheme.ink) fail('page does not use Orka paper and ink');
     if (['ai-reset-mismatch', 'ai-removal-retry'].includes(name) && !layout.hostTone?.split(' ').includes('ready')) fail('AI failure changed the ready workspace host tone');
     if (name === 'setup-failed' && !layout.hostTone?.split(' ').includes('bad')) fail('workspace failure lost its failed host tone');
     // Preflight card includes its 16px padding and 1px border on both sides.
+    // The card's labels, fields, messages and account choice keep the 520px form measure (clusters.css:
+    // .cluster-card > :is(label, select, p, .account-choice)); its title, headings, check lists, Details rows, notices
+    // (.cluster-notice { max-width: none }) and failure alert span the card by design.
     if (layout.forms.some(rect => rect.width > rect.limit + 2)) fail('form exceeds its content width');
     for (const { row, card } of layout.checks) {
       if (row.x < card.x + 16 || row.right > card.right - 16) fail('check border escapes card padding');
     }
     for (const { name: title, pill, action, row } of layout.rows) {
-      if (layout.width <= 820 && (Math.abs(pill.y - action.y) > 2 || Math.abs(pill.x - title.x) > 2 || action.right > row.right - 16)) fail('compact pill/action row is not aligned below the name');
+      // The 22px pill and the 28px small action share a centre line (align-items: center), not a top edge.
+      if (layout.width <= 820 && (Math.abs((pill.y + pill.bottom) / 2 - (action.y + action.bottom) / 2) > 2 || Math.abs(pill.x - title.x) > 2 || action.right > row.right - 16)) fail('compact pill/action row is not aligned below the name');
     }
     if (layout.rows.some(row => Math.abs(row.name.x - layout.rows[0].name.x) > 2)) fail('list names do not align');
     const setup = layout.setup;
@@ -233,16 +325,19 @@ try {
   const GiB = 1024 ** 3;
   const transfer = { phase: 'materializing', bytes: Math.round(1.1 * GiB), totalBytes: Math.round(2.8 * GiB), elapsedMs: 20000, remainingMs: 30000 };
   const startup = elapsedMs => ({ phase: 'starting', bytes: null, totalBytes: null, elapsedMs, remainingMs: null });
+  const download = { phase: 'downloading', bytes: Math.round(1.1 * GiB), totalBytes: Math.round(2.8 * GiB), elapsedMs: 20000, remainingMs: 240000 };
   const setupFixtures = runCore ? [
     ['setup-failed', 'failed', null, false, "Your workspace didn't start."],
     ['setup-image-update', 'failed', null, false, 'This version of Bridge needs a new workspace.', false, true, { operation: 'verify', cause: 'workspaceUpdateRequired', codes: [] }],
     ['setup-image-unsupported', 'failed', null, false, 'This workspace uses different cluster files.', false, true, { operation: 'verify', cause: 'workspaceVersionUnsupported', codes: [] }],
-    ['setup-transfer', 'installing', transfer, false, 'Downloading, 1.2 of 3.0 GB'],
+    ['setup-download', 'preparing', download, false, 'Downloading the workspace, 1.2 of 3.0 GB, about 4 min left'],
+    ['setup-still-damaged', 'failed', null, false, 'the fresh download Bridge fetched to replace it was damaged too.', false, true, { operation: 'download', cause: 'stillDamaged', codes: [] }],
+    ['setup-transfer', 'installing', transfer, false, 'Installing cluster files, 1.2 of 3.0 GB'],
     ['setup-transfer-queued', 'installing', transfer, true, 'Connects when the workspace is ready.'],
     // A valid first observation, then every later read fails: the card must say unavailable, not keep the old bar.
     ['setup-unavailable', 'installing', transfer, false, 'Workspace status is unavailable.', true],
     // A platform without native model support (reported by the snapshot) offers no early choice: a Waiting row, no action.
-    ['setup-transfer-unsupported', 'installing', transfer, false, 'Downloading, 1.2 of 3.0 GB', false, false],
+    ['setup-transfer-unsupported', 'installing', transfer, false, 'Installing cluster files, 1.2 of 3.0 GB', false, false],
     ['setup-startup', 'starting', startup(12000), false, '12 seconds elapsed'],
     ['setup-startup-slow', 'starting', startup(45000), false, '45 seconds elapsed'],
     ['setup-ready', 'ready', null, false, 'Your workspace is ready on this computer.'],
@@ -267,7 +362,7 @@ try {
         if (command === 'setup_example') return pair;
         if (command === 'overview_files') return { state: 'complete', files: [], runActive: false, historyState: 'complete', runAgents: [] };
         if (command === 'setup_requirements') return null;
-        if (command === 'cluster_places') return { places: [], selectedKey: null, persistenceState: 'complete' };
+        if (command === 'cluster_places') return { places: [], selectedKey: null, persistenceState: 'complete', accessLost: false };
         if (command === 'engine_call') throw { kind: 'unavailable' };
         throw Error('Unmocked fixture command: ' + command);
       } };
@@ -275,13 +370,15 @@ try {
     })()`);
     await evaluate(bundle);
     if (localVm === 'ready') {
-      await until(() => evaluate(`!!document.querySelector('[aria-label="This computer"] button')`), 'ready local row');
+      await until(() => evaluate(`['Connect the AI', 'Manage'].includes(document.querySelector('[aria-label="This computer"] button')?.textContent)`), 'ready local row');
+      console.log('Ready setup observation:', await evaluate(`({ action: document.querySelector('[aria-label="This computer"] button')?.textContent, pill: document.querySelector('[aria-label="This computer"] .pill')?.textContent, marker: localStorage.getItem('bridge.firstTest.v1') })`));
       if (!await evaluate(`document.querySelector('[aria-label="This computer"] button').textContent === 'Connect the AI' && document.querySelector('[aria-label="This computer"] .pill.status-needs-you') !== null`)) throw Error('A ready VM without connected AI must not advertise green Running or Manage');
       await clickAction('Connect the AI');
     }
     if (queue) {
-      await until(() => evaluate(`!![...document.querySelectorAll('button')].find(button => button.textContent === 'Change')`), 'inline AI choice collapsed');
-      await evaluate(`[...document.querySelectorAll('button')].find(button => button.textContent === 'Change').click()`);
+      // Outside the guided first run the AI card beside a downloading workspace shows its choices; a compact card opens them with Change.
+      await until(() => evaluate(`!![...document.querySelectorAll('button')].find(button => ['Change', 'Connect the AI'].includes(button.textContent))`), 'AI choice');
+      await evaluate(`[...document.querySelectorAll('button')].find(button => button.textContent === 'Change')?.click()`);
       await until(() => evaluate(`!![...document.querySelectorAll('button')].find(button => button.textContent === 'Connect the AI')`), 'queueable model action');
       await evaluate(`[...document.querySelectorAll('button')].find(button => button.textContent === 'Connect the AI').click()`);
     }
@@ -289,13 +386,16 @@ try {
     await until(() => evaluate(`document.body.textContent.includes(${JSON.stringify(expected)}) && [...document.querySelectorAll(${JSON.stringify(panel)})].some(item => item.getClientRects().length)`), `${name} setup progress`);
     if (!await evaluate(`document.querySelector('h1')?.textContent === 'This computer'`)) throw Error(`${name}: local page lost its stable title`);
     await until(() => evaluate(`document.querySelector('#tab-status-Overview')?.textContent === 'No saved agents yet'`), 'initial saved-only empty count');
-    const chrome = await evaluate(`document.querySelector('header').innerText + document.querySelector('footer').innerText`);
+    const chrome = await evaluate(`document.querySelector('nav[aria-label="Main"]').innerText + document.querySelector('footer').innerText`);
     const observed = !failLater && localVm !== 'failed';
     const step = localVm === 'ready' ? 3 : 2;
     if (/step \d+ of 5/i.test(chrome) || observed && !chrome.includes(`step ${step} of 4`) || observed && size === 'wide' && !chrome.includes(`Setting up, step ${step} of 4`) || !observed && /step \d+ of 4/i.test(chrome)) throw Error(`${name}: incorrect shared step counter: ${chrome}`);
-    const rows = await evaluate(`({ count: document.querySelectorAll('[aria-label="Setup steps"] > li').length, current: document.querySelector('[aria-current="step"] b')?.textContent, barRow: document.querySelector('[role="progressbar"]')?.closest('li')?.querySelector('b')?.textContent, value: document.querySelector('[role="progressbar"]')?.getAttribute('aria-valuenow') })`);
-    if (rows.count !== 4 || observed && rows.current !== (step === 2 ? 'Get your workspace ready' : 'Connect the AI')) throw Error(`${name}: list and shell disagree: ${JSON.stringify(rows)}`);
-    if (observed && localVm !== 'ready' && rows.barRow !== 'Get your workspace ready') throw Error(`${name}: progress is outside the active workspace row`);
+    // Outside the guided first run, a workspace that is getting ready is one card beside the AI card, without the steps.
+    const cards = ['preparing', 'installing', 'starting'].includes(localVm);
+    const rows = await evaluate(`({ count: document.querySelectorAll('[aria-label="Setup steps"] > li').length, current: document.querySelector('[aria-current="step"] b')?.textContent, barRow: document.querySelector('[role="progressbar"]')?.closest('li')?.querySelector('b')?.textContent, barCard: !!document.querySelector('[role="progressbar"]')?.closest('.setup-progress'), pill: document.querySelector('.setup-progress .steps-head .pill')?.textContent, value: document.querySelector('[role="progressbar"]')?.getAttribute('aria-valuenow') })`);
+    if (cards ? rows.count !== 0 || observed && rows.pill !== (localVm === 'starting' ? 'Starting' : 'Getting ready')
+      : rows.count !== 4 || observed && rows.current !== (step === 2 ? 'Get your workspace ready' : 'Connect the AI')) throw Error(`${name}: card and shell disagree: ${JSON.stringify(rows)}`);
+    if (observed && localVm !== 'ready' && (cards ? !rows.barCard : rows.barRow !== 'Get your workspace ready')) throw Error(`${name}: progress is outside the workspace card`);
     if (localVm === 'starting' && rows.value !== null) throw Error(`${name}: startup must be indeterminate`);
     await evaluate('document.fonts.ready.then(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))');
     if (!modelSupported && !await evaluate(`document.body.textContent.includes('Waiting') && !document.body.textContent.includes('Queued') && ![...document.querySelectorAll('button')].some(button => button.textContent === 'Connect the AI')`)) {
@@ -308,17 +408,18 @@ try {
       return image.data;
     };
     if (name.startsWith('setup-image-')) {
-      const refusal = await evaluate(`(() => { const alert = [...document.querySelectorAll('.workspace-failure')].find(item => item.getClientRects().length); const retry = [...alert.querySelectorAll('button')].find(button => button.textContent === 'Try again'); return { text: alert.innerText, disabled: retry?.disabled, title: retry?.title, replace: [...document.querySelectorAll('button')].some(button => button.textContent === 'Set up new workspace') }; })()`);
-      if (!refusal.disabled || refusal.title !== 'Open the matching Bridge version.' || !refusal.text.includes('Open the matching Bridge version.') || refusal.text.includes("couldn't be verified") || refusal.replace) throw Error(`${name}: misleading or actionable image refusal ${JSON.stringify(refusal)}`);
+      const refusal = await evaluate(`(() => { const alert = [...document.querySelectorAll('.workspace-failure')].find(item => item.getClientRects().length); const retry = [...alert.querySelectorAll('button')].find(button => button.textContent === 'Try again'); return { text: alert.innerText, disabled: retry?.disabled, title: retry?.title, replace: [...document.querySelectorAll('button')].some(button => button.textContent === 'Set up new workspace'), fresh: [...alert.querySelectorAll('button')].some(button => button.textContent === 'Start a fresh workspace' && !button.disabled) }; })()`);
+      if (!refusal.disabled || refusal.title !== 'Open the matching Bridge version.' || !refusal.text.includes('Open the matching Bridge version.') || refusal.text.includes("couldn't be verified") || refusal.replace || !refusal.fresh) throw Error(`${name}: misleading or actionable image refusal ${JSON.stringify(refusal)}`);
     }
     if (name === 'setup-transfer') {
-      const meet = await evaluate(`(() => { const card = document.querySelector('.workspace-meet'); return { tools: [...card.querySelectorAll('.workspace-tool code')].map(code => code.textContent), text: card.innerText }; })()`);
-      if (meet.tools.join('|') !== 'web_fetch' || !meet.text.includes('Copies the checksum from the page')) throw Error(`${name}: Meet must list the file's tools and tests: ${JSON.stringify(meet)}`);
+      // Two cards, as the board draws them: the workspace and the AI. Meet belongs to the guided first run.
+      const page = await evaluate(`({ meet: !!document.querySelector('.workspace-meet'), model: !!document.querySelector('.setup-side .setup-model.card'), back: [...document.querySelectorAll('button')].some(button => button.textContent === 'Back to clusters') })`);
+      if (page.meet || !page.model || !page.back) throw Error(`${name}: the downloading workspace must be the workspace and AI cards: ${JSON.stringify(page)}`);
     }
     if (queue) {
-      // The queued connection has no Cancel of its own; clearing it goes through the inline Change control.
-      const queued = await evaluate(`(() => { const status = [...document.querySelectorAll('.setup-model [role=status]')].find(item => item.textContent.includes('Queued')); const change = [...document.querySelectorAll('.setup-model button')].find(button => button.textContent === 'Change'); const cancel = document.querySelector('button[aria-label="Cancel queued connection"]'); return { status: !!status, inChoice: !!status?.closest('fieldset'), change: !!change, cancel: !!cancel, text: document.querySelector('.setup-model').innerText }; })()`);
-      if (!queued.status || queued.inChoice || queued.cancel || !queued.change || /local cluster/.test(queued.text)) throw Error(`${name}: queued AI must be a status row with no Cancel, only Change: ${JSON.stringify(queued)}`);
+      // The queued connection reads as the board draws it: Queued in the AI card's head, the connection that will be made and Cancel.
+      const queued = await evaluate(`(() => { const card = document.querySelector('.setup-side .setup-model.card'); const pill = card?.querySelector('.steps-head .pill'); const change = [...(card?.querySelectorAll('button') ?? [])].find(button => button.textContent === 'Change'); const cancel = card?.querySelector('button[aria-label="Cancel queued connection"]'); return { pill: pill?.textContent, inChoice: !!card?.querySelector('fieldset'), change: !!change, cancel: !!cancel, text: card?.innerText ?? '' }; })()`);
+      if (queued.pill !== 'Queued' || queued.inChoice || !queued.cancel || (queued.change && !queued.text.includes('GitHub Copilot is ready: ')) || !queued.text.includes('Connects when the workspace is ready.') || /local cluster/.test(queued.text)) throw Error(`${name}: queued AI must be the Queued card with Cancel: ${JSON.stringify(queued)}`);
     }
     await checkLayout(theme, size, name);
     const image = await call('Page.captureScreenshot', { format: 'png' });
@@ -342,10 +443,19 @@ try {
   // Setup actions and the first test use the compiled app and synthetic IPC only.
   // first-test-passed, -unknown and -lost-reply each own one fresh automatic attempt after a page reload.
   const actionFixtures = runCore ? ['welcome', 'places-empty', 'places-populated', 'local-preflight', 'local-preflight-missing', 'local-preflight-unknown', 'local-preflight-blocked', 'local-preflight-memory', 'local-preflight-mixed', 'local-preflight-cluster', 'ai-idle', 'ai-key', 'ai-cli-missing', 'ai-connecting', 'ai-connected', 'ai-reset', 'local-completed', 'local-stopped', 'local-stop-failed', 'local-stop-lost-reply', 'ai-removal-confirmation', 'ai-removal-retry', 'first-test-running', 'first-test-result', 'first-test-badges', 'first-test-passed', 'first-test-unknown', 'first-test-lost-reply', 'switch-place', 'designer', 'designer-loading', 'designer-open-error', 'designer-connected', 'designer-catalog-busy', 'designer-file', 'designer-reply-saved', 'designer-failed', 'designer-passed', 'designer-stale', 'designer-running', 'designer-remote', 'designer-waiting', 'local-cancel-running', 'local-cancel-cancelling', 'local-cancel-cancelled', 'local-cancel-unconfirmed', 'local-cancel-before-start'] : [];
+  // Bridge opens on Welcome while nothing is set up and on Home once something is. These scenes start
+  // from Clusters, as a person reaches it with Start with an example or the Clusters tab.
+  async function openClustersAfterLaunch(keepWelcome = false) {
+    await until(() => evaluate(`!!document.querySelector('.app-shell') && ![...document.querySelectorAll('main p[role="status"]')].some(item => item.textContent === 'Checking the workspace…')`), 'launch page');
+    if (await evaluate(`document.querySelector('main')?.dataset.page === 'Home'`)) await evaluate(`document.querySelector('button.page-tab[aria-label="Clusters"]').click()`);
+    if (!keepWelcome && await evaluate(`!!document.querySelector('.welcome-screen')`)) await clickAction('Start with an example');
+  }
+  // Wait for the button, then find and click it in one evaluation, so a button that goes away in between is reported by
+  // its label rather than as a TypeError. Waiting first keeps the click's timing as before.
   async function clickAction(label) {
     const action = `[...document.querySelectorAll('button')].find(button => button.textContent === ${JSON.stringify(label)} && !button.disabled && button.getClientRects().length)`;
     await until(() => evaluate(`!!${action}`), label);
-    await evaluate(`${action}.click()`);
+    if (!await evaluate(`(() => { const button = ${action}; if (!button) return false; button.click(); return true; })()`)) throw Error(`${label}: the button went away before it could be clicked`);
   }
   async function chooseContext(name) {
     await until(() => evaluate(`!!document.querySelector('button#cluster-context:not(:disabled)')`), 'context picker');
@@ -354,7 +464,7 @@ try {
     await until(() => evaluate(`!!${choice}`), name);
     await evaluate(`${choice}.click()`);
   }
-  // Designer is a same-design-system comparison for Chat and blank creation, not a dedicated target frame.
+  // Designer is a same-design-system comparison for Try a task and blank creation, not a dedicated target frame.
   // Designer, workspace, setup choices and AI recovery frames have both themes; cluster cards and setup frames 1c, 1d and 1e exist only in light.
   const referenceImage = async file => (await readFile(new URL(`../docs/images/${file}`, import.meta.url))).toString('base64');
   const references = {
@@ -378,9 +488,9 @@ try {
       const canvas = document.createElement('canvas');
       canvas.width = width * 2 + 48; canvas.height = Math.max(actual.height, referenceHeight) + 58;
       const ctx = canvas.getContext('2d');
-      ctx.fillStyle = ${JSON.stringify(theme === 'dark' ? '#1f2226' : '#f2f1ed')}; ctx.fillRect(0, 0, canvas.width, canvas.height);
+      ctx.fillStyle = ${JSON.stringify(theme === 'dark' ? '#09090a' : '#ffffff')}; ctx.fillRect(0, 0, canvas.width, canvas.height);
       ctx.drawImage(actual, 16, 42); ctx.drawImage(reference, width + 32, 42, width, referenceHeight);
-      ctx.fillStyle = ${JSON.stringify(theme === 'dark' ? '#e6e4df' : '#1b2026')}; ctx.font = '14px sans-serif';
+      ctx.fillStyle = ${JSON.stringify(theme === 'dark' ? '#f4f4f5' : '#0b0b0c')}; ctx.font = '14px sans-serif';
       ctx.fillText('Native Bridge, synthetic test data', 16, 26);
       ctx.fillText(${JSON.stringify(frame.label)}, width + 32, 26);
       actual.close(); reference.close();
@@ -388,15 +498,18 @@ try {
     })()`);
     await writeFile(join(output, `${theme}-${size}-${name}-comparison.png`), Buffer.from(comparison, 'base64'));
   }
-  if (runUi) actionFixtures.push('chat-empty', 'chat-pending', 'chat-running', 'chat-answer', 'chat-session-null', 'chat-session-answer', 'chat-two-versions', 'send-failed', 'send-unsupported', 'send-earlier-target', 'new-agent-form', 'new-agent-created', 'cluster-picker-open', 'cluster-checking', 'cluster-failure', 'cluster-connected', 'cluster-account-picker-open', 'cluster-account-allowed', 'cluster-account-forbidden', 'designer-no-destination');
+  if (runUi) actionFixtures.push('chat-empty', 'chat-pending', 'chat-running', 'chat-answer', 'chat-session-null', 'chat-session-answer', 'chat-two-versions', 'chat-long', 'send-ready', 'send-blocked', 'send-sending', 'send-passed', 'send-failed', 'send-unsupported', 'send-earlier-target', 'new-agent-form', 'new-agent-created', 'cluster-picker-open', 'cluster-checking', 'cluster-failure', 'cluster-connected', 'cluster-account-picker-open', 'cluster-account-allowed', 'cluster-account-forbidden', 'designer-no-destination');
   function assertWorkspacePresentation(state, probe, size) {
     const fail = reason => { throw Error(state + ': ' + reason + ': ' + JSON.stringify(probe)); };
-    if (probe.heading !== 'This computer' || probe.bar || probe.choices || probe.runs || probe.firstTest !== 'attempted' || !probe.grid) fail('invalid returning workspace');
+    // Only a starting workspace shows its progress bar.
+    const starting = state === 'starting-after-quit-synthetic';
+    if (probe.heading !== 'This computer' || probe.bar !== starting || probe.choices || probe.runs || probe.firstTest !== 'attempted' || !probe.grid) fail('invalid returning workspace');
+    // Every state starts with its diagnostics folded, a failed start's included; the capture below opens them with Show details.
     if (!probe.text.includes('Agents') || !probe.text.includes('Files') || probe.detailsOpen) fail('facts or folded diagnostics missing');
-    if (probe.buttons.some(label => ['Start', 'Stop', 'Stop the workspace', 'Cancel'].includes(label))) fail('obsolete workspace action');
+    if (probe.buttons.some(label => ['Start', 'Stop', 'Stop the workspace'].includes(label)) || !starting && probe.buttons.includes('Cancel')) fail('obsolete workspace action');
     if (size === 'compact' && (probe.width !== 540 || probe.height !== 640)) fail('minimum viewport is not 540x640');
     if (state === 'ready' && (probe.pill !== 'Ready' || probe.primary.length)) fail('Ready must have no primary action');
-    if (state === 'starting-after-quit-synthetic' && (!probe.text.includes('0:18 so far') || probe.primary.length)) fail('missing observed elapsed time or inert startup action');
+    if (starting && (!probe.text.includes('18 seconds elapsed') || probe.primary.length || !probe.buttons.includes('Cancel'))) fail('missing observed elapsed time, Cancel or inert startup action');
     if (state === 'stop-failed' && (!probe.text.includes("The workspace didn't stop.") || probe.primary.join('|') !== 'Quit Bridge')) fail('stop failure needs plain copy and primary Quit');
     if (['failed', 'stopped-unexpectedly'].includes(state) && probe.primary.join('|') !== 'Restart workspace') fail('start failure needs primary Restart');
   }
@@ -423,12 +536,13 @@ try {
       await writeFile(join(output, `${theme}-${size}-local-workspace-${state}.png`), Buffer.from(image.data, 'base64'));
       await compareDesigner(image.data, theme, size, 'local-workspace-' + state, true);
       if (['failed', 'stopped-unexpectedly', 'stop-failed'].includes(state)) {
-        await evaluate(`document.querySelector('.returning-workspace summary[aria-controls="returning-workspace-error"]').click()`);
+        const wasOpen = await evaluate(`!!document.querySelector('#returning-workspace-error')`);
+        if (!wasOpen) await evaluate(`document.querySelector('.returning-workspace summary[aria-controls="returning-workspace-error"]').click()`);
         await until(() => evaluate(`!!document.querySelector('#returning-workspace-error')`), 'expanded workspace diagnostics');
         await checkLayout(theme, size, 'local-workspace-' + state + '-details');
         const details = await call('Page.captureScreenshot', { format: 'png' });
         await writeFile(join(output, `${theme}-${size}-local-workspace-${state}-details.png`), Buffer.from(details.data, 'base64'));
-        await evaluate(`document.querySelector('.returning-workspace summary[aria-controls="returning-workspace-error"]').click()`);
+        if (!wasOpen) await evaluate(`document.querySelector('.returning-workspace summary[aria-controls="returning-workspace-error"]').click()`);
       }
     };
     if (name === 'local-stop-failed') {
@@ -445,7 +559,7 @@ try {
     } else {
       await capture('ready', 'ready', 'Ready');
       await evaluate(`document.querySelector('.returning-workspace summary[aria-controls="returning-workspace-inside"]').click()`);
-      await until(() => evaluate(`document.querySelector('.returning-workspace').innerText.includes('4 GB of memory')`), 'memory guidance inside disclosure');
+      await until(() => evaluate(`document.querySelector('.returning-workspace').innerText.includes('memory while Bridge is open')`), 'memory guidance inside disclosure');
       await evaluate(`document.querySelector('.returning-workspace summary[aria-controls="returning-workspace-inside"]').click()`);
       // Synthetic renderer observation only: not proof of native VM startup after Quit.
       await capture('starting-after-quit-synthetic', 'starting', 'Starting');
@@ -459,25 +573,46 @@ try {
     if (await evaluate('window.__bridgeStops') !== 0 || await evaluate('window.__bridgeLocalSelections') > 1) throw Error('Captures must not stop or repeatedly select a workspace');
   }
   function assertSendPresentation(name, probe, details) {
-    const labels = name === 'send-unsupported' ? ['Check cluster status'] : [name === 'send-earlier-target' ? 'Send and run tests' : 'Run cluster tests again', 'See in Overview'];
-    if (probe.header.length > 2 || probe.header.map(button => button.label).join('|') !== labels.join('|')
-        || !probe.header[0]?.primary || probe.header.slice(1).some(button => button.primary)) throw Error('Wrong Send header actions: ' + JSON.stringify(probe));
+    const labels = { 'send-ready': ['Send and run tests'], 'send-blocked': ['Update agent and run tests', 'Check again'], 'send-sending': ['Cancel tests'],
+      'send-passed': ['Run cluster tests again', 'See in Overview'], 'send-failed': ['Run cluster tests again', 'Fix in Designer', 'See in Overview'],
+      'send-unsupported': ['Check cluster status'], 'send-earlier-target': ['Send and run tests', 'See in Overview'] }[name];
+    // The actions sit at the card's foot (.send-actions). A blocked destination keeps its Send action, disabled and
+    // labelled from preflight's "blocked" action as native SendCheck::finish reports it, with Check again beside it.
+    // Rerunning leads every result; a passed result has no primary, and a failed one makes Fix in Designer primary,
+    // followed by See in Overview.
+    const primaryAt = { 'send-sending': -1, 'send-passed': -1, 'send-failed': 1 }[name] ?? 0;
+    if (probe.header.map(button => button.label).join('|') !== labels.join('|')
+        || probe.header.some((button, index) => button.primary !== (index === primaryAt))) throw Error('Wrong Send header actions: ' + JSON.stringify(probe));
+    if (name === 'send-blocked' && !probe.header[0].disabled) throw Error('The blocked Send action must stay disabled: ' + JSON.stringify(probe));
+    if (probe.heading !== (['send-ready', 'send-blocked'].includes(name) ? 'Send your agent' : 'To fixture-selected') || name !== 'send-sending' && (!probe.summary.includes('web-reader') || !probe.summary.includes('1 test'))) throw Error('Send destination/compact summary missing: ' + JSON.stringify(probe));
+    const checks = ['send-blocked', 'send-sending'].includes(name) ? '1 check passed' : 'Ready to send: 1 check passed';
+    if (!probe.checks.startsWith(checks) || probe.checksOpen || probe.inlineChecks.join('|') !== (name === 'send-blocked' ? 'blocked' : '')) throw Error('Send must fold allowed/advisory checks, count only allowed and retain inline blockers: ' + JSON.stringify(probe));
+    if (probe.changeDisabled !== (name === 'send-sending')) throw Error('Change must be disabled only during Send');
     if (name === 'send-unsupported' && probe.buttons.includes('Retry cancellation')) throw Error('Unsupported cancellation must not offer retry, including in Details');
-    if (probe.title !== 'Captured checksum from the page' || probe.id !== 'page-checksum') throw Error('Captured title and code ID must both survive');
-    if (name === 'send-earlier-target' && (!probe.text.includes('Earlier result on fixture-captured') || !probe.text.includes('Destination fixture-selected'))) throw Error('Earlier result and selected destination must be distinct and labelled');
-    if (probe.detailsOpen !== details || details && !['Check again', 'Send as a separate agent'].every(label => probe.extras.includes(label))) throw Error('Resources Details did not expose the relocated controls');
+    if (!['send-ready', 'send-blocked', 'send-sending'].includes(name) && (probe.title !== 'Captured checksum from the page' || probe.id !== 'page-checksum')) throw Error('Captured title and code ID must both survive');
+    if (name === 'send-earlier-target' && (!probe.text.includes('Earlier result on fixture-captured') || !probe.text.includes('To fixture-selected'))) throw Error('Earlier result and selected destination must be distinct and labelled');
+    // While tests run, the Send card opens its Details to explain what Cancel keeps; Cancel stays the only action there.
+    // Its generated values keep their icon copy buttons (named "Copy <label>"), which are not Send actions.
+    if (name === 'send-sending') {
+      if (!probe.detailsOpen || probe.extras.some(label => !/^Copy \S/.test(label)) || !probe.text.includes('Cancel tests requests cancellation')) throw Error('Running Send must open Details on what Cancel keeps, with no other actions: ' + JSON.stringify(probe));
+    } else if (probe.detailsOpen !== details || details && !['Check again', 'Send as a separate agent'].every(label => probe.extras.includes(label))) throw Error('Resources Details did not expose the relocated controls');
     if (probe.scrollWidth > probe.width + 2) throw Error('Send overflows the native client width');
   }
   async function captureSendScene(theme, size, name) {
-    await until(() => evaluate(`!!document.querySelector('.send-panel .send-checks') && !!document.querySelector('.send-panel .test-result')`), 'populated Send and checked destination');
+    const hasResult = !['send-ready', 'send-blocked', 'send-sending'].includes(name);
+    await until(() => evaluate(`!!document.querySelector('.send-panel .send-checks') && ${hasResult ? "!!document.querySelector('.send-panel .test-result')" : 'true'}`), 'Send and checked destination');
     const probe = () => evaluate(`(() => {
       const root = document.querySelector('.send-panel');
-      const resources = [...root.querySelectorAll('.card-details')].find(item => item.querySelector('summary')?.textContent.includes('Resources and file hashes'));
+      const resources = [...root.querySelectorAll('.card-details')].find(item => item.querySelector('summary')?.textContent.includes('How Send works, checks and file hashes'));
       const shown = selector => [...root.querySelectorAll(selector)].filter(button => button.getClientRects().length);
-      return { header: shown('.long-card-head button').map(button => ({ label: button.textContent.trim(), primary: button.classList.contains('button-primary') })),
+      return { header: shown('.send-actions button').filter(button => button.textContent.trim() !== 'Change').map(button => ({ label: button.textContent.trim(), primary: button.classList.contains('button-primary'), disabled: button.disabled })),
+        heading: root.querySelector('.long-card-head h3').textContent.trim(), summary: root.querySelector('.send-what')?.textContent ?? '',
+        checks: root.querySelector('.send-checks > summary').textContent.trim(), checksOpen: root.querySelector('.send-checks').open,
+        inlineChecks: shown('.send-preflight:not(details) li').map(row => row.dataset.state),
+        changeDisabled: shown('.long-card-head button, .send-actions button').find(button => button.textContent.trim() === 'Change')?.disabled,
         buttons: shown('button').map(button => button.textContent.trim()), title: root.querySelector('.test-result > summary .test-name > span')?.textContent ?? '',
         id: root.querySelector('.test-result > summary code')?.textContent, text: root.innerText.replace(/\\s+/g, ' '),
-        detailsOpen: resources.open, extras: [...resources.querySelectorAll('button')].filter(button => button.getClientRects().length).map(button => button.textContent.trim()),
+        detailsOpen: resources.open, extras: [...resources.querySelectorAll('button')].filter(button => button.getClientRects().length).map(button => button.textContent.trim() || button.getAttribute('aria-label') || ''),
         width: innerWidth, scrollWidth: document.querySelector('main').scrollWidth };
     })()`);
     const shoot = async (suffix, selector) => {
@@ -488,15 +623,36 @@ try {
     };
     assertSendPresentation(name, await probe(), false);
     await shoot('', `root.querySelector('.long-card-head')`);
-    if (name === 'send-earlier-target') await shoot('-destination', `root.querySelector('.card-section')`);
-    await shoot('-result', `root.querySelector('.test-result > summary')`);
+    if (name === 'send-earlier-target') await shoot('-destination', `root.querySelector('.long-card-head')`);
+    if (hasResult) await shoot('-result', `root.querySelector('.test-result > summary')`);
+    else {
+      await writeFile(join(output, `${theme}-${size}-${name}-state.json`), JSON.stringify(await probe(), null, 2));
+      return;
+    }
     // Open only the existing resources disclosure, never a nested test's Details.
-    await evaluate(`[...document.querySelectorAll('.send-panel .card-details')].find(item => item.querySelector('summary')?.textContent.includes('Resources and file hashes')).querySelector('summary').click()`);
+    await evaluate(`[...document.querySelectorAll('.send-panel .card-details')].find(item => item.querySelector('summary')?.textContent.includes('How Send works, checks and file hashes')).querySelector('summary').click()`);
     const opened = await probe();
     assertSendPresentation(name, opened, true);
-    await shoot('-details', `[...root.querySelectorAll('.card-details')].find(item => item.querySelector('summary')?.textContent.includes('Resources and file hashes')).querySelector('summary')`);
+    await shoot('-details', `[...root.querySelectorAll('.card-details')].find(item => item.querySelector('summary')?.textContent.includes('How Send works, checks and file hashes')).querySelector('summary')`);
     await writeFile(join(output, `${theme}-${size}-${name}-state.json`), JSON.stringify(opened, null, 2));
     console.log(`Captured native WebView2 Send renderer fixture: ${theme}/${size}/${name}, header/result/Details`);
+  }
+  function assertChatPresentation(name, probe) {
+    if (probe.card || probe.label !== 'Try a task on this computer' || probe.heading !== 'Try a task'
+      || probe.subtitle !== 'Try a task on this computer before you rely on it.') throw Error('Try a task shell/copy is not current: ' + JSON.stringify(probe));
+    if (probe.sendText !== 'Run task' || !/^Give .+ one task$/.test(probe.fieldLabel) || !probe.composerStrong) throw Error('Try a task composer lost visible or accessible labels');
+    if (probe.nestedScroll) throw Error('Try a task must use the page scroll, not a nested scroller');
+    if (probe.status === 'Ready for a task.') throw Error('Try a task must not show routine Ready status');
+    for (const rect of [probe.field, probe.send]) {
+      if (!rect || rect.top < probe.viewport.top - 2 || rect.bottom > probe.viewport.bottom + 2) throw Error('Try a task composer is outside the visible page: ' + JSON.stringify(probe));
+    }
+    if (probe.composer.left < probe.viewport.left || probe.composer.right > probe.viewport.right) throw Error('Try a task composer must fit the page');
+    if (name === 'chat-empty' && (probe.controls.length || probe.status || !probe.text.includes('No tasks run yet.'))) throw Error('Healthy empty Try a task must show where the result goes, without routine Ready or task controls');
+    if (['chat-empty', 'chat-answer', 'chat-long', 'chat-two-versions'].includes(name) && probe.hint !== 'Runs once on this computer. It does not change test results.') throw Error('Try a task hint is stale');
+    if (/Conversation \d|Save as a test/.test(probe.text)) throw Error('Try a task must not number conversations or offer Save as a test');
+    if (name === 'chat-two-versions' && (probe.earlier !== 'Earlier tasks: 1' || probe.earlierOpen)) throw Error('Earlier tasks must be counted and folded');
+    if (name === 'chat-answer' && (!probe.tools.some(text => text.includes('web_fetch')) || probe.toolDisclosure || probe.earlier)) throw Error('Tool rows must stay visible on the result');
+    if (name === 'chat-long' && (probe.earlier !== 'Earlier tasks: 19' || probe.earlierOpen)) throw Error('Many earlier tasks must stay folded under one count');
   }
   async function captureActions(theme, size, name) {
     const first = name.startsWith('first-test-');
@@ -550,6 +706,9 @@ try {
       window.__bridgeCatalogCalls = [];
       window.__bridgeOverviewLiveReads = 0;
       const localCancel = name.startsWith('local-cancel-');
+      // What agent_run_status says about the AI, and how often Setup has asked: its AI card shows the workspace's answer.
+      window.__bridgeNativeConnected = () => localCancel || connected;
+      window.__bridgeRunStatusReads = 0;
       window.__bridgeCancellation = name.slice('local-cancel-'.length);
       window.__bridgeCancelCalls = [];
       const finished = { id: 'finished-answer', question: 'What did the page say?', phase: 'Succeeded', answer: 'The page says fixture-checksum.', completedTools: ['web_fetch'], assertions: [{ id: 'checksum', kind: 'contains', expected: 'fixture-checksum', verdict: 'passed' }], verdict: 'passed' };
@@ -622,6 +781,11 @@ try {
       window.isTauri = true;
       window.__TAURI_INTERNALS__ = { invoke: async (command, args) => {
         if (command === 'setup_status') return status();
+        if (command === 'workspace_upgrade_status') return {
+          state: 'none', transaction: null, createdAt: null, sourceReleases: [], targetRelease: null,
+          retainedAllocatedBytes: null, additionalBytes: null, credential: 'absent', busy: false,
+          error: null, repeated: false, canReplace: false, canRestore: false, canCancel: false,
+        };
         if (command === 'quit_bridge') { window.__bridgeQuits++; return; }
         if (command === 'setup_select_local') { window.__bridgeLocalSelections++; selected = true; stopFailed = false; workspacePhase = workspace ? 'starting' : 'ready'; return status(); }
         if (command === 'setup_cancel_local') {
@@ -641,9 +805,9 @@ try {
         if (command === 'agent_creation_root') return 'C:\\\\Users\\\\you\\\\Orka\\\\agents';
         if (command === 'setup_remove_model') { window.__bridgeRemovals++; throw { kind: 'modelReconnect', cleanup: window.__bridgeCleanupDiagnostic, message: 'synthetic-private-token' }; }
         // Known and missing size facts: fixture IPC, not the native catalog.
-        if (command === 'setup_requirements') return name.startsWith('local-preflight') && name !== 'local-preflight-missing' ? ${JSON.stringify({ memoryBytes: 4 * GiB, imageBytes: Math.round(2.8 * GiB), stateDiskBytes: 20 * GiB, downloadBytes: 2800000000 })} : null;
+        if (command === 'setup_requirements') return name.startsWith('local-preflight') && name !== 'local-preflight-missing' ? ${JSON.stringify({ memoryBytes: 4 * GiB, stateDiskBytes: 20 * GiB, downloadBytes: 2800000000, setupDiskBytes: null, freeDiskBytes: null, readySeconds: null })} : null;
         if (command === 'setup_preflight') return { platform: 'windows', virtualization: ['local-preflight-unknown', 'local-preflight-mixed'].includes(name) ? 'unknown' : ['local-preflight-blocked', 'local-preflight-cluster'].includes(name) ? 'disabled' : 'ready', memory: name === 'local-preflight-unknown' ? 'unknown' : ['local-preflight-memory', 'local-preflight-mixed'].includes(name) ? 'insufficient' : 'ready', installedMemoryBytes: name === 'local-preflight-unknown' ? null : ['local-preflight-memory', 'local-preflight-mixed'].includes(name) ? ${2 * GiB} : ${16 * GiB}, requiredMemoryBytes: ${4 * GiB} };
-        if (command === 'cluster_places') return { selectedKey: clusterSelected ? currentCluster.key : null, persistenceState: 'complete',
+        if (command === 'cluster_places') return { selectedKey: clusterSelected ? currentCluster.key : null, persistenceState: 'complete', accessLost: false,
           places: name === 'places-populated' ? rememberedPlaces : clusterSelected ? [currentCluster, ...rememberedPlaces] : [] };
         if (name === 'cluster-connected' && command === 'overview_places') return { places: clusterSelected ? [currentCluster] : [], historyState: 'complete', unobserved: [] };
         if (command === 'setup_example') return pair;
@@ -656,10 +820,17 @@ try {
           if (outcome === 'record') throw { kind: 'modelUnavailable', recovery: { ...recovery, resetStage: 'recordRemovalUnconfirmed' } };
           window.__bridgeMismatch = false; return { ready: false };
         }
+        // GitHub CLI signed in, so Copilot stays the first route; the key-first card has its own unit tests.
+        if (command === 'setup_github_cli') return 'signedIn';
+        // A fixed Copilot catalog: walks never ask GitHub. No model yet means a saved choice of the first one.
+        if (command === 'setup_check_model') {
+          if (name === 'ai-cli-missing') throw { kind: 'modelCaptureUnavailable' };
+          return { account: ${JSON.stringify(fixtureAccount)}, models: [{ id: 'gpt-5.6-terra' }, { id: 'gpt-6.1-terra' }], preselected: 'gpt-5.6-terra' };
+        }
         if (command === 'setup_connect_model') {
           if (name === 'ai-connecting') return new Promise(() => {});
           if (name === 'ai-cli-missing') throw { kind: 'modelCaptureUnavailable' };
-          connected = true; return { ready: true, connection: { kind: 'copilot', model: 'gpt-5.6-terra', account: ${JSON.stringify(fixtureAccount)} } };
+          connected = true; return { ready: true, connection: { kind: 'copilot', model: args?.model ?? 'gpt-5.6-terra', account: ${JSON.stringify(fixtureAccount)} } };
         }
         if (command === 'overview_files') return { state: 'complete', runActive: false, historyState: 'complete', runAgents: [], files: [{ documentId, name: documentName, state: 'readable', source, summary: { name: documentName, description: null, model: 'fixture-model', tools: [] }, reason: null, localResult: null }] };
         if (command === 'overview_agents' || command === 'overview_places') { window.__bridgeOverviewLiveReads++; throw Error('Synthetic live inventory unavailable'); }
@@ -701,14 +872,17 @@ try {
           if (args.saName !== 'team-runner') throw Error('Only the selected account may be previewed');
           return { status: 'allowed', checks: [['agents', ['create', 'get', 'list']], ['tasks', ['create', 'get', 'list']], ['providers', ['get', 'list']], ['tools', ['get', 'list']]].flatMap(([resource, verbs]) => verbs.map(verb => ({ resource, verb, status: 'allowed' }))) };
         }
-        // A complete idle snapshot, so the blocked-Chat check proves Ready is suppressed, not merely that no status loaded.
-        if (designer && !name.startsWith('chat-') && command === 'agent_chat_status') return { documentId, state: 'ready', busy: false, canSend: true, versions: [], error: null };
+        // A complete idle snapshot, so the blocked Try a task check proves Ready is suppressed, not merely that no status loaded.
+        if (designer && !name.startsWith('chat-') && command === 'agent_chat_status') return { documentId, state: 'ready', busy: false, canSend: true, versions: [], error: null, denied: null, keptOnCluster: false, readOnly: false };
         if (command === 'send_status') {
           if (!sendScene) return { documentId, view: null, busy: null };
+          if (name === 'send-ready' || name === 'send-blocked') return { documentId, view: null, busy: null };
           const unsupported = name === 'send-unsupported';
+          const sending = name === 'send-sending';
+          const passed = name === 'send-passed';
           const earlier = name === 'send-earlier-target';
           const capturedCase = { ...report.cases[0], title: 'Captured checksum from the page' };
-          if (unsupported) {
+          if (unsupported || passed) {
             capturedCase.verdict = capturedCase.assertions[0].verdict = 'passed';
             capturedCase.answer = 'The page says fixture-checksum.';
           }
@@ -716,9 +890,9 @@ try {
             id: '00000000-0000-4000-8000-000000000006', targetId: earlier ? '00000000-0000-4000-8000-000000000007' : target.id,
             providerId: provider.id, targetName: earlier ? 'fixture-captured' : target.context_name,
             source: earlier ? { ...source, tests: 'c'.repeat(64) } : source, model: 'gpt-5.6-terra',
-            agentName: 'fixture-sent-agent', agentAction: 'unchanged', state: unsupported ? 'unknown' : 'complete', stage: 'done',
+            agentName: 'fixture-sent-agent', agentAction: 'unchanged', state: sending ? 'running' : unsupported ? 'unknown' : 'complete', stage: sending ? 'observe' : 'done',
             acknowledged: [{ kind: 'Agent', name: 'fixture-sent-agent', uid: 'fixture-agent-uid' }], pending: null,
-            report: { verdict: unsupported ? 'unknown' : 'failed', cases: [capturedCase] }, error: null, storageError: false,
+            report: sending ? null : { verdict: unsupported ? 'unknown' : passed ? 'passed' : 'failed', cases: [capturedCase] }, error: null, storageError: false,
             cancellation: unsupported ? 'unsupported' : null } };
         }
         if (command === 'agent_create') {
@@ -733,8 +907,8 @@ try {
         if (command === 'agent_chat_status') {
           const confirming = name === 'chat-session-null' || name === 'chat-session-answer';
           const waiting = name === 'chat-pending' || name === 'chat-running';
-          const turn = { message: 'What did the page say?', answer: waiting || name === 'chat-session-null' ? null : 'The page says fixture-checksum.', phase: waiting ? name === 'chat-pending' ? 'Pending' : 'Running' : 'Succeeded', tools: [], contextRetained: !waiting && !confirming, terminationUnconfirmed: false, stopUnconfirmed: false };
-          return { documentId, state: confirming ? 'waitingForSession' : waiting ? 'working' : 'ready', busy: waiting || confirming, canSend: !waiting && !confirming, versions: name === 'chat-empty' ? [] : name === 'chat-two-versions' ? [{ turns: [{ ...turn, message: 'Keep this earlier conversation.' }] }, { turns: [turn] }] : [{ turns: [turn] }], error: null };
+          const turn = { message: 'What did the page say?', answer: waiting || name === 'chat-session-null' ? null : 'The page says fixture-checksum.', phase: waiting ? name === 'chat-pending' ? 'Pending' : 'Running' : 'Succeeded', tools: ['chat-answer', 'chat-long'].includes(name) ? [{ name: 'web_fetch', callId: 'fixture-call', phase: 'Succeeded' }] : [], contextRetained: !waiting && !confirming, terminationUnconfirmed: false, stopUnconfirmed: false, startedAt: 1767225600000, finishedAt: waiting ? null : 1767225612000 };
+          return { documentId, state: confirming ? 'waitingForSession' : waiting ? 'working' : 'ready', busy: waiting || confirming, canSend: !waiting && !confirming, versions: name === 'chat-empty' ? [] : name === 'chat-long' ? [{ turns: Array.from({ length: 20 }, (_, i) => ({ ...turn, message: 'Earlier message ' + (i + 1) + ': What did the page say?', answer: 'The page says fixture-checksum. ' + 'This synthetic paragraph keeps a long transcript available for reading without a live model. '.repeat(4) })) }] : name === 'chat-two-versions' ? [{ turns: [{ ...turn, message: 'Keep this earlier conversation.' }] }, { turns: [turn] }] : [{ turns: [turn] }], error: null, denied: null, keptOnCluster: false, readOnly: false };
         }
         if (name.startsWith('cluster-') && command === 'cluster_contexts') return [context, { ...context, id: '00000000-0000-4000-8000-000000000004', name: 'team-west', current: false }];
         if (name.startsWith('cluster-') && command === 'cluster_discover') {
@@ -744,7 +918,7 @@ try {
           if (name === 'cluster-checking') return new Promise(() => {});
           throw { check: 'clusterApi', result: 'connectionFailed' };
         }
-        if (sendScene && command === 'send_preflight') return { documentId, targetId: target.id, providerId: provider.id, source, model: 'gpt-5.6-terra', canSend: true, action: name === 'send-earlier-target' ? 'create' : 'unchanged', canSeparate: true, rows: [{ label: 'Cluster', status: 'allowed', message: 'Ready.' }] };
+        if (sendScene && command === 'send_preflight') return { documentId, targetId: target.id, providerId: provider.id, source, model: 'gpt-5.6-terra', canSend: name !== 'send-blocked', action: name === 'send-blocked' ? 'blocked' : ['send-ready', 'send-earlier-target'].includes(name) ? 'create' : 'unchanged', canSeparate: true, rows: [{ label: 'Cluster', status: 'allowed', message: 'Ready.' }, { label: 'Inference', status: 'unverified', message: 'Checked when tests run.' }, ...name === 'send-blocked' ? [{ label: 'Tool access', status: 'blocked', message: 'The selected account cannot use web_fetch.' }] : []] };
         if (name === 'designer-remote' && command === 'send_preflight') return { documentId, targetId: target.id, providerId: provider.id, source, model: 'fixture-model', canSend: true, action: 'create', canSeparate: false, rows: [{ label: 'Cluster', status: 'allowed', message: 'Ready.' }] };
         // In-memory only: lets this fixture's existing editor path save a removal and its restore.
         if (name === 'designer-reply-saved' && command === 'agent_save') { pair.agent = args.content; return { ...pair, documentId, name: 'web-reader' }; }
@@ -759,22 +933,23 @@ try {
           if (name === 'first-test-lost-reply') throw Error('Synthetic lost run reply');
           return snapshot();
         }
-        if (command === 'agent_run_status') return snapshot();
+        if (command === 'agent_run_status') { window.__bridgeRunStatusReads++; return snapshot(); }
         if (command === 'send_history' || command === 'cluster_contexts') return [];
         throw Error('Unmocked action fixture command: ' + command);
       } };
       document.getElementById('root').replaceWith(Object.assign(document.createElement('div'), { id: 'root' }));
     })()`);
     await evaluate(bundle);
+    await openClustersAfterLaunch(name === 'welcome');
     if (name === 'designer-waiting') {
       await evaluate(`document.querySelector('button[aria-label="Designer"]').click()`);
-      for (const tab of ['Agent', 'Chat']) {
+      for (const tab of ['Agent', 'Try a task']) {
         await clickAction(tab);
-        const panel = tab === 'Chat' ? '.chat-panel' : '.designer-tests';
+        const panel = tab === 'Try a task' ? '.try-task' : '.designer-tests';
         await until(() => evaluate(`document.querySelector('${panel}')?.innerText.includes('Waiting for the workspace to start.')`), 'Designer waiting');
         await evaluate(`document.querySelector('${panel}').scrollIntoView({ block: 'center' })`);
         const image = await call('Page.captureScreenshot', { format: 'png' });
-        await writeFile(join(output, `${theme}-${size}-designer-waiting-${tab === 'Chat' ? 'chat' : 'tests'}.png`), Buffer.from(image.data, 'base64'));
+        await writeFile(join(output, `${theme}-${size}-designer-waiting-${tab === 'Try a task' ? 'chat' : 'tests'}.png`), Buffer.from(image.data, 'base64'));
       }
       if (await evaluate('window.__bridgeRuns || window.__bridgeStops')) throw Error('Waiting Designer must not run or stop workspace');
       return;
@@ -786,7 +961,15 @@ try {
     }
     // First setup VM-ready offers Connect the AI. This click only opens local detail.
     if (first || preflight) await clickAction('Set up');
-    else if (!places) await clickAction('Connect the AI');
+    else if (!places) {
+      // Setup asks the workspace whether the AI is already connected. Choose the row's action only once the row shows
+      // that answer: Manage where the scene's workspace already holds a connection, Connect the AI where it doesn't.
+      const rowAction = await until(() => evaluate(`(() => {
+        const expected = window.__bridgeNativeConnected() ? 'Manage' : 'Connect the AI';
+        return window.__bridgeRunStatusReads > 0 && document.querySelector('[aria-label="This computer"] button')?.textContent === expected ? expected : '';
+      })()`), `This computer row matching the workspace's AI connection (${name})`);
+      await clickAction(rowAction);
+    }
     if (first) await clickAction('Continue');
     if (first || ['ai-cli-missing', 'ai-connecting', 'ai-connected', 'ai-reset', 'local-completed', 'ai-removal-confirmation', 'ai-removal-retry'].includes(name)) await clickAction('Connect the AI');
     if (name.startsWith('ai-removal-')) {
@@ -824,7 +1007,8 @@ try {
           if (!details.includes(`Cleanup operation: ${diagnostic[0]}`) || !details.includes(`Cleanup class: ${diagnostic[1]}`) || details.includes('synthetic-private-token')) throw Error('Copy details lost finite cleanup fields or disclosed raw errors');
         }
         await clickAction('Retry removal');
-        await until(() => evaluate(`window.__bridgeRemovals === 4 && !document.querySelector('[aria-label="Remove sign-in confirmation"]')`), 'direct cleanup retry without reconfirmation');
+        // A second refusal in a row offers a fresh workspace instead of another Retry removal.
+        await until(() => evaluate(`window.__bridgeRemovals === 4 && !document.querySelector('[aria-label="Remove sign-in confirmation"]') && [...document.querySelectorAll('button.button-primary')].some(button => button.textContent === 'Start a fresh workspace') && ![...document.querySelectorAll('button')].some(button => button.textContent === 'Retry removal')`), 'direct cleanup retry without reconfirmation');
       }
     }
     if (name === 'switch-place') {
@@ -841,23 +1025,49 @@ try {
       await clickAction('Open');
     } else if (name.startsWith('designer') || name.startsWith('local-cancel-') || name.startsWith('chat-') || name.startsWith('new-agent-')) await clickAction('Read its instructions');
     if (sendScene) {
-      await clickAction('Send to a cluster');
+      // The Send card is always in Designer's right column; wait for Designer to open the agent, then bring it into view.
+      await until(() => evaluate(`!!document.querySelector('.send-panel')?.getClientRects().length`), 'Send card in Designer');
+      await evaluate(`document.querySelector('.send-panel').scrollIntoView({ block: 'start' })`);
       await captureSendScene(theme, size, name);
       return;
     }
     if (name.startsWith('chat-')) {
-      await clickAction('Chat');
-      const expected = name === 'chat-empty' ? 'Ask your agent a question' : name === 'chat-pending' ? 'Waiting for your agent to start…' : name === 'chat-running' ? 'Waiting for your agent’s reply…' : name === 'chat-session-null' ? 'Waiting for the conversation to finish saving…' : 'The page says fixture-checksum.';
-      await until(() => evaluate(`document.querySelector('.chat-panel')?.innerText.includes(${JSON.stringify(expected)})`), name);
-      if (['chat-pending', 'chat-running', 'chat-session-null', 'chat-session-answer'].includes(name) && await evaluate(`['not confirmed in later context', 'No answer was received.', 'failed without an answer'].some(text => document.querySelector('.chat-transcript').innerText.includes(text))`)) throw Error('Waiting Chat shows a premature missing-answer/context fault');
-      if (name.startsWith('chat-session-') && !await evaluate(`document.querySelector('.chat-panel').innerText.includes('Waiting for the conversation to finish saving…')`)) throw Error('Session confirmation lost its pending status');
-      const chatCopy = await evaluate(`(() => { const root = document.querySelector('.chat-panel'); return { label: root.getAttribute('aria-label'), heading: root.querySelector('h2').textContent, text: root.innerText, numbers: [...root.querySelectorAll('.chat-transcript section')].map(section => section.getAttribute('aria-label')).filter(Boolean) }; })()`);
-      if (chatCopy.label !== 'Chat on this computer' || chatCopy.heading !== 'Chat on this computer' || !chatCopy.text.includes("Chat doesn't change test results.")) throw Error('Chat copy is not current: ' + JSON.stringify(chatCopy));
-      if (name === 'chat-two-versions' ? !chatCopy.text.includes('Conversation 1') || !chatCopy.text.includes('Conversation 2') : /Conversation 1/.test(chatCopy.text + chatCopy.numbers.join(' '))) throw Error('Chat version numbering is wrong: ' + JSON.stringify(chatCopy));
-      await evaluate(`document.querySelector('.chat-panel').scrollIntoView({ block: 'start' })`);
+      await clickAction('Try a task');
+      const expected = name === 'chat-empty' ? 'No tasks run yet.' : name === 'chat-pending' ? 'Waiting for your agent to start…' : name === 'chat-running' ? 'Waiting for your agent’s reply…' : name === 'chat-session-null' ? 'Waiting for the task to finish saving…' : 'The page says fixture-checksum.';
+      await until(() => evaluate(`document.querySelector('.try-task')?.innerText.includes(${JSON.stringify(expected)})`), name);
+      if (['chat-pending', 'chat-running', 'chat-session-null', 'chat-session-answer'].includes(name) && await evaluate(`['No answer was received.', 'failed without an answer'].some(text => document.querySelector('.try-task .try-result').innerText.includes(text))`)) throw Error('A waiting task shows a premature missing-answer fault');
+      if (name.startsWith('chat-session-') && !await evaluate(`document.querySelector('.try-task').innerText.includes('Waiting for the task to finish saving…') || document.querySelector('.try-task .try-result .pill')?.textContent === 'Running'`)) throw Error('Session confirmation lost its pending status');
+      await evaluate(`document.querySelector('.designer-try').scrollIntoView({ block: 'start' })`);
+      await evaluate('document.fonts.ready.then(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))');
+      const chatCopy = await evaluate(`(() => {
+        const root = document.querySelector('.try-task'), main = document.querySelector('main'), field = root.querySelector('textarea'), send = root.querySelector('button[type="submit"]'), hint = document.getElementById(field.getAttribute('aria-describedby'));
+        const rect = node => { const r = node.getBoundingClientRect(); return { top: r.top, bottom: r.bottom, left: r.left, right: r.right }; };
+        const parts = [field, send, hint].map(rect), view = rect(main), earlier = root.querySelector('.try-earlier');
+        return { label: root.getAttribute('aria-label'), heading: root.closest('.designer-try')?.querySelector('h2')?.textContent, card: root.classList.contains('card'), composerStrong: root.querySelector('form').classList.contains('card-strong'),
+          subtitle: document.querySelector('.designer-heading .agent-heading-copy > p')?.textContent, text: root.innerText, status: root.querySelector('.try-status').classList.contains('sr-only') ? '' : root.querySelector('.try-status').textContent,
+          controls: [...root.querySelectorAll('.try-result-actions button, .try-recovery button')].map(node => node.textContent),
+          hint: hint.firstChild?.textContent ?? '', sendText: send.textContent, fieldLabel: root.querySelector('label[for="' + field.id + '"]').textContent,
+          tools: [...root.querySelectorAll(':scope > .try-result .try-tools li')].map(node => node.textContent), toolDisclosure: !!root.querySelector(':scope > .try-result details .try-tools'),
+          earlier: earlier?.querySelector('summary')?.textContent ?? '', earlierOpen: !!earlier?.open,
+          field: rect(field), send: rect(send), composer: { top: Math.min(...parts.map(r => r.top)), bottom: Math.max(...parts.map(r => r.bottom)), left: Math.min(...parts.map(r => r.left)), right: Math.max(...parts.map(r => r.right)) },
+          viewport: view, scrollTop: main.scrollTop, scrollMax: main.scrollHeight - main.clientHeight,
+          nestedScroll: [...root.querySelectorAll('*')].some(node => /auto|scroll/.test(getComputedStyle(node).overflowY) && node.scrollHeight > node.clientHeight + 2 && node !== field) };
+      })()`);
+      assertChatPresentation(name, chatCopy);
+      await writeFile(join(output, `${theme}-${size}-${name}-geometry.json`), JSON.stringify(chatCopy, null, 2));
+      if (name === 'chat-long') {
+        await checkLayout(theme, size, name);
+        const early = await call('Page.captureScreenshot', { format: 'png' });
+        await writeFile(join(output, `${theme}-${size}-chat-long-early.png`), Buffer.from(early.data, 'base64'));
+        await evaluate(`document.querySelector('main').scrollTop = document.querySelector('main').scrollHeight`);
+        await evaluate('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))');
+        const end = await call('Page.captureScreenshot', { format: 'png' });
+        await writeFile(join(output, `${theme}-${size}-chat-long-end.png`), Buffer.from(end.data, 'base64'));
+        return;
+      }
     }
     if (name.startsWith('new-agent-')) {
-      // Creation must leave File/Chat and open the blank Instructions editor.
+      // Creation must leave File/Try a task and open the blank Instructions editor.
       await clickAction('File');
       await clickAction('New agent');
       await evaluate(`(() => { const input = document.querySelector('#new-agent-name'); Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, 'native-helper'); input.dispatchEvent(new Event('input', { bubbles: true })); })()`);
@@ -979,13 +1189,12 @@ try {
       const state = await evaluate(`({ historyHidden: !document.querySelector('.designer-checks .send-history')?.getClientRects().length, catalog: window.__bridgeCatalogCalls, runPrimary: [...document.querySelectorAll('.example-run button')].some(button => button.textContent === 'Run tests' && button.classList.contains('button-primary')) })`);
       if (await evaluate(`document.body.innerText.includes('Your agent selection could not be saved')`)) throw Error('Designer fixture failed to acknowledge document selection');
       if (name === 'designer' && (state.catalog.length || state.runPrimary)) throw Error('Disconnected Designer presents a runnable primary/catalog: ' + JSON.stringify(state));
-      // Send is retained but hidden until used or a cluster is selected; its header entry and Past Sends section are always present.
+      // The Send card and its Team cluster heading are always shown under This computer. Past Sends joins them once a Send is saved.
       const sendShown = await evaluate(`!!document.querySelector('.send-panel')?.getClientRects().length`);
-      if (sendShown !== (name === 'designer-remote')) throw Error(`${name}: Send card visibility is wrong (visible=${sendShown})`);
-      if (!await evaluate(`!!document.querySelector('.send-panel') && !!document.querySelector('.agent-selector select') && [...document.querySelectorAll('.send-entry button')].some(b => b.textContent === 'Send to a cluster')`)) throw Error(`${name}: retained Send, header picker or Send entry is missing`);
-      if (!sendShown && await evaluate(`[...document.querySelectorAll('.designer-checks h2')].some(h => h.getClientRects().length)`)) throw Error(`${name}: hidden Send left its team heading`);
-      if (await evaluate(`document.querySelector('.send-history details')?.open !== false`)) throw Error(`${name}: Past Sends must start closed`);
-      if (name === 'designer-remote' && (state.historyHidden || !state.catalog.some(call => call.command === 'cluster_catalog' && call.args.targetId === '00000000-0000-4000-8000-000000000002' && call.args.providerId === '00000000-0000-4000-8000-000000000003'))) throw Error('Remote catalog is not scoped to the selected cluster/AI');
+      if (!sendShown) throw Error(`${name}: Send card must always be shown`);
+      if (!await evaluate(`!!document.querySelector('.agent-selector select') && !document.querySelector('.send-entry') && [...document.querySelectorAll('.designer-checks h2')].some(h => h.textContent === 'Team cluster' && h.getClientRects().length)`)) throw Error(`${name}: header picker or Team cluster heading is missing, or a page-head Send entry returned`);
+      if (!state.historyHidden) throw Error(`${name}: with no saved Sends, Past Sends must not be shown`);
+      if (name === 'designer-remote' && (!state.catalog.some(call => call.command === 'cluster_catalog' && call.args.targetId === '00000000-0000-4000-8000-000000000002' && call.args.providerId === '00000000-0000-4000-8000-000000000003'))) throw Error('Remote catalog is not scoped to the selected cluster/AI');
     }
     if (name.startsWith('local-cancel-')) {
       const state = name.slice('local-cancel-'.length);
@@ -1105,7 +1314,8 @@ try {
     }
     if (name === 'ai-reset') {
       // One mount walks frames 1g/1h, so the added states stay within the fixed CI budget.
-      const row = '[aria-label="Setup steps"] > li:nth-child(3) .model-recovery';
+      // The saved connection's recovery is the AI card beside the steps.
+      const row = '.setup-side .model-recovery';
       const probe = scope => evaluate(`(() => {
         const root = document.querySelector(${JSON.stringify(scope)});
         const shown = [...document.querySelectorAll('button')].filter(b => b.getClientRects().length).map(b => b.textContent.trim());
@@ -1127,7 +1337,7 @@ try {
         await compareReference(image.data, theme, size, `ai-reset-${state}`, frame);
       };
       const mismatch = s => s.text.includes("Bridge's saved AI connection is from an earlier setup.") && s.primary.join() === 'Reset AI connection';
-      await expect('mismatch', row, s => mismatch(s) && s.heading === 'This computer' && s.page.includes("The AI couldn't connect") && s.page.includes('Your agents are safe.')
+      await expect('mismatch', row, s => mismatch(s) && s.heading === 'This computer' && s.text.startsWith('Connect the AI\nNeeds you') && !s.page.includes("The AI couldn't connect") && s.page.includes('Your agents are safe.')
         && ['Use another provider', 'Copy details for help'].every(b => s.buttons.includes(b)) && !['Remove sign-in', 'Check again', 'Connect the AI'].some(b => s.buttons.includes(b)));
       await shoot('mismatch', 'failed', row);
       await evaluate(`document.querySelector('button[aria-label="Clusters"]').click()`);
@@ -1170,17 +1380,19 @@ try {
       console.log(`Captured native WebView2 AI reset fixture: ${theme}/${size}`);
       return;
     }
-    const expected = { welcome: 'About 5 minutes, mostly a download', 'chat-empty': 'Ask your agent a question', 'chat-pending': 'Waiting for your agent to start…', 'chat-running': 'Waiting for your agent’s reply…', 'chat-answer': 'The page says fixture-checksum.', 'chat-session-null': 'Waiting for the conversation to finish saving…', 'chat-session-answer': 'The page says fixture-checksum.', 'chat-two-versions': 'Conversation 2', 'new-agent-form': 'Starts blank, with one empty test.', 'new-agent-created': 'Your first test is incomplete.', 'cluster-picker-open': 'Find a context', 'cluster-checking': 'Checking the cluster', 'cluster-failure': "Can't reach team-dev. Check your network or VPN.", 'cluster-account-picker-open': 'Find an account', 'cluster-account-allowed': 'Required Orka permissions: Allowed', 'cluster-account-forbidden': 'cannot list ServiceAccounts in agents', 'designer-no-destination': 'Open Clusters to load tools and models on This computer.', 'places-empty': 'No other clusters added yet', 'places-populated': 'Not checked yet', 'local-preflight': 'Step 1 of 4', 'local-preflight-missing': 'Step 1 of 4', 'local-preflight-unknown': "Bridge couldn't check virtualization or memory yet.", 'local-preflight-blocked': 'Virtualization:', 'local-preflight-memory': 'This computer has 2.1 GB of memory; Bridge needs 4.3 GB.', 'local-preflight-mixed': "Bridge couldn't check virtualization yet.", 'local-preflight-cluster': 'Virtualization:', 'ai-cli-missing': 'gh auth login --hostname github.com --web', 'designer-loading': 'Opening your agent', 'designer-open-error': 'Your agent folder could not be opened.', 'ai-key': 'Where do I get a key?', 'ai-idle': 'GitHub CLI must be installed and signed in', 'ai-connecting': 'Connecting', 'ai-connected': 'Connected', 'first-test-running': 'Run your first agentRunning', 'first-test-result': 'No checksum was given.', 'local-completed': 'Workspace ready', 'ai-removal-confirmation': 'Disconnect the AI and remove Bridge’s saved sign-in?', 'ai-removal-retry': 'Press Retry removal', 'switch-place': 'Add a cluster', designer: 'Instructions and settings', 'designer-connected': 'Instructions and settings', 'designer-catalog-busy': 'Instructions and settings', 'designer-file': 'web-reader.agent.md', 'designer-reply-saved': 'Reply in a conversation', 'designer-failed': 'checks failed', 'designer-passed': 'The test passed.', 'designer-stale': 'Not run since your edit', 'designer-running': 'Waiting for answers and evaluating tests', 'designer-remote': 'Instructions and settings' };
+    const expected = { welcome: 'Mostly a ', 'chat-empty': 'No tasks run yet.', 'chat-pending': 'Waiting for your agent to start…', 'chat-running': 'Waiting for your agent’s reply…', 'chat-answer': 'The page says fixture-checksum.', 'chat-session-null': 'Waiting for the task to finish saving…', 'chat-session-answer': 'The page says fixture-checksum.', 'chat-two-versions': 'Earlier tasks: 1', 'new-agent-form': 'Starts blank, with one empty test.', 'new-agent-created': 'Your first test is incomplete.', 'cluster-picker-open': 'Find a context', 'cluster-checking': 'Checking the cluster', 'cluster-failure': "Can't reach team-dev. Check your network or VPN.", 'cluster-account-picker-open': 'Find an account', 'cluster-account-allowed': 'Required Orka permissions: Allowed', 'cluster-account-forbidden': 'cannot list ServiceAccounts in agents', 'designer-no-destination': 'Open Clusters to load tools and models on This computer.', 'places-empty': 'No other clusters added yet', 'places-populated': 'Not checked yet', 'local-preflight': 'Where should your agents run?', 'local-preflight-missing': 'Where should your agents run?', 'local-preflight-unknown': "Bridge couldn't check virtualization or memory yet.", 'local-preflight-blocked': 'Virtualization:', 'local-preflight-memory': 'This computer has 2.1 GB of memory; Bridge needs 4.3 GB.', 'local-preflight-mixed': "Bridge couldn't check virtualization yet.", 'local-preflight-cluster': 'Virtualization:', 'ai-cli-missing': 'gh auth login --hostname github.com --web', 'designer-loading': 'Opening your agent', 'designer-open-error': 'Your agent folder could not be opened.', 'ai-key': 'Where do I get a key?', 'ai-idle': 'GitHub CLI must be installed and signed in', 'ai-connecting': 'Connecting', 'ai-connected': 'Connected', 'first-test-running': 'Run your first agentRunning', 'first-test-result': 'No checksum was given.', 'local-completed': 'Workspace ready', 'ai-removal-confirmation': 'Disconnect the AI and remove Bridge’s saved sign-in?', 'ai-removal-retry': 'A fresh workspace is the sure way back', 'switch-place': 'Add a cluster', designer: 'Instructions and settings', 'designer-connected': 'Instructions and settings', 'designer-catalog-busy': 'Instructions and settings', 'designer-file': 'web-reader.agent.md', 'designer-reply-saved': 'Reply in a conversation', 'designer-failed': 'checks failed', 'designer-passed': 'The test passed.', 'designer-stale': 'Not run since your edit', 'designer-running': 'Waiting for answers and evaluating tests', 'designer-remote': 'Instructions and settings' };
     await until(() => evaluate(`document.body.textContent.includes(${JSON.stringify(expected[name])}) && ${['designer-loading', 'designer-open-error'].includes(name) ? "!!document.querySelector('.designer > .designer-file')?.getClientRects().length" : 'true'}`), `${name} action state`).catch(async error => {
       throw Error(`${error.message}: ${await evaluate('document.body.innerText')}`);
     });
     if (name === 'welcome') {
       const welcome = await evaluate(`(() => {
         const root = document.querySelector('.welcome-screen');
-        const start = [...root.querySelectorAll('button')].find(button => button.textContent === 'Get started');
-        return { text: root.innerText, primary: start?.classList.contains('button-primary'), expert: [...root.querySelectorAll('button')].some(button => button.textContent.includes('I already run Orka on a cluster')) };
+        const save = [...root.querySelectorAll('button')].find(button => button.getAttribute('aria-label') === 'Save job and set up');
+        return { text: root.innerText, primary: save?.classList.contains('button-primary'), disabled: save?.disabled, textbox: !!root.querySelector('textarea#first-job-prompt'),
+          example: [...root.querySelectorAll('button')].some(button => button.textContent === 'Start with an example'),
+          expert: [...root.querySelectorAll('button')].some(button => button.textContent.includes('I already run Orka on a cluster')) };
       })()`);
-      if (!welcome.primary || !welcome.expert || !welcome.text.includes("Send it to your team's cluster (preview).")) throw Error('Welcome lost its primary, expert route or preview caveat: ' + JSON.stringify(welcome));
+      if (!welcome.primary || !welcome.disabled || !welcome.textbox || !welcome.example || !welcome.expert || !['Set up', 'Connect AI', 'Run your job', 'Your connected AI starts it and reviews the result.'].every(text => welcome.text.includes(text))) throw Error('Welcome lost its job box, its way in without typing, its cluster route or its setup promises: ' + JSON.stringify(welcome));
     }
     if (preflight) {
       if (name !== 'local-preflight-missing') await until(() => evaluate(`document.querySelector('[aria-label="Computer requirements"]')?.getAttribute('aria-busy') === 'false'`), 'settled computer checks');
@@ -1225,7 +1437,8 @@ try {
       await until(() => evaluate(`!!document.querySelector('.designer-work')`), 'Designer columns');
       const layout = await evaluate(`(() => {
         const tests = document.querySelector('.designer-tests').getBoundingClientRect();
-        const editor = document.querySelector('.designer-file').getBoundingClientRect();
+        // The editing column (its section label above the editor card) lines up with the tests section and its label.
+        const editor = (document.querySelector('.designer-editing') ?? document.querySelector('.designer-file')).getBoundingClientRect();
         const send = document.querySelector('.designer-checks').getBoundingClientRect();
         return { tests: { x: tests.x, y: tests.y, right: tests.right, bottom: tests.bottom }, editor: { x: editor.x, y: editor.y, right: editor.right, bottom: editor.bottom }, send: { x: send.x, y: send.y, right: send.right, bottom: send.bottom }, sendY: send.y, width: innerWidth, height: innerHeight, scrollWidth: document.querySelector('main').scrollWidth };
       })()`);
@@ -1241,8 +1454,49 @@ try {
     await evaluate('document.fonts.ready.then(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))');
     const image = await call('Page.captureScreenshot', { format: 'png' });
     await writeFile(join(output, `${theme}-${size}-${name}.png`), Buffer.from(image.data, 'base64'));
+    if (name === 'chat-answer') {
+      // Preserve the ordinary comparison above, then exercise a large event trace in the same native renderer.
+      await evaluate(`(() => {
+        const original = window.__TAURI_INTERNALS__.invoke;
+        window.__bridgeRestoreToolTrace = () => { window.__TAURI_INTERNALS__.invoke = original; };
+        window.__TAURI_INTERNALS__.invoke = async (...args) => {
+          const result = await original(...args), turn = args[0] === 'agent_chat_status' && result.versions?.at(-1)?.turns.at(-1);
+          if (turn) {
+            const tools = Array.from({ length: 50 }, (_, i) => ({ name: 'heavy-tool-' + i, callId: 'heavy-call-' + i, phase: 'ToolCallCompleted' }));
+            result.versions.at(-1).turns = Array.from({ length: 20 }, (_, i) => ({ ...turn, message: 'Tool trace message ' + (i + 1), tools: i === 19 ? tools : [] }));
+          }
+          return result;
+        };
+      })()`);
+      try {
+        await until(() => evaluate(`document.querySelector('.try-task')?.textContent.includes('heavy-tool-49')`), 'large native tool trace');
+        await evaluate('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))');
+        const trace = await evaluate(`(() => {
+          const root = document.querySelector('.try-task > .try-result'), quiet = root.querySelector('[aria-label="Tools used"]');
+          const more = [...root.querySelectorAll('details')].find(node => node.querySelector('summary')?.textContent.includes('47 more tool calls'));
+          const answer = root.querySelector('p.reading').getBoundingClientRect(), page = document.querySelector('main').scrollHeight;
+          return { visibleEvents: quiet.children.length, foldedEvents: more?.querySelectorAll('li').length, open: more?.open,
+            earlier: document.querySelector('.try-earlier summary')?.textContent, answerBelowTools: answer.top > quiet.getBoundingClientRect().bottom, page };
+        })()`);
+        if (trace.visibleEvents !== 3 || trace.foldedEvents !== 47 || trace.open !== false || trace.earlier !== 'Earlier tasks: 19' || !trace.answerBelowTools) throw Error(`Unbounded native tool trace: ${JSON.stringify(trace)}`);
+        await writeFile(join(output, `${theme}-${size}-chat-tool-heavy.json`), JSON.stringify(trace, null, 2));
+        await evaluate(`document.querySelector('.try-task > .try-result [aria-label="Tools used"]').scrollIntoView({ block: 'start' })`);
+        const heavy = await call('Page.captureScreenshot', { format: 'png' });
+        await writeFile(join(output, `${theme}-${size}-chat-tool-heavy.png`), Buffer.from(heavy.data, 'base64'));
+        await evaluate(`document.querySelector('.try-task > .try-result details summary').focus()`);
+        await evaluate('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))');
+        const focus = await evaluate(`(() => {
+          const control = document.querySelector('.try-task > .try-result details summary'), bounds = control.getBoundingClientRect(), main = document.querySelector('main').getBoundingClientRect();
+          return { focused: document.activeElement === control, visible: bounds.top >= main.top && bounds.bottom <= main.bottom };
+        })()`);
+        if (!focus.focused || !focus.visible) throw Error('Focused native tool-call control is out of view: ' + JSON.stringify(focus));
+        await writeFile(join(output, `${theme}-${size}-chat-tool-focus.json`), JSON.stringify(focus, null, 2));
+        const focused = await call('Page.captureScreenshot', { format: 'png' });
+        await writeFile(join(output, `${theme}-${size}-chat-tool-focus.png`), Buffer.from(focused.data, 'base64'));
+      } finally { await evaluate('window.__bridgeRestoreToolTrace(); delete window.__bridgeRestoreToolTrace'); }
+    }
     if (name === 'chat-two-versions') {
-      await evaluate(`document.querySelector('.chat-version:nth-child(2) h3').scrollIntoView({ block: 'start' })`);
+      await evaluate(`(() => { const earlier = document.querySelector('.try-earlier'); earlier.querySelector('summary').click(); earlier.scrollIntoView({ block: 'start' }); })()`);
       const second = await call('Page.captureScreenshot', { format: 'png' });
       await writeFile(join(output, `${theme}-${size}-${name}-version-two.png`), Buffer.from(second.data, 'base64'));
     }
@@ -1250,7 +1504,7 @@ try {
       // The compact loop uses 540×640; preserve the choice and its scrolled action.
       await evaluate(`document.querySelector('main').scrollTop = document.querySelector('main').scrollHeight`);
       await evaluate('document.fonts.ready.then(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))');
-      const actionLabel = name === 'welcome' ? 'Get started' : 'Continue';
+      const actionLabel = name === 'welcome' ? 'Start with an example' : 'Continue';
       const reachable = await evaluate(`(() => {
         const button = [...document.querySelectorAll('button')].find(button => button.textContent === ${JSON.stringify(actionLabel)} && button.getClientRects().length);
         const r = button?.getBoundingClientRect(), main = document.querySelector('main').getBoundingClientRect();
@@ -1260,8 +1514,9 @@ try {
       const end = await call('Page.captureScreenshot', { format: 'png' });
       await writeFile(join(output, `${theme}-${size}-${name}-end.png`), Buffer.from(end.data, 'base64'));
       if (name === 'welcome') {
-        await clickAction('Get started');
-        await until(() => evaluate(`document.body.innerText.includes('Choose where agents run') && !document.querySelector('.welcome-screen')`), 'Get started retains Places navigation');
+        await clickAction('Start with an example');
+        // Someone who already runs Orka picks their cluster here: Add a cluster, or the cluster choice beside this computer.
+        await until(() => evaluate(`document.body.innerText.includes('Choose where agents run') && !document.querySelector('.welcome-screen') && [...document.querySelectorAll('button, #workspace-cluster')].some(node => (node.id === 'workspace-cluster' || node.textContent === 'Add a cluster') && node.getClientRects().length)`), 'Start with an example retains Places navigation and the cluster route');
       } else if (name === 'local-preflight-cluster') {
         await clickAction('Continue');
         await until(() => evaluate(`!!document.querySelector('.cluster-card')?.getClientRects().length`), 'existing cluster chooser');
@@ -1302,7 +1557,7 @@ try {
         const approval = [...picker.querySelectorAll('button')].find(button => button.textContent.includes('request_approval'));
         const reason = approval?.parentElement.querySelector('.tool-unavailable-reason');
         const r = reason?.getBoundingClientRect(), p = picker.getBoundingClientRect();
-        return approval?.disabled && reason?.textContent === 'Approval tools need autonomous coordination, which Bridge does not support for local tests or Chat.'
+        return approval?.disabled && reason?.textContent === 'Approval tools need autonomous coordination, which Bridge does not support for local tests or Try a task.'
           && !approval.contains(reason) && approval.parentElement.tabIndex === 0
           && approval.parentElement.getAttribute('aria-describedby') === reason.id
           && r.top >= p.top && r.bottom <= p.bottom && r.left >= p.left && r.right <= p.right;
@@ -1355,11 +1610,11 @@ try {
     if (['ai-connected', 'local-completed'].includes(name)) {
       const complete = await evaluate(`({ heading: document.querySelector('h1').textContent, card: document.querySelector('.setup-progress .steps-head h2')?.textContent, pill: document.querySelector('.setup-progress .pill')?.textContent, rows: document.querySelectorAll('[aria-label="Setup steps"] > li').length, text: document.body.innerText, model: document.querySelector('.setup-model').innerText })`);
       if (complete.heading !== readyCardTitle || complete.card !== 'Workspace' || complete.pill !== 'Ready' || /step \d+ of [45]/i.test(complete.text) || complete.rows !== 4 || complete.text.includes('Stop the workspace') || complete.model.includes('GitHub CLI must be installed')) throw Error(`Completed local page is not collapsed: ${JSON.stringify(complete)}`);
-      if (!complete.model.includes(fixtureAccount) || !complete.model.includes('gpt-5.6-terra')) throw Error(`Connected AI must show the verified account and fixed model: ${JSON.stringify(complete)}`);
+      if (!complete.model.includes(fixtureAccount) || !complete.model.includes('gpt-5.6-terra')) throw Error(`Connected AI must show the verified account and the model the native reply named: ${JSON.stringify(complete)}`);
     }
     if (name === 'ai-idle') {
       const idle = await evaluate(`({ model: [...document.querySelectorAll('.setup-model code')].map(code => code.textContent), text: document.querySelector('.setup-model').innerText, pickers: document.querySelectorAll('.setup-model select, .setup-model [role=combobox]').length })`);
-      if (!idle.model.includes('gpt-5.6-terra') || idle.pickers || /Azure|signed in as|Saved GitHub sign-in/i.test(idle.text)) throw Error(`AI choice must show the fixed model without a picker or an unverified account: ${JSON.stringify(idle)}`);
+      if (idle.model.length || idle.pickers || !idle.text.includes('lists the models your Copilot plan offers') || /Azure|signed in as|Saved GitHub sign-in|a good default/i.test(idle.text)) throw Error(`AI choice must name no model before the account lists its own, nor an unverified account: ${JSON.stringify(idle)}`);
     }
     if (name === 'ai-connecting' && await evaluate(`[...document.querySelectorAll('button')].some(button => /^Remove (sign-in|key)$/.test(button.textContent) && button.getClientRects().length)`)) throw Error('Remove is offered while Connecting');
     if (name === 'ai-removal-retry' && !await evaluate(`document.querySelector('h1').textContent === 'This computer' && document.body.innerText.includes("The saved sign-in couldn't be removed") && document.querySelector('#model-title')?.textContent === "Couldn't remove the saved sign-in" && ![...document.querySelectorAll('button')].some(button => button.textContent === 'Remove sign-in' && button.getClientRects().length)`)) throw Error('Removal failure lost its headings or still offers Remove');
@@ -1379,33 +1634,35 @@ try {
       await evaluate(`document.querySelector('main').scrollTop = 0`);
       const type = await evaluate(`(() => { const f = n => n && getComputedStyle(n); const mono = c => /mono|consolas|courier/i.test(c?.fontFamily ?? ''); const label = document.querySelector('.designer-file label[for$="-model"]'); const span = document.querySelector('.test-name > span'), code = document.querySelector('.test-name > code'); const agent = document.querySelector('.agent-name'); const sel = document.querySelector('.model-select'); return { agent: { family: f(agent)?.fontFamily, mono: mono(f(agent)) }, label: label && { size: f(label).fontSize, weight: f(label).fontWeight, mono: mono(f(label)) }, testTitle: span && { family: f(span).fontFamily, weight: f(span).fontWeight, mono: mono(f(span)) }, testId: code && { family: f(code).fontFamily, mono: mono(f(code)) }, model: sel && { value: sel.value, shown: sel.selectedOptions[0]?.textContent }, defaultRepeated: /Default model: /.test(document.querySelector('.designer-file')?.innerText ?? '') }; })()`);
       await writeFile(join(output, `${theme}-${size}-${name}-typography.json`), JSON.stringify(type, null, 2));
-      // The chosen agent name stays mono by design; test titles use UI type; IDs mono; form labels 13px/500.
-      if (!type.agent.mono || !type.label || type.label.mono || type.label.size !== '13px' || type.label.weight !== '500') throw Error(`${name}: wrong agent-name/form-label type: ${JSON.stringify(type)}`);
+      // The chosen agent name stays mono by design; test titles use UI type; IDs mono; Agent-view part labels use the part type (700 15px).
+      if (!type.agent.mono || !type.label || type.label.mono || type.label.size !== '15px' || type.label.weight !== '700') throw Error(`${name}: wrong agent-name/form-label type: ${JSON.stringify(type)}`);
       if (name === 'designer-connected') {
         if (!type.testTitle || type.testTitle.mono || type.testTitle.weight !== '500' || !type.testId?.mono) throw Error(`${name}: test title must be UI font/500 with a mono ID: ${JSON.stringify(type)}`);
         if (type.model?.value !== 'gpt-5.6-terra' || type.model.shown !== 'Workspace default: GPT-5.6 Terra' || type.defaultRepeated) throw Error(`${name}: workspace default needs a friendly label, unchanged value and no repeated default: ${JSON.stringify(type)}`);
       }
-      // Header geometry must not move across Agent, Chat and File.
-      const header = async () => { await evaluate(`document.querySelector('main').scrollTop = 0`); return evaluate(`(() => { const r = s => { const b = document.querySelector(s)?.getBoundingClientRect(); return b && { x: b.x, y: b.y, w: b.width, h: b.height }; }; return { switch: r('.view-switch'), picker: r('.agent-selector'), send: r('.send-entry'), name: r('.agent-name') }; })()`); };
+      // Try a task supplies a place subtitle. Its header may grow, but controls stay in their row and File restores Agent's geometry.
+      const header = async () => { await evaluate(`document.querySelector('main').scrollTop = 0`); return evaluate(`(() => { const r = s => { const b = document.querySelector(s)?.getBoundingClientRect(); return b && { x: b.x, y: b.y, w: b.width, h: b.height }; }; return { switch: r('.view-switch'), picker: r('.agent-selector'), name: r('.agent-name') }; })()`); };
       const base = await header();
-      for (const view of ['Chat', 'File']) {
+      for (const view of ['Try a task', 'File']) {
         await clickAction(view);
         await until(async () => await pressed() === view, `${view} view`);
         const now = await header();
-        for (const key of Object.keys(base)) if (!base[key] || !now[key] || ['x', 'y', 'w', 'h'].some(k => Math.abs(base[key][k] - now[key][k]) > 2)) throw Error(`${name}: header ${key} moved in ${view}: ${JSON.stringify([base, now])}`);
-        if (view === 'Chat') {
-          await until(() => evaluate(`!!document.querySelector('.chat-heading')?.getClientRects().length && !document.body.innerText.includes('Opening your conversation')`), 'Chat snapshot');
-          const chat = await evaluate(`(() => { const root = document.querySelector('.chat-heading').parentElement; return { text: root.innerText, reset: [...root.querySelectorAll('button')].find(b => b.textContent === 'New conversation')?.disabled }; })()`);
+        for (const key of Object.keys(base)) if (!base[key] || !now[key] || (view === 'Try a task' ? key === 'name' ? ['x', 'h'] : ['x', 'w', 'h'] : ['x', 'y', 'w', 'h']).some(k => Math.abs(base[key][k] - now[key][k]) > 2)) throw Error(`${name}: header ${key} moved in ${view}: ${JSON.stringify([base, now])}`);
+        if (view === 'Try a task' && ['picker'].some(key => Math.abs(now[key].y - base[key].y - (now.switch.y - base.switch.y)) > 2)) throw Error(`${name}: Try a task controls left their header row`);
+        if (view === 'Try a task') {
+          await until(() => evaluate(`!!document.querySelector('.try-task')?.getClientRects().length && !document.body.innerText.includes('Opening Try a task')`), 'Try a task snapshot');
+          const chat = await evaluate(`(() => { const root = document.querySelector('.try-task'); return { text: root.innerText, run: root.querySelector('button[type="submit"]')?.disabled }; })()`);
           await writeFile(join(output, `${theme}-${size}-${name}-chat-state.json`), JSON.stringify(chat, null, 2));
-          // Remote is parent-blocked; the idle ready snapshot must not be shown as Ready. Unblocked state is recorded only.
+          // A connected cluster with its AI connection runs Try a task there. The idle snapshot is still not shown as
+          // Ready, and Run task waits for a task. Local state is recorded only.
           if (name === 'designer-remote') {
-            if (/\bReady\b/.test(chat.text) || chat.reset !== true) throw Error(`Blocked Chat must not say Ready and must disable New conversation: ${JSON.stringify(chat)}`);
-            await shoot('chat-blocked');
+            if (/\bReady\b/.test(chat.text) || chat.run !== true || chat.text.includes('Choose This computer') || !chat.text.includes('Runs once on team-dev. It does not change test results.')) throw Error(`Remote Try a task must run on team-dev without claiming Ready: ${JSON.stringify(chat)}`);
+            await shoot('chat-remote');
             // Top-level tab navigation retains the last view.
             await evaluate(`document.querySelector('nav[aria-label="Main"] button[aria-label="Overview"]').click()`);
-            await until(() => evaluate(`!document.querySelector('.chat-heading')?.getClientRects().length`), 'Chat hidden while on Overview');
+            await until(() => evaluate(`!document.querySelector('.try-task')?.getClientRects().length`), 'Try a task hidden while on Overview');
             await evaluate(`document.querySelector('nav[aria-label="Main"] button[aria-label="Designer"]').click()`);
-            await until(async () => await pressed() === 'Chat' && await evaluate(`!!document.querySelector('.chat-heading')?.getClientRects().length`), 'tab return keeps Chat');
+            await until(async () => await pressed() === 'Try a task' && await evaluate(`!!document.querySelector('.try-task')?.getClientRects().length`), 'tab return keeps Try a task');
           }
         }
         if (view === 'File') await shoot('file');
@@ -1413,21 +1670,21 @@ try {
       await clickAction('Agent');
       await until(async () => await pressed() === 'Agent', 'Agent view');
       if (name === 'designer-connected') {
-        await clickAction('Send to a cluster');
-        await until(() => evaluate(`!!document.querySelector('.send-panel')?.getClientRects().length && document.activeElement === document.querySelector('.send-panel')`), 'opened Send is shown and focused');
-        if (await evaluate(`document.querySelector('.send-history details').open`)) throw Error('Opening Send must not open Past Sends');
+        await until(() => evaluate(`!!document.querySelector('.send-panel')?.getClientRects().length`), 'Send is shown');
         await evaluate(`document.querySelector('.send-panel').scrollIntoView({ block: 'start' })`);
         await shoot('send');
-        await evaluate(`document.querySelector('.send-history summary').click()`);
-        await until(() => evaluate(`document.querySelector('.send-history summary').getAttribute('aria-expanded') === 'true'`), 'Past Sends opens on request');
-        await evaluate(`document.querySelector('.send-history').scrollIntoView({ block: 'center' })`);
+        // With no saved Sends, Past Sends is not beside the card; its limits are the last line of the card's Details.
+        await evaluate(`[...document.querySelectorAll('.send-panel details.card-details')].find(node => node.querySelector('summary')?.textContent.includes('How Send works, checks and file hashes')).open = true`);
+        await until(() => evaluate(`!![...document.querySelectorAll('.send-panel details.card-details[open] p')].find(node => node.textContent.startsWith('Past Sends keeps up to 256 Sends') && node.getClientRects().length)`), 'Send Details shows the Past Sends limits');
+        await evaluate(`[...document.querySelectorAll('.send-panel details.card-details[open] p')].find(node => node.textContent.startsWith('Past Sends keeps up to 256 Sends')).scrollIntoView({ block: 'center' })`);
         await shoot('history');
-      } else if (!await evaluate(`!!document.querySelector('.send-panel')?.getClientRects().length`)) throw Error('Returning from Chat lost the retained Send');
+        await evaluate(`document.querySelector('.send-panel details.card-details[open]').open = false`);
+      } else if (!await evaluate(`!!document.querySelector('.send-panel')?.getClientRects().length`)) throw Error('Returning from Try a task lost the retained Send');
     }
     console.log(`Captured native WebView2 action fixture: ${theme}/${size}/${name}`);
   }
   // Overview renderer fixtures: synthetic IPC in an isolated world running the compiled app, shaped like app/src/overview/api.ts.
-  // Chat's generated Agent is in the live list on purpose and must never be shown.
+  // Try a task's generated Agent is in the live list on purpose and must never be shown.
   const overviewVariants = runUi ? ['clusters', 'local-only', 'starting'] : [];
   async function captureOverview(theme, size, variant) {
     ({ executionContextId: contextId } = await call('Page.createIsolatedWorld', { frameId: frameTree.frame.id, worldName: `overview-${theme}-${size}-${variant}` }));
@@ -1460,7 +1717,9 @@ try {
       const failedRemote = { ...remote, name: 'checksum-checker', uid: 'remote-uid-2', record: { ...remote.record,
         id: '33333333-3333-4333-8333-333333333333', documentId: ids[0], plannedAgentName: 'checksum-checker', agentUid: 'remote-uid-2', verdict: 'failed', report: { verdict: 'failed', passed: 1, total: 3 } } };
       const external = { ...remote, name: 'review-helper', uid: 'external-uid', record: null };
-      const places = { historyState: 'complete', unobserved: [], places: variant === 'clusters' ? [{ key: 'fixture-remote', context: 'team-dev', service: 'control / orka', namespace: 'agents', stale: false, observedAt: now - 60000, agents: [remote, failedRemote, external] }] : [] };
+      const extraPlaces = ['team-secondary', 'team-staging', 'team-review'].map((context, index) => ({ key: 'fixture-extra-' + index, context, service: 'control / orka', namespace: 'agents', stale: false, observedAt: now - 60000, agents: [] }));
+      const longPlace = { ...extraPlaces[0], key: 'fixture-long-context', context: 'context-' + 'unbrokensegment'.repeat(16) };
+      const places = { historyState: 'complete', unobserved: [], places: variant === 'clusters' ? [{ key: 'fixture-remote', context: 'team-dev', service: 'control / orka', namespace: 'agents', stale: false, observedAt: now - 60000, agents: [remote, failedRemote, external] }, ...extraPlaces] : variant === 'starting' ? [longPlace] : [] };
       const progress = { phase: 'starting', bytes: null, totalBytes: null, elapsedMs: 12000, remainingMs: null };
       const starting = variant === 'starting';
       localStorage.setItem('bridge.welcomeSeen.v1', '1');
@@ -1472,7 +1731,7 @@ try {
         if (command === 'overview_places') return places;
         if (command === 'setup_example') return ${JSON.stringify(pair)};
         if (command === 'setup_requirements') return null;
-        if (command === 'cluster_places') return { places: [], selectedKey: null, persistenceState: 'complete' };
+        if (command === 'cluster_places') return { places: [], selectedKey: null, persistenceState: 'complete', accessLost: false };
         if (command === 'engine_call') throw { kind: 'unavailable' };
         throw Error('Unmocked Overview fixture command: ' + command);
       } };
@@ -1491,65 +1750,310 @@ try {
     const check = async mode => {
       const body = await text();
       const fail = reason => { throw Error(`overview-${variant}/${size}/${mode}: ${reason}: ${body}`); };
+      const overflow = await evaluate(`(() => { const main = document.querySelector('main'); return Math.max(main.scrollWidth - main.clientWidth, ...[...document.querySelectorAll('.overview-filters .view-switch button')].map(button => button.scrollWidth - button.clientWidth)); })()`);
+      if (overflow > 2) fail('page or Place label overflows horizontally');
       if (variant === 'starting') {
         if (!/Starting the workspace/.test(body) || /stopped/i.test(body)) fail('startup must say starting, not stopped');
         return;
       }
+      if (/bridge-chat-agent/.test(body)) fail('generated Try a task Agent is visible');
+      const structure = await evaluate(`(() => {
+        const root = document.querySelector('section.overview');
+        const agents = [...root.querySelectorAll('.overview-agent')];
+        const places = [...root.querySelectorAll('.overview-place')];
+        const placeButtons = [...root.querySelectorAll('[role="group"][aria-label="Place"] button')].map(b => b.textContent);
+        const placeSelect = root.querySelector('select[aria-label="Place"]');
+        const nameFilter = root.querySelector('input[aria-label="Filter by name"]');
+        const disclosures = [...root.querySelectorAll('.overview-agent-head button[aria-label^="Show places for "]')];
+        return { agents: agents.length, places: places.length, placeButtons, placeOptions: placeSelect ? [...placeSelect.options].map(o => o.textContent) : [], nameFilter: !!nameFilter,
+          disclosures: disclosures.map(b => ({ expanded: b.getAttribute('aria-expanded'), label: b.getAttribute('aria-label') })),
+          oldCards: root.querySelectorAll('.overview-card').length, oldGroups: root.querySelectorAll('.overview-group').length,
+          oldViews: [...root.querySelectorAll('.page-heading button')].some(b => ['By agent', 'By cluster'].includes(b.textContent)),
+          refresh: [...root.querySelectorAll('.page-heading button')].some(b => b.textContent === 'Refresh') };
+      })()`);
+      if (!structure.agents || !structure.nameFilter || (variant === 'clusters' ? structure.placeOptions[0] !== 'All places' || structure.placeOptions.length !== 6 : structure.placeButtons[0] !== 'All')) fail('list filters, place threshold, or agent rows missing');
+      if (structure.oldCards || structure.oldGroups || structure.oldViews || structure.refresh) fail('obsolete grouping or Refresh controls remain');
+      if (mode === 'collapsed' && (structure.places || structure.disclosures.some(d => d.expanded !== 'false'))) fail('places must be unmounted while collapsed');
+      if (mode === 'expanded' && (!structure.places || structure.disclosures.some(d => d.expanded !== 'true'))) fail('places must be mounted after expansion');
+      if (mode === 'collapsed') return;
       for (const label of ['Failed', 'Passed', 'Not tested']) if (!body.includes(label)) fail(`missing ${label} verdict`);
-      if (/bridge-chat-agent/.test(body)) fail('generated Chat Agent is visible');
       const readiness = await evaluate(`(() => {
         const root = document.querySelector('section.overview');
-        const reason = [...root.querySelectorAll('.overview-note')].filter(n => n.textContent === 'Connect the AI in Clusters to chat or run tests on this computer.');
-        const actions = [...root.querySelectorAll('.overview-card button')].filter(b => /^(Chat|Run tests) /.test(b.getAttribute('aria-label') ?? ''));
+        const reason = [...root.querySelectorAll('.overview-note')].filter(n => n.textContent === 'Connect the AI in Clusters to try a task or run tests on this computer.');
+        const actions = [...root.querySelectorAll('.overview-place button')].filter(b => /^(New task with|Run tests) /.test(b.getAttribute('aria-label') ?? ''));
         const local = actions.filter(b => b.closest('[data-card-key]').dataset.cardKey.startsWith('local/'));
         const remote = actions.filter(b => !b.closest('[data-card-key]').dataset.cardKey.startsWith('local/'));
-        return { reason: reason.length === 1 && reason[0].tabIndex === 0, local: local.length > 0 && local.every(b => b.disabled && b.getAttribute('aria-describedby') === reason[0]?.id), remote: remote.every(b => !b.disabled) };
+        const labels = [...document.querySelectorAll('.overview-place')].every(place => /, (?:No recorded result|[^,]+)$/.test(place.getAttribute('aria-label') ?? ''));
+        return { reason: reason.length === 1 && reason[0].tabIndex === 0, labels,
+          local: local.length > 0 && local.every(b => b.disabled && b.getAttribute('aria-describedby') === reason[0]?.id),
+          remote: remote.every(b => !b.disabled) };
       })()`);
-      if (!readiness.reason || !readiness.local || !readiness.remote) fail('local AI must gate local controls only, with one shared accessible reason');
+      if (!readiness.reason || !readiness.labels || !readiness.local || !readiness.remote) fail('local AI must gate local controls only, with exact place labels and one shared accessible reason');
       if (variant === 'clusters') {
         const proof = await evaluate(`(() => {
-          const find = key => document.querySelector('[data-card-key="' + key + '"]');
-          const describe = card => ({ text: card?.innerText, buttons: [...(card?.querySelectorAll('button, [role="button"]') ?? [])].map(b => b.textContent), group: card?.closest('.overview-group')?.querySelector('h2')?.textContent });
-          return { passed: describe(find('fixture-remote/remote-uid-1')), failed: describe(find('fixture-remote/remote-uid-2')), draft: describe(find('local/cccccccc-cccc-4ccc-8ccc-cccccccccccc')), external: describe(find('fixture-remote/external-uid')) };
+          const describe = key => {
+            const card = document.querySelector('[data-card-key="' + key + '"]');
+            return { text: card?.innerText, rowText: card?.closest('.overview-agent')?.innerText, buttons: [...(card?.querySelectorAll('button, [role="button"]') ?? [])].map(b => b.textContent), label: card?.getAttribute('aria-label') };
+          };
+          return { passed: describe('fixture-remote/remote-uid-1'), failed: describe('fixture-remote/remote-uid-2'), draft: describe('local/cccccccc-cccc-4ccc-8ccc-cccccccccccc'), external: describe('fixture-remote/external-uid') };
         })()`);
         if (!proof.passed.text?.includes('Not run since your edit') || !proof.passed.text.includes('2 of 2 passed, before your edit') || !proof.failed.text?.includes('1 of 3 passed, before your edit') || !proof.failed.text.includes('Failed')) fail('final counts or earlier-file verdicts missing');
-        if (mode === 'by-agent' && (proof.passed.group !== 'web-reader' || proof.failed.group !== 'checksum-checker')) fail('document identity lost to another file hash');
-        if (proof.draft.buttons.join('|') !== 'Open|Details' || !proof.draft.text?.includes('Draft') || !body.includes('Add instructions and a test to get started.')) fail('blank draft must be Open-only');
-        if (proof.external.buttons.join('|') !== 'Details' || !proof.external.text?.includes('Running on team-dev, not saved here')) fail('external Agent must be Details-only');
-        if (![proof.passed, proof.failed].every(c => c.buttons.join('|') === 'Open|Run tests|Details')) fail('linked cluster actions missing');
+        if (proof.draft.buttons.join('|') !== 'Details' || !proof.draft.text?.includes('Draft') || !body.includes('Add instructions and a test to get started.')) fail('blank draft place must expose only its evidence Details');
+        if (proof.external.buttons.join('|') !== 'Details' || !proof.external.rowText?.includes('Running on team-dev, not saved here')) fail('external Agent must retain only evidence Details and its owning-row description');
+        if (![proof.passed, proof.failed].every(c => c.buttons.join('|') === 'Run tests|Details')) fail('linked cluster fitting action or Details missing');
       }
       if (variant === 'local-only' && body.includes('team-dev')) fail('remote cluster should be absent');
-      const overflow = await evaluate(`(() => { const main = document.querySelector('main'); return main.scrollWidth - main.clientWidth; })()`);
-      if (overflow > 2) fail('page overflows horizontally');
     };
     if (variant === 'starting') {
       await until(async () => /Starting the workspace/.test(await text()), 'Overview startup note');
-      await check('');
-      await shoot('');
+      await until(() => evaluate(`[...document.querySelectorAll('section.overview .view-switch button')].some(button => button.textContent.length > 200)`), 'Overview long context label');
+      await check('collapsed');
+      await shoot('-collapsed');
       return;
     }
-    await until(async () => (await text()).includes('Not tested'), 'Overview cards');
-    const captureCards = async mode => {
-      await check(mode);
-      await evaluate(`document.querySelector('main').scrollTo(0, 0)`);
-      await shoot('-' + mode);
-      if (variant !== 'clusters') return;
-      // These are fixed expressions, not data interpolated into executable JavaScript.
-      for (const [scene, card] of [
-        ['earlier-pass', `document.querySelector('[data-card-key="fixture-remote/remote-uid-1"]')`],
-        ['earlier-failed', `document.querySelector('[data-card-key="fixture-remote/remote-uid-2"]')`],
-        ['draft', `document.querySelector('[data-card-key="local/cccccccc-cccc-4ccc-8ccc-cccccccccccc"]')`],
-      ]) {
-        await evaluate(`${card}.scrollIntoView({ block: 'center' })`);
-        const visible = await evaluate(`(() => { const r = ${card}.getBoundingClientRect(); return r.top >= 0 && r.bottom <= innerHeight; })()`);
-        if (!visible) throw Error('Overview evidence card is outside the viewport: ' + scene);
-        await shoot('-' + mode + '-' + scene);
+    await until(async () => (await text()).includes('web-reader'), 'Overview agent rows');
+    await check('collapsed');
+    const filterProof = await evaluate(`(() => {
+      const root = document.querySelector('section.overview');
+      const input = root.querySelector('input[aria-label="Filter by name"]');
+      const setInput = value => { const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set; setter.call(input, value); input.dispatchEvent(new Event('input', { bubbles: true })); };
+      setInput('checksum-checker');
+      return new Promise(resolve => requestAnimationFrame(() => {
+        const named = root.querySelectorAll('.overview-agent').length;
+        setInput('');
+        requestAnimationFrame(() => { const reset = root.querySelectorAll('.overview-agent').length; resolve({ named, reset }); });
+      }));
+    })()`);
+    if (filterProof.named !== 1 || filterProof.reset <= 1) throw Error('Overview name filter did not narrow and reset the real rows');
+    await evaluate(`document.querySelector('main').scrollTo(0, 0)`);
+    await shoot('-collapsed');
+    await evaluate(`[...document.querySelectorAll('.overview-agent-head button[aria-label^="Show places for "][aria-expanded="false"]')].forEach(button => button.click())`);
+    await until(() => evaluate(`document.querySelectorAll('.overview-place').length > 0`), 'expanded Overview places');
+    await check('expanded');
+    await evaluate(`document.querySelector('main').scrollTo(0, 0)`);
+    await shoot('-expanded');
+    if (variant !== 'clusters') return;
+    for (const [scene, card] of [
+      ['earlier-pass', `document.querySelector('[data-card-key="fixture-remote/remote-uid-1"]')`],
+      ['earlier-failed', `document.querySelector('[data-card-key="fixture-remote/remote-uid-2"]')`],
+      ['draft', `document.querySelector('[data-card-key="local/cccccccc-cccc-4ccc-8ccc-cccccccccccc"]')`],
+    ]) {
+      await evaluate(`${card}.scrollIntoView({ block: 'center' })`);
+      const visible = await evaluate(`(() => { const r = ${card}.getBoundingClientRect(); return r.top >= 0 && r.bottom <= innerHeight; })()`);
+      if (!visible) throw Error('Overview evidence place is outside the viewport: ' + scene);
+      await shoot('-expanded-' + scene);
+    }
+  }
+  // Standalone Workspace Upgrade captures: synthetic workspace_upgrade_* IPC only, in a fresh
+  // isolated world per variant, loading the real compiled bundle like captureSetup/captureActions.
+  // Initial-setup snapshots reuse the existing failed/workspaceUpdateRequired setup_status shape;
+  // Returning variants mount with the saved first-test attempted marker and open Manage
+  // directly. No obsolete Stop walk or polling cycle is needed to prepare a static scene.
+  async function captureUpgrade(theme, size) {
+    // Keep every upgrade variant together without consuming the Core or UI deadline.
+    if (!runUpgrade) return;
+    const transaction = '40000000-0000-4000-8000-000000000004';
+    const base = { transaction: null, createdAt: null, sourceReleases: ['0.1.2'], targetRelease: '0.1.3', retainedAllocatedBytes: 1200000000, additionalBytes: 2400000000, credential: 'absent', busy: false, error: null, repeated: false, canReplace: false, canRestore: false, canCancel: false };
+    const withTx = extra => ({ ...base, transaction, createdAt: 1700000000, ...extra });
+    // Initial-setup group: localVm 'failed' with the plain workspaceUpdateRequired shape, no
+    // workspaceReplaced flag (mirrors Mac's 3 states captured before returning-workspace reload, into SetupProgress).
+    const initial = [
+      ['upgrade-eligible-absent', { ...base, state: 'eligible', canReplace: true }, 'Set up new workspace', 'confirm-dismiss'],
+      ['upgrade-eligible-credential', { ...base, state: 'eligible', credential: 'eligible', canReplace: true }, 'Set up new workspace', 'confirm-only'],
+      ['upgrade-incomplete', withTx({ state: 'incomplete', canReplace: true }), 'Try setup again', 'confirm-only'],
+    ];
+    // Returning Manage group: localVm 'ready' with workspaceReplaced true, matching the parent's
+    // fresh-eligible model_walk key and the real post-replacement SetupSnapshot shape.
+    const manage = [
+      ['upgrade-source-selected', withTx({ state: 'sourceSelected', canReplace: true, canRestore: true }), 'Workspace setup was interrupted', null],
+      ['upgrade-source-retained', withTx({ state: 'sourceRetained', canReplace: true, canRestore: true }), 'Workspace setup was interrupted', null],
+      ['upgrade-restoring', withTx({ state: 'restoring', canRestore: true }), 'Restore was interrupted', null],
+      ['upgrade-restoring-confirm', withTx({ state: 'restoring', canRestore: true }), 'Restore previous workspace', 'confirm-only'],
+      ['upgrade-fresh-absent', withTx({ state: 'fresh', canRestore: true }), 'Enter a new sign-in', null],
+      ['upgrade-fresh-eligible', withTx({ state: 'fresh', credential: 'eligible', canRestore: true }), 'Use saved connection', null],
+      ['upgrade-fresh-attention', withTx({ state: 'fresh', credential: 'attention', canRestore: true }), 'needs attention', null],
+      ['upgrade-fresh-removal-confirm', withTx({ state: 'fresh', credential: 'attention', canRestore: true }), 'Remove saved connection', 'confirm-only'],
+      ['upgrade-fresh-transferred', withTx({ state: 'fresh', credential: 'transferred', canRestore: true }), 'Use Connect in the AI card', null],
+      ['upgrade-fresh-removed', withTx({ state: 'fresh', credential: 'removed', canRestore: true }), 'Enter a new sign-in', null],
+      ['upgrade-consumed-restore-confirm', withTx({ state: 'consumed', canRestore: true }), 'Restore previous workspace', 'confirm-only'],
+      ['upgrade-restored-freshc-confirm', withTx({ state: 'restored', repeated: true, canReplace: true }), 'Set up another new workspace', 'confirm-only'],
+      ['upgrade-conflict', { ...base, state: 'conflict' }, 'needs attention', null],
+      ['upgrade-error-network', withTx({ state: 'fresh', canRestore: true, error: 'network' }), 'could not be downloaded', null],
+      ['upgrade-error-nospace', withTx({ state: 'fresh', canRestore: true, error: 'noSpace' }), 'not enough free space', null],
+      ['upgrade-error-stop', withTx({ state: 'incomplete', error: 'stopUnconfirmed' }), 'could not be stopped safely', null],
+      ['upgrade-busy-cancel', withTx({ state: 'sourceSelected', busy: true, canCancel: true }), 'Cancel update', null],
+      ['upgrade-busy-locked', withTx({ state: 'sourceSelected', busy: true }), 'The workspace is busy. Your agent files are kept.', null],
+      ['upgrade-error-forced', withTx({ state: 'incomplete', error: 'forcedStop' }), 'forcibly stopped', null],
+      ...['pending', 'busy', 'io'].map(kind => [`upgrade-refresh-${kind}`, withTx({ state: 'incomplete', error: 'unknown', canReplace: true, canRestore: true }), 'Check again', null]),
+      ...['requested', 'completed', 'not-cancellable'].map(outcome => [`upgrade-cancel-${outcome}`, withTx({ state: 'sourceSelected', busy: true, canCancel: true }), 'Cancel update', null]),
+      ['upgrade-forward-cancelled', withTx({ state: 'incomplete', canReplace: true }), 'Try setup again', null],
+    ];
+    const variants = [...initial.map(v => ['failed', ...v]), ...manage.map(v => ['ready', ...v])];
+    for (const [localVm, name, status, expected, mode] of variants) {
+      ({ executionContextId: contextId } = await call('Page.createIsolatedWorld', { frameId: frameTree.frame.id, worldName: `upgrade-${theme}-${size}-${name}` }));
+      await evaluate(`(() => {
+        window.__bridgeUpgradeCalls = [];
+        window.__bridgeUpgradeShown = true;
+        window.__bridgeUpgradeRefreshFailed = false;
+        window.__bridgeUpgradeVm = ${JSON.stringify(localVm)};
+        window.__bridgeUpgradeStatus = ${JSON.stringify(status)};
+        localStorage.setItem('bridge.welcomeSeen.v1', '1');
+        if (${JSON.stringify(localVm === 'ready')}) localStorage.setItem('bridge.firstTest.v1', 'attempted');
+        else localStorage.removeItem('bridge.firstTest.v1');
+        window.isTauri = true;
+        window.__TAURI_INTERNALS__ = { invoke: async (command, args) => {
+          window.__bridgeUpgradeCalls.push({ command, args: args ?? null });
+          if (command === 'workspace_upgrade_status') {
+            if (args?.refresh === true) {
+              if (['upgrade-refresh-busy', 'upgrade-refresh-io'].includes(${JSON.stringify(name)})) {
+                window.__bridgeUpgradeRefreshFailed = true;
+                throw ${JSON.stringify(name)} === 'upgrade-refresh-busy' ? 'refreshBusy' : 'Synthetic owner I/O failure';
+              }
+              if (${JSON.stringify(name)} === 'upgrade-refresh-pending') return new Promise(resolve => {
+                window.__bridgeFinishUpgradeRefresh = () => resolve(window.__bridgeUpgradeStatus);
+              });
+            }
+            // Controlled metadata acknowledgement of the NEXT cached read, not I/O repair.
+            // Rejection itself leaves the original DTO and transaction/history untouched.
+            if (args?.refresh !== true && window.__bridgeUpgradeRefreshFailed) {
+              window.__bridgeUpgradeStatus = { ...window.__bridgeUpgradeStatus, retainedAllocatedBytes: 1300000000 };
+            }
+            return window.__bridgeUpgradeShown ? window.__bridgeUpgradeStatus : ${JSON.stringify({ ...base, state: 'none' })};
+          }
+          if (command === 'workspace_upgrade_cancel' && ${JSON.stringify(name)}.startsWith('upgrade-cancel-')) {
+            const outcome = ${JSON.stringify(name)}.slice('upgrade-cancel-'.length);
+            window.__bridgeUpgradeStatus = { ...window.__bridgeUpgradeStatus, canCancel: false,
+              ...(outcome === 'completed' ? { state: 'incomplete', busy: false, canReplace: true } : {}) };
+            return outcome === 'not-cancellable' ? 'notCancellable' : outcome;
+          }
+          if (command === 'workspace_upgrade_retry' && ${JSON.stringify(name)} === 'upgrade-forward-cancelled') {
+            return { outcome: 'cancelled', status: window.__bridgeUpgradeStatus };
+          }
+          // No other scene can mutate even the synthetic owner.
+          if (command.startsWith('workspace_upgrade_')) throw Error('Unexpected native mutation call: ' + command);
+          if (command === 'setup_cancel_local') { window.__bridgeUpgradeVm = 'cancelled'; return { selected: 'localVm', localVm: 'cancelled', model: 'locked', workspaceReplaced: true }; }
+          if (command === 'setup_status') return { selected: 'localVm', localVm: window.__bridgeUpgradeVm, model: window.__bridgeUpgradeVm === 'ready' ? 'available' : 'locked', modelSupported: true, ...${JSON.stringify(localVm === 'ready' ? { workspaceReplaced: true } : { workspaceFailure: { operation: 'verify', cause: 'workspaceUpdateRequired', codes: [] } })} };
+          if (command === 'agents_list') return [];
+          if (command === 'agent_creation_root') return null;
+          if (command === 'setup_requirements') return null;
+          if (command === 'cluster_contexts') return [];
+          if (command === 'cluster_places') return { places: [], selectedKey: null, persistenceState: 'complete', accessLost: false };
+          if (command === 'engine_call') throw { kind: 'unavailable' };
+          throw Error('Unmocked fixture command: ' + command);
+        } };
+        document.getElementById('root').replaceWith(Object.assign(document.createElement('div'), { id: 'root' }));
+      })()`);
+      await evaluate(bundle);
+      if (localVm === 'ready') {
+        await clickAction('Manage');
+        await until(() => evaluate(`!!document.querySelector('.returning-workspace')`), 'returning workspace card');
+        if (await evaluate(`localStorage.getItem('bridge.firstTest.v1')`) !== 'attempted') throw Error(name + ': returning intent missing');
       }
-    };
-    await captureCards('by-cluster');
-    await clickAction('By agent');
-    await until(() => evaluate(`document.querySelector('.view-switch button:nth-child(2)')?.getAttribute('aria-pressed') === 'true'`), 'By agent view');
-    await captureCards('by-agent');
+      await until(() => evaluate(`[...document.querySelectorAll('.workspace-upgrade')].some(item => item.getClientRects().length && item.innerText.includes(${JSON.stringify(expected)}))`), name);
+      if (!await evaluate(`!!document.querySelector('${localVm === 'ready' ? '.returning-workspace' : '.setup-progress'} .workspace-upgrade')`)) throw Error(name + ': wrong setup/Manage fixture mount');
+      if (!await evaluate(`!!document.querySelector('.workspace-upgrade [role="status"]')`)) throw Error(`${name}: missing announced status region`);
+      if (name.startsWith('upgrade-refresh-')) {
+        if (await evaluate(`document.querySelector('.workspace-upgrade').innerText.includes('Workspace files checked on request.')`)) throw Error(name + ': cached observation claimed owner freshness');
+        if (name === 'upgrade-refresh-pending') {
+          const cached = await call('Page.captureScreenshot', { format: 'png' });
+          await writeFile(join(output, `${theme}-${size}-upgrade-refresh-cached.png`), Buffer.from(cached.data, 'base64'));
+        }
+        // Audit and click in one WebView task: no automatic owner request may
+        // hide in the cached screenshot or the action-availability wait.
+        await evaluate(`(() => {
+          if (window.__bridgeUpgradeCalls.some(call => call.command === 'workspace_upgrade_status' && call.args?.refresh === true)) throw Error('owner refresh before Check again');
+          const explicitCheckAgain = [...document.querySelectorAll('.workspace-upgrade button')].find(button => button.textContent === 'Check again' && !button.disabled && button.getClientRects().length);
+          if (!explicitCheckAgain) throw Error('Explicit Check again control unavailable');
+          explicitCheckAgain.click();
+        })()`);
+        const refreshedText = name === 'upgrade-refresh-pending' ? 'Checking workspace' : 'Could not check workspace files. They may still be in use or unavailable. Check again before continuing.';
+        await until(() => evaluate(`document.querySelector('.workspace-upgrade').innerText.includes(${JSON.stringify(refreshedText)})`), name + ' manual refresh result');
+        if (name !== 'upgrade-refresh-pending') {
+          await evaluate('window.dispatchEvent(new Event("focus"))');
+          await until(() => evaluate(`document.querySelector('.workspace-upgrade').innerText.includes('Retained workspace: 1.3 GB allocated.')`), 'rendered cached metadata after refresh failure');
+          if (!await evaluate(`document.querySelector('.workspace-upgrade').innerText.includes(${JSON.stringify(refreshedText)})`)) throw Error(name + ': cached poll erased manual refresh error');
+          if (await evaluate(`document.querySelector('.workspace-upgrade').innerText.includes('Workspace files checked on request.')`)) throw Error(name + ': cached observation claimed owner freshness');
+        }
+      }
+      if (name.startsWith('upgrade-cancel-')) {
+        await clickAction('Cancel update');
+        // Terminal observation can retire the acknowledgement before a native
+        // screenshot. Its stable recovery controls are the completed postcondition.
+        const outcomeText = name === 'upgrade-cancel-requested' ? 'Cancellation requested. Waiting for the workspace operation to stop.'
+          : name === 'upgrade-cancel-completed' ? 'Workspace setup was interrupted. Choose Try setup again to continue. Reopen this version of Bridge if recovery is interrupted again.' : 'This workspace operation can no longer be cancelled. Check the latest status.';
+        await until(() => evaluate(`document.querySelector('.workspace-upgrade').innerText.includes(${JSON.stringify(outcomeText)})`), name + ' cancellation outcome');
+        // These fixtures withdraw canCancel after the ACK; wait for its cached
+        // observation to render before comparing controls with the new DTO.
+        if (name !== 'upgrade-cancel-completed') await until(() => evaluate(`![...document.querySelectorAll('.workspace-upgrade button')].some(b => b.textContent === 'Cancel update')`), name + ' cancellation capability observation');
+        if (name === 'upgrade-cancel-completed') {
+          if (!await evaluate(`![...document.querySelectorAll('.workspace-upgrade button')].some(b => b.textContent === 'Cancel update') && [...document.querySelectorAll('.workspace-upgrade button')].some(b => b.textContent === 'Try setup again' && !b.disabled)`)) throw Error(name + ': completed cancellation must expose terminal recovery');
+        } else if (await evaluate(`[...document.querySelectorAll('.workspace-upgrade button')].some(b => ['Try setup again', 'Restore previous workspace'].includes(b.textContent) && !b.disabled)`)) throw Error(name + ': acknowledgement released operation fence');
+      }
+      if (name === 'upgrade-forward-cancelled') {
+        await clickAction('Try setup again');
+        await clickAction('Keep old workspace and set up new');
+        await until(() => evaluate(`document.querySelector('.workspace-upgrade').innerText.includes('Update cancelled')`), 'forward cancellation is not completion');
+      }
+      // Preserve baseline framing; new integration scenes also prove keyboard modality.
+      if (variants.findIndex(row => row[1] === name) >= 20) {
+        await evaluate(`document.querySelector('.workspace-upgrade summary').focus()`);
+        for (const modifiers of [0, 8]) for (const type of ['keyDown', 'keyUp']) {
+          await call('Input.dispatchKeyEvent', { type, key: 'Tab', code: 'Tab', windowsVirtualKeyCode: 9, modifiers });
+        }
+        await until(() => evaluate(`document.activeElement?.matches('.workspace-upgrade summary:focus-visible')`), 'upgrade keyboard focus');
+      }
+      await evaluate('document.fonts.ready.then(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))');
+      const base64 = await call('Page.captureScreenshot', { format: 'png' });
+      // A variant explicitly named -confirm reserves that exact filename for the
+      // open confirmation. Keep its prior observation separately, never *-confirm-confirm.
+      const observationName = mode && name.endsWith('-confirm') ? `${name}-before` : name;
+      await writeFile(join(output, `${theme}-${size}-${observationName}.png`), Buffer.from(base64.data, 'base64'));
+      if (mode) {
+        await clickAction(expected);
+        const confirmCount = await evaluate(`document.querySelectorAll('.workspace-upgrade fieldset.workspace-stop-confirm').length`);
+        if (confirmCount !== 1) throw Error(`${name}: expected exactly one inline confirmation, found ${confirmCount}`);
+        // Tab and Shift-Tab enter keyboard modality without accepting a mutation.
+        await evaluate(`[...document.querySelectorAll('.workspace-upgrade button')].find(button => button.textContent === 'Not now').focus()`);
+        for (const modifiers of [0, 8]) {
+          for (const type of ['keyDown', 'keyUp']) await call('Input.dispatchKeyEvent', { type, key: 'Tab', code: 'Tab', windowsVirtualKeyCode: 9, modifiers });
+        }
+        await until(() => evaluate(`document.activeElement?.textContent === 'Not now' && document.activeElement.matches(':focus-visible')`), 'confirmation keyboard focus');
+        // The fresh-C and restore warnings can sit below the fold; scroll before the separate capture.
+        await evaluate(`document.querySelector('.workspace-upgrade fieldset.workspace-stop-confirm').scrollIntoView({ block: 'center' })`);
+        await evaluate('document.fonts.ready.then(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))');
+        const confirmImage = await call('Page.captureScreenshot', { format: 'png' });
+        const confirmationName = name.endsWith('-confirm') ? name : `${name}-confirm`;
+        await writeFile(join(output, `${theme}-${size}-${confirmationName}.png`), Buffer.from(confirmImage.data, 'base64'));
+        if (mode === 'confirm-dismiss') {
+          await clickAction('Not now');
+          if (await evaluate(`document.querySelectorAll('.workspace-upgrade fieldset.workspace-stop-confirm').length`) !== 0) throw Error(`${name}: Not now must dismiss the inline confirmation`);
+        }
+      }
+      if (await evaluate('window.__bridgeUpgradeStatus.busy')) {
+        const cancellationAllowed = await evaluate('window.__bridgeUpgradeStatus.canCancel');
+        const cancellation = await evaluate(`[...document.querySelectorAll('.workspace-upgrade button')].filter(b => b.textContent === 'Cancel update').map(b => !b.disabled)`);
+        if (cancellationAllowed ? cancellation.length !== 1 || !cancellation[0] : cancellation.length !== 0) throw Error(`${name}: busy cancellation control must match canCancel exactly`);
+        const live = await evaluate(`[...document.querySelectorAll('.workspace-upgrade button')].filter(b => b.textContent !== 'Cancel update' && !b.disabled).length`);
+        if (live !== 0) throw Error(`${name}: busy must disable every ordinary mutation button except Cancel`);
+      }
+      const calls = await evaluate('window.__bridgeUpgradeCalls');
+      for (const { command, args } of calls.filter(call => call.command.startsWith('workspace_upgrade_'))) {
+        const empty = args === null || (typeof args === 'object' && !Array.isArray(args) && Object.keys(args).length === 0);
+        if (command === 'workspace_upgrade_status') {
+          const manual = ['upgrade-refresh-pending', 'upgrade-refresh-busy', 'upgrade-refresh-io'].includes(name) && args?.refresh === true && Object.keys(args).length === 1;
+          if (!empty && !manual) throw Error(`${name}: ${command} received unexpected args: ${JSON.stringify(args)}`);
+        } else if (command === 'workspace_upgrade_cancel' && ['upgrade-cancel-requested', 'upgrade-cancel-completed', 'upgrade-cancel-not-cancellable'].includes(name) && empty) {
+          // Explicit fixture-only click; the subsequent status observation must stay cached.
+        } else if (command === 'workspace_upgrade_retry' && name === 'upgrade-forward-cancelled' && args?.transaction === transaction && Object.keys(args).length === 1) {
+          // Explicit finite transaction, never a renderer path or arbitrary slot.
+        } else throw Error(`${name}: passive capture attempted mutation ${command}`);
+      }
+      if (name.startsWith('upgrade-refresh-') && calls.filter(call => call.command === 'workspace_upgrade_status' && call.args?.refresh === true).length !== 1) throw Error(name + ': expected exactly one owner refresh after Check again');
+      if (calls.some(call => ['setup_connect_model', 'agent_run', 'agent_chat_send', 'agent_chat_reconnect', 'setup_select_local'].includes(call.command))) throw Error(name + ': upgrade must never auto-Connect, Test, Chat or start a workspace');
+      if (name.startsWith('upgrade-cancel-') && calls.some(call => call.command === 'workspace_upgrade_status' && call.args?.refresh)) throw Error(name + ': cancel observation invoked owner refresh');
+      await checkLayout(theme, size, name);
+      console.log(`Captured renderer-synthetic workspace-upgrade fixture, not native IPC safety proof: ${theme}/${size}/${name}`);
+    }
   }
   const notes = [];
   await resizeTo({ width: 1280, height: 800 }, 'Wide');
@@ -1557,6 +2061,7 @@ try {
     await call('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: theme }] });
     for (const fixture of setupFixtures) await captureSetup(theme, 'wide', fixture);
     for (const name of actionFixtures) await captureActions(theme, 'wide', name);
+    await captureUpgrade(theme, 'wide');
     for (const variant of overviewVariants) await captureOverview(theme, 'wide', variant);
   }
   // Request CSS viewport dimensions, converting once for the real native client area.
@@ -1618,6 +2123,7 @@ $c = New-Object WinRect; [void][WinSize]::GetClientRect($h, [ref]$c)
     await call('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: theme }] });
     for (const fixture of setupFixtures) await captureSetup(theme, 'compact', fixture);
     for (const name of actionFixtures) await captureActions(theme, 'compact', name);
+    await captureUpgrade(theme, 'compact');
     for (const variant of overviewVariants) await captureOverview(theme, 'compact', variant);
   }
   // Preserve the explicitly named Overview minimum captures alongside the compact suite.
@@ -1631,7 +2137,7 @@ $c = New-Object WinRect; [void][WinSize]::GetClientRect($h, [ref]$c)
     if (runCore) for (const name of ['designer-connected', 'designer-running', 'designer-failed', 'designer-passed', 'designer-stale']) await captureActions(theme, 'minimum', name);
   }
   await writeFile(join(output, 'compact-window.txt'), `Capture scope: ${captureScope}\n` + notes.join('\n') + '\n');
-  await writeFile(join(output, 'README.txt'), `Capture scope: ${captureScope}. CI keeps core and chat-agent-clusters artifacts separately; both are required for the complete matrix. The chat-agent-clusters scope owns all overview-* captures (wide, compact and minimum, both themes).\n` + 'Injected renderer states in the final-head embedded Windows app WebView2. Setup-progress states (setup-*), Places and local size states (places-*, local-preflight*, including ready, unknown, blocked and cluster-selected choices), Welcome (welcome*), completed local/Stop pages (local-completed, local-stopped) and action-driven returning-workspace lifecycle states (local-workspace-*, compared with the approved workspace reference), removal confirmation/retry (ai-removal-*), earlier-installation AI reset states beside approved frames 1g/1h (ai-reset-*), Add-a-place stages (cluster-*) and setup actions/first-test/Designer states use synthetic IPC. Local Cancel states (local-cancel-*) exercise renderer controls with synthetic cancellation/worker results, not native cancellation proof. First-test outcomes (first-test-passed, -unknown, -lost-reply) each reload the page and own one synthetic automatic attempt with an identical source; only the acknowledged passed submission may show the first-pass story. Setup Meet/queued, AI idle/key/connected and first-pass captures have *-comparison.png images beside cropped approved light frames 1c, 1d and 1e (dark captures use the light frame). ai-key never types a key. Layout JSON records setup stacks, form widths, row alignment, card insets, Designer priority, loading/open-error fallback spacing, fixed wide tabs/host gap, compact subtitles/label, quiet padding and themed thin scrollbars. Overview states (overview-*, including 540x640 minimum) use synthetic overview_* IPC. Send failed/unsupported/earlier-target states retain captured test titles and code IDs; header/result/resources-Details frames prove the bounded action set, unsupported retry absence and captured-result versus selected-destination distinction. These are renderer-only fixtures, not native Send IPC. Chat empty/pending/running/answer, two conversation versions and waitingForSession Succeeded/null or known-answer, New agent form/blank-created, Clusters list, connected success/details/selected list and header, context picker/checking/failure, account picker/Allowed/forbidden-list typed fallback and Designer no-destination guidance are captured at wide and true 540x640 client sizes in both themes with comparisons. Chat/New agent compare the Designer design system, not a dedicated target frame; cluster states compare the approved cluster cards (light reference for both themes). compact-window.txt records verified native client resizing; an unverified resize fails rather than falling back to viewport emulation. Not native IPC, VM, credential or download-path verification. Download is reserved and unreachable from current native startup. Themes are WebView2 media emulation; system preferences are unchanged.\n');
+  await writeFile(join(output, 'README.txt'), `Capture scope: ${captureScope}. CI keeps core, chat-agent-clusters and workspace-upgrade artifacts separately; all three are required for the complete matrix. The chat-agent-clusters scope owns all overview-* captures (wide, compact and minimum, both themes).\n` + 'Injected renderer states in the final-head embedded Windows app WebView2. Upgrade states and inline confirmations (upgrade-*) use synthetic IPC in the workspace-upgrade scope, not native mutation or credential proof. Setup-progress states (setup-*), Places and local size states (places-*, local-preflight*, including ready, unknown, blocked and cluster-selected choices), Welcome (welcome*), completed local/Stop pages (local-completed, local-stopped) and action-driven returning-workspace lifecycle states (local-workspace-*, compared with the approved workspace reference), removal confirmation/retry (ai-removal-*), earlier-installation AI reset states beside approved frames 1g/1h (ai-reset-*), Add-a-place stages (cluster-*) and setup actions/first-test/Designer states use synthetic IPC. Local Cancel states (local-cancel-*) exercise renderer controls with synthetic cancellation/worker results, not native cancellation proof. First-test outcomes (first-test-passed, -unknown, -lost-reply) each reload the page and own one synthetic automatic attempt with an identical source; only the acknowledged passed submission may show the first-pass story. Setup Meet/queued, AI idle/key/connected and first-pass captures have *-comparison.png images beside cropped approved light frames 1c, 1d and 1e (dark captures use the light frame). ai-key never types a key. Layout JSON records setup stacks, form widths, row alignment, card insets, Designer priority, loading/open-error fallback spacing, fixed wide tabs/host gap, compact subtitles/label, quiet padding and themed thin scrollbars. Overview states (overview-*, including 540x640 minimum) use synthetic overview_* IPC. Send failed/unsupported/earlier-target states retain captured test titles and code IDs; header/result/resources-Details frames prove the bounded action set, unsupported retry absence and captured-result versus selected-destination distinction. These are renderer-only fixtures, not native Send IPC. Chat empty/pending/running/answer, two conversation versions and waitingForSession Succeeded/null or known-answer, New agent form/blank-created, Clusters list, connected success/details/selected list and header, context picker/checking/failure, account picker/Allowed/forbidden-list typed fallback and Designer no-destination guidance are captured at wide and true 540x640 client sizes in both themes with comparisons. Chat/New agent compare the Designer design system, not a dedicated target frame; cluster states compare the approved cluster cards (light reference for both themes). compact-window.txt records verified native client resizing; an unverified resize fails rather than falling back to viewport emulation. Not native IPC, VM, credential or download-path verification. Download is reserved and unreachable from current native startup. Themes are WebView2 media emulation; system preferences are unchanged.\n');
   // Keep the source identity next to images without inferring it from branch names.
   await writeFile(join(output, 'head.txt'), await readFile(join(output, '..', 'native-lifecycle', 'head.txt')));
 } finally {

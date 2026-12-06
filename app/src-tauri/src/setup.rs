@@ -1,5 +1,5 @@
 use crate::runtime::credential_store::{NativeCall, StoreError};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::{
     fs::{self, OpenOptions},
     io::ErrorKind,
@@ -13,10 +13,28 @@ pub enum SetupChoice {
     LocalVm,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum FirstJobPhase {
+    Setup,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct FirstJobSnapshot {
+    pub id: bridge_runtime_protocol::Uuid,
+    pub prompt: String,
+    pub phase: FirstJobPhase,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum WorkspacePhase {
     Verifying,
+    /// Downloading the image; bytes count every asset.
+    Downloading,
+    /// Downloading the image again after the saved download failed verification.
+    Redownloading,
     Materializing,
     Starting,
 }
@@ -30,6 +48,9 @@ pub struct WorkspaceProgress {
     pub remaining_ms: Option<u64>,
 }
 
+fn is_false(value: &bool) -> bool {
+    !*value
+}
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SetupSnapshot {
@@ -46,6 +67,21 @@ pub struct SetupSnapshot {
     /// Present only while the local workspace is failed.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub workspace_failure: Option<crate::runtime::types::WorkspaceFailure>,
+    /// Native-set only. True once this process has observed any upgrade-backed
+    /// destination or an interrupted/restored transaction; never cleared within
+    /// a process. Omitted (not just false) in the ordinary, never-replaced case.
+    #[serde(skip_serializing_if = "is_false")]
+    pub workspace_replaced: bool,
+    /// The last Start a fresh workspace in this run, or one finished at launch.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub workspace_fresh: Option<crate::workspace_fresh::FreshStatusDto>,
+    /// Whether Start a fresh workspace can start, and what first install will need.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub workspace_fresh_plan: Option<crate::workspace_fresh::FreshPlan>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub first_job: Option<FirstJobSnapshot>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub first_job_unreadable: Option<bridge_runtime_protocol::Uuid>,
 }
 
 impl SetupSnapshot {
@@ -62,6 +98,14 @@ impl SetupSnapshot {
         self.local_vm_error = error;
         self
     }
+    pub fn with_first_job(mut self, first_job: Option<FirstJobSnapshot>) -> Self {
+        self.first_job = first_job;
+        self
+    }
+    pub fn with_first_job_unreadable(mut self, token: bridge_runtime_protocol::Uuid) -> Self {
+        self.first_job_unreadable = Some(token);
+        self
+    }
 }
 
 /// Native build facts for the welcome screen; no renderer input.
@@ -69,37 +113,48 @@ impl SetupSnapshot {
 #[serde(rename_all = "camelCase")]
 pub struct SetupRequirements {
     memory_bytes: u64,
-    image_bytes: u64,
     state_disk_bytes: u64,
     download_bytes: Option<u64>,
+    setup_disk_bytes: Option<u64>,
+    free_disk_bytes: Option<u64>,
+    ready_seconds: Option<u64>,
 }
 fn requirements_from(
     image_bytes: Option<u64>,
     download_bytes: Option<u64>,
+    first_run: Option<crate::catalog::FirstRun>,
 ) -> Option<SetupRequirements> {
+    // A build without a pinned image has no requirements to show.
+    image_bytes?;
     Some(SetupRequirements {
         memory_bytes: bridge_runtime_protocol::MEMORY_BYTES,
-        image_bytes: image_bytes?,
         state_disk_bytes: bridge_runtime_protocol::STATE_BYTES,
         download_bytes,
+        setup_disk_bytes: first_run.map(|run| run.disk_bytes),
+        free_disk_bytes: first_run.map(|run| run.free_bytes),
+        ready_seconds: first_run.and_then(|run| run.ready_seconds),
     })
 }
 /// Debug overrides retain engineering sizes; release uses the selected platform image.
 #[cfg(debug_assertions)]
 pub fn setup_requirements() -> Option<SetupRequirements> {
-    requirements_from(crate::dev_image::pinned_image_bytes(), None)
+    requirements_from(crate::dev_image::pinned_image_bytes(), None, None)
 }
 #[cfg(not(debug_assertions))]
 pub fn setup_requirements() -> Option<SetupRequirements> {
-    use crate::{catalog::image_download_bytes, runtime::image_types::ImageTarget};
-    let download = if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
-        image_download_bytes(ImageTarget::MacosArm64)
+    use crate::{catalog, runtime::image_types::ImageTarget};
+    let target = if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
+        Some(ImageTarget::MacosArm64)
     } else if cfg!(all(target_os = "windows", target_arch = "x86_64")) {
-        image_download_bytes(ImageTarget::WindowsAmd64)
+        Some(ImageTarget::WindowsAmd64)
     } else {
         None
     };
-    requirements_from(crate::catalog::IMAGE_BYTES, download)
+    requirements_from(
+        catalog::IMAGE_BYTES,
+        target.and_then(catalog::image_download_bytes),
+        target.and_then(catalog::first_run),
+    )
 }
 
 #[cfg(test)]
@@ -107,22 +162,64 @@ mod requirements_tests {
     use super::*;
     #[test]
     fn requirements_use_protocol_sizes_and_exact_fields() {
-        let r = requirements_from(Some(7), Some(5)).unwrap();
+        let run = crate::catalog::FirstRun {
+            disk_bytes: 11,
+            free_bytes: 13,
+            ready_seconds: Some(17),
+        };
+        let r = requirements_from(Some(7), Some(5), Some(run)).unwrap();
         assert_eq!(
             serde_json::to_value(r).unwrap(),
             serde_json::json!({
                 "memoryBytes": bridge_runtime_protocol::MEMORY_BYTES,
-                "imageBytes": 7,
                 "stateDiskBytes": bridge_runtime_protocol::STATE_BYTES,
-                "downloadBytes": 5
+                "downloadBytes": 5,
+                "setupDiskBytes": 11,
+                "freeDiskBytes": 13,
+                "readySeconds": 17
             })
         );
-        assert_eq!(requirements_from(None, None), None);
+        assert_eq!(requirements_from(None, None, Some(run)), None);
+        let unmeasured =
+            serde_json::to_value(requirements_from(Some(7), None, None).unwrap()).unwrap();
+        for field in [
+            "downloadBytes",
+            "setupDiskBytes",
+            "freeDiskBytes",
+            "readySeconds",
+        ] {
+            assert_eq!(unmeasured[field], serde_json::Value::Null, "{field}");
+        }
+    }
+    #[test]
+    fn measured_first_runs_belong_to_the_pinned_images() {
+        use crate::{catalog::first_run, runtime::image_types::ImageTarget};
+        let mac = first_run(ImageTarget::MacosArm64).unwrap();
+        // Free space covers what setup keeps plus the installed disk and boot files.
+        assert_eq!(mac.disk_bytes, 6_997_696_512);
+        assert_eq!(mac.free_bytes, 6_997_696_512 + 17_179_869_184 + 80_024_653);
+        assert_eq!(mac.ready_seconds, Some(134));
+        let windows = first_run(ImageTarget::WindowsAmd64).unwrap();
         assert_eq!(
-            serde_json::to_value(requirements_from(Some(7), None).unwrap()).unwrap()
-                ["downloadBytes"],
-            serde_json::Value::Null
+            windows.free_bytes,
+            9_453_699_072 + 3_765_960_704 + 31_170_919
         );
+        assert_eq!(windows.ready_seconds, None);
+    }
+    #[test]
+    fn shown_free_space_also_covers_the_cache_check() {
+        use crate::{catalog, runtime::image_types::ImageTarget};
+        for (target, disk) in [
+            (ImageTarget::MacosArm64, 17_179_869_184),
+            (ImageTarget::WindowsAmd64, 3_765_960_704),
+        ] {
+            // The cache asks for the download plus the whole decoded disk before it writes.
+            let cache = catalog::image_download_bytes(target).unwrap() + disk;
+            assert!(
+                catalog::first_run(target).unwrap().free_bytes >= cache,
+                "{target:?}"
+            );
+        }
     }
     #[test]
     fn download_sizes_include_compressed_image_and_direct_boot_files() {
@@ -139,8 +236,8 @@ mod requirements_tests {
     #[test]
     fn release_reports_selected_platform_requirements() {
         assert_eq!(
-            setup_requirements().map(|r| r.image_bytes),
-            crate::catalog::IMAGE_BYTES
+            setup_requirements().is_some(),
+            crate::catalog::IMAGE_BYTES.is_some()
         );
         assert_eq!(
             setup_requirements()
@@ -157,8 +254,8 @@ mod requirements_tests {
         )
     ))]
     #[test]
-    fn debug_supported_target_reports_pinned_bytes() {
-        assert!(setup_requirements().unwrap().image_bytes > 0);
+    fn debug_supported_target_reports_requirements_without_a_download() {
+        assert!(setup_requirements().is_some());
         assert_eq!(setup_requirements().unwrap().download_bytes, None);
     }
 }
@@ -192,6 +289,23 @@ pub struct SetupError {
     diagnostic: Option<bridge_runtime_protocol::ModelDiagnostic>,
     #[serde(skip_serializing_if = "Option::is_none")]
     cleanup: Option<(&'static str, &'static str)>,
+    /// Copilot preflight outcomes and the model choice only, boxed to keep errors small.
+    #[serde(flatten, skip_serializing_if = "Option::is_none")]
+    copilot: Option<Box<CopilotDetail>>,
+}
+#[derive(Debug, Default, Serialize)]
+struct CopilotDetail {
+    /// The GitHub login read with the sign-in, never an e-mail.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    account: Option<String>,
+    /// The model that is no longer offered, the account's usable models for the AI
+    /// card's picker, and the row it starts on. The person still confirms.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    wanted: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    models: Option<Vec<crate::copilot_preflight::Offered>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    preselected: Option<String>,
 }
 impl SetupError {
     pub(crate) fn connect(diagnostic: Option<bridge_runtime_protocol::ModelDiagnostic>) -> Self {
@@ -208,6 +322,9 @@ impl SetupError {
         }
     }
     pub(crate) fn model_detail(&self) -> Option<String> {
+        if let Some(outcome) = self.kind.strip_prefix("modelCopilot") {
+            return Some(format!("{} Copilot preflight: {outcome}", self.message));
+        }
         if let Some((operation, class)) = self.cleanup {
             return Some(format!("{operation}:{class}"));
         }
@@ -234,6 +351,7 @@ impl SetupError {
             "modelProviderUnreachable" => "The workspace could not reach the model company.",
             "modelModelUnavailable" => "The selected model is not listed for this key.",
             "modelKeyCleanup" => "Key removal was not confirmed. The saved connection was kept for another removal attempt.",
+            "modelKeyUnsupported" => "The workspace on this computer cannot use an API key. Its image predates API-key connections.",
             "modelCaptureUnavailable" => {
                 "Install GitHub CLI and sign in to github.com before connecting."
             }
@@ -244,7 +362,15 @@ impl SetupError {
             "modelCaptureTimedOut" => "Reading the stored GitHub sign-in timed out.",
             "modelStore" => "The native credential store could not save or load the sign-in.",
             "modelGuest" => "The guest model handler is unavailable or is not idle.",
-            "modelReconnect" => "Bridge could not clean up the previous model connection. The local cluster may need a newer image. The saved sign-in was kept.",
+            "modelReconnect" => "Bridge could not remove the previous AI connection from the local cluster. The saved sign-in was kept.",
+            "modelReconnectImage" => "Bridge could not clean up the previous model connection. The local cluster may need a newer image. The saved sign-in was kept.",
+            "modelCopilotTokenType" => "This GitHub sign-in is a classic token, which GitHub Copilot does not accept here.",
+            "modelCopilotSignInRejected" => "GitHub did not accept the GitHub CLI sign-in.",
+            "modelCopilotAccessDenied" => "GitHub Copilot is not available to this GitHub account.",
+            "modelCopilotUnreachable" => "This computer could not reach GitHub Copilot.",
+            "modelCopilotMalformed" => "GitHub Copilot sent a reply Bridge does not understand.",
+            "modelCopilotModelNotOffered" => "GitHub Copilot does not offer the chosen model for this account.",
+            "modelCopilotChooseModel" => "Choose a GitHub Copilot model to connect.",
             "modelDelivery" => {
                 "Private credential delivery was not acknowledged. Completion is unknown."
             }
@@ -263,7 +389,11 @@ impl SetupError {
             diagnostic: None,
             native: None,
             recovery: None,
+            copilot: None,
         }
+    }
+    pub fn storage() -> Self {
+        storage_error()
     }
 }
 fn storage_error() -> SetupError {
@@ -275,6 +405,7 @@ fn storage_error() -> SetupError {
         diagnostic: None,
         native: None,
         recovery: None,
+        copilot: None,
     }
 }
 
@@ -285,7 +416,8 @@ pub mod preflight;
 pub mod help;
 #[path = "setup_model.rs"]
 mod model;
-pub use model::{KeyVendor, ModelSetupState};
+pub(crate) use model::RetiredReset;
+pub use model::{CopilotCheck, KeyVendor, ModelSetupState};
 pub(crate) fn publish_upgrade_metadata(
     root: &Path,
     name: &str,
@@ -299,6 +431,16 @@ pub struct SetupStore {
     root: Option<PathBuf>,
     upgrade_root: Option<PathBuf>,
     access: Mutex<()>,
+    /// Asked before any Copilot sign-in is saved for, or delivered to, the workspace.
+    copilot: crate::copilot_preflight::Preflight,
+    /// The selection of the current boot's Copilot attempt, so a same-lease retry
+    /// repeats the model the preflight chose. A new boot cleans up instead.
+    copilot_attempt: Mutex<
+        Option<(
+            bridge_runtime_protocol::Uuid,
+            bridge_runtime_protocol::ModelSelection,
+        )>,
+    >,
 }
 impl SetupStore {
     pub fn new(app_data: Option<PathBuf>) -> Self {
@@ -310,7 +452,22 @@ impl SetupStore {
             root: app_data.map(|path| path.join("setup-v1")),
             upgrade_root: local,
             access: Mutex::new(()),
+            // Unit tests drive the setup state machine with synthetic sign-ins and no network.
+            copilot: if cfg!(test) {
+                crate::copilot_preflight::Preflight::offline(&["gpt-5.6-terra", "gpt-4.1", "m"])
+            } else {
+                crate::copilot_preflight::Preflight::network()
+            },
+            copilot_attempt: Mutex::new(None),
         }
+    }
+    /// Replace the Copilot preflight's answer source (tests and fixtures).
+    pub fn with_copilot_preflight(
+        mut self,
+        preflight: crate::copilot_preflight::Preflight,
+    ) -> Self {
+        self.copilot = preflight;
+        self
     }
     pub async fn status_async(self: Arc<Self>) -> Result<SetupSnapshot, SetupError> {
         tokio::task::spawn_blocking(move || self.status())
@@ -395,6 +552,11 @@ fn snapshot(root: &Path) -> Result<SetupSnapshot, SetupError> {
         workspace_progress: None,
         preflight_failure: None,
         workspace_failure: None,
+        workspace_replaced: false,
+        workspace_fresh: None,
+        workspace_fresh_plan: None,
+        first_job: None,
+        first_job_unreadable: None,
     })
 }
 
@@ -428,6 +590,47 @@ mod tests {
                 supported
             );
         }
+    }
+
+    #[test]
+    fn workspace_replaced_is_omitted_false_and_present_true() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = SetupStore::new(Some(tmp.path().to_owned()));
+        let unset = store
+            .status()
+            .unwrap()
+            .with_model_support(false)
+            .with_local_vm("notIntegrated", None)
+            .with_model("locked");
+        let value = serde_json::to_value(unset).unwrap();
+        assert_eq!(
+            value,
+            serde_json::json!({
+                "selected": null,
+                "localVm": "notIntegrated",
+                "localVmError": null,
+                "model": "locked",
+                "modelSupported": false
+            })
+        );
+        let mut replaced = store
+            .status()
+            .unwrap()
+            .with_model_support(false)
+            .with_local_vm("notIntegrated", None)
+            .with_model("locked");
+        replaced.workspace_replaced = true;
+        assert_eq!(
+            serde_json::to_value(replaced).unwrap(),
+            serde_json::json!({
+                "selected": null,
+                "localVm": "notIntegrated",
+                "localVmError": null,
+                "model": "locked",
+                "modelSupported": false,
+                "workspaceReplaced": true
+            })
+        );
     }
 
     #[tokio::test(flavor = "current_thread")]

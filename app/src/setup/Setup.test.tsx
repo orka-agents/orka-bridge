@@ -1,3 +1,4 @@
+import { noUpgrade } from './test-upgrade';
 import { openLocalSetup } from './test-navigation';
 import { clearMocks, mockIPC } from '@tauri-apps/api/mocks';
 import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react';
@@ -6,12 +7,13 @@ import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import App from '../App';
 import Setup from './Setup';
 
-const status = (selected: 'localVm' | null = null) => ({ selected, localVm: 'notIntegrated', model: 'locked' });
+const status = (selected: 'localVm' | null = null, localVm: 'notIntegrated' | 'idle' = 'notIntegrated') => ({ selected, localVm, model: 'locked' });
 const unavailable = 'Workspace setup is not included in this build. Nothing will be downloaded or started.';
 function native() {
   vi.stubGlobal('isTauri', true);
   let selected: 'localVm' | null = null;
   const ipc = vi.fn((command: string) => {
+    if (command === 'workspace_upgrade_status') return noUpgrade;
     if (command === 'setup_status') return status(selected);
     if (command === 'setup_requirements') return null;
     if (command === 'setup_select_local') { selected = 'localVm'; return status(selected); }
@@ -27,6 +29,7 @@ test('reopen observes a lost workspace immediately without replaying setup, Conn
   vi.stubGlobal('isTauri', true);
   let lost = false;
   const ipc = vi.fn((command: string) => {
+    if (command === 'workspace_upgrade_status') return noUpgrade;
     if (command === 'setup_status') return { selected: 'localVm', localVm: lost ? 'failed' : 'ready', model: lost ? 'locked' : 'available' };
     if (command === 'setup_requirements') return null;
     if (command === 'setup_connect_model') return { ready: true };
@@ -34,7 +37,7 @@ test('reopen observes a lost workspace immediately without replaying setup, Conn
   });
   mockIPC(ipc); const user = userEvent.setup(); render(<App />); await openLocalSetup();
   await user.click(await screen.findByRole('button', { name: 'Connect the AI' }));
-  expect(await within(screen.getByRole('region', { name: 'Connect the AI' })).findByText('Connected')).toBeTruthy();
+  expect(await within(await screen.findByRole('region', { name: 'AI' })).findByText('Connected')).toBeTruthy();
   lost = true;
   await act(async () => { window.dispatchEvent(new Event('focus')); });
   expect(screen.getByText("The workspace couldn't start")).toBeTruthy();
@@ -46,6 +49,7 @@ test('reopen observes a lost workspace immediately without replaying setup, Conn
 test('running native session unlocks only its explicit model command', async () => {
   vi.stubGlobal('isTauri', true);
   const ipc = vi.fn((command: string) => {
+    if (command === 'workspace_upgrade_status') return noUpgrade;
     if (command === 'setup_status') return { selected: 'localVm', localVm: 'ready', model: 'available' };
     if (command === 'setup_connect_model') return { ready: true };
     throw new Error('Forbidden command');
@@ -55,7 +59,7 @@ test('running native session unlocks only its explicit model command', async () 
   expect(connect.hasAttribute('disabled')).toBe(false);
   expect(ipc.mock.calls.some(([command]) => command === 'setup_connect_model')).toBe(false);
   await user.click(connect);
-  expect(await within(screen.getByRole('region', { name: 'Connect the AI' })).findByText('Connected')).toBeTruthy();
+  expect(await within(await screen.findByRole('region', { name: 'AI' })).findByText('Connected')).toBeTruthy();
   expect(ipc.mock.calls.filter(([command]) => command === 'setup_connect_model')).toEqual([['setup_connect_model', {}]]);
 });
 test('failed Connect refreshes retained guest details without locking the running VM', async () => {
@@ -63,6 +67,7 @@ test('failed Connect refreshes retained guest details without locking the runnin
   let failed = false;
   const detail = 'Guest Connect: gateway, timeout, 60000 ms. Stderr withheld.';
   const ipc = vi.fn((command: string) => {
+    if (command === 'workspace_upgrade_status') return noUpgrade;
     if (command === 'setup_status') return { selected: 'localVm', localVm: 'ready', model: 'available', localVmError: failed ? detail : null };
     if (command === 'engine_call') throw { kind: 'unavailable' };
     if (command === 'setup_connect_model') { failed = true; throw { kind: 'modelConnect', message: 'SECRET_MARKER' }; }
@@ -71,7 +76,8 @@ test('failed Connect refreshes retained guest details without locking the runnin
   const user = userEvent.setup(); mockIPC(ipc); render(<App />); await openLocalSetup();
   await user.click(await screen.findByRole('button', { name: 'Connect the AI' }));
   expect(screen.queryByText(detail)).toBeNull();
-  await user.click(screen.getByRole('button', { name: 'Show details' }));
+  // Once ready, the workspace step offers its details only when the workspace reported something.
+  await user.click(await screen.findByRole('button', { name: 'Show details' }));
   expect(await screen.findByText(detail)).toBeTruthy();
   expect(screen.getByText('Your workspace is ready on this computer.')).toBeTruthy();
   expect(screen.getByRole('button', { name: 'Check again' }).matches(':disabled')).toBe(false);
@@ -86,19 +92,46 @@ test('the chooser only reads setup and build information, without runtime or cre
   expect(screen.queryByRole('button', { name: 'Connect the AI' })).toBeNull();
   const existing = screen.getByRole('button', { name: 'Add a cluster' });
   expect(existing.matches(':disabled')).toBe(false);
-  expect(ipc.mock.calls.every(call => ['setup_status', 'setup_requirements', 'cluster_places', 'overview_files'].includes(call[0]))).toBe(true);
+  expect(ipc.mock.calls.every(call => ['setup_status', 'workspace_upgrade_status', 'setup_requirements', 'cluster_places', 'overview_files'].includes(call[0]))).toBe(true);
   expect(fetch).not.toHaveBeenCalled(); expect(screen.queryByRole('textbox')).toBeNull();
 });
 
-test('remount observes the native choice without inventing workspace or model readiness', async () => {
-  const ipc = native(); const user = userEvent.setup(); const first = render(<App />); await openLocalSetup();
-  await user.click(await screen.findByRole('button', { name: 'Continue' }));
-  expect(await screen.findByRole('region', { name: 'Workspace setup' })).toBeTruthy();
-  first.unmount(); render(<App />); await openLocalSetup();
-  await screen.findByRole('region', { name: 'Workspace setup' });
-  expect(screen.getByText(unavailable)).toBeTruthy();
-  expect(screen.queryByRole('button', { name: 'Connect the AI' })).toBeNull();
-  expect(ipc.mock.calls.filter(call => call[0] === 'setup_select_local')).toEqual([['setup_select_local', {}]]);
+test('a build without the local cluster offers only the cluster, and an earlier choice of this computer chooses nothing', async () => {
+  const ipc = native(); const user = userEvent.setup(); render(<App />); await openLocalSetup();
+  const local = await screen.findByRole<HTMLInputElement>('radio', { name: 'On this computer' });
+  const cluster = screen.getByRole<HTMLInputElement>('radio', { name: 'On a cluster you already have' });
+  expect(local.disabled).toBe(true); expect(local.checked).toBe(false); expect(cluster.checked).toBe(true);
+  expect(local.getAttribute('aria-describedby')).toBe('workspace-local-off');
+  expect(document.getElementById('workspace-local-off')?.textContent).toBe(unavailable);
+  expect(screen.queryByText('Recommended')).toBeNull();
+  expect(local.closest('.workspace-option')?.querySelector('.chip')?.textContent).toBe('Not available on this build');
+  expect(screen.queryByRole('button', { name: "What's inside" })).toBeNull();
+  await user.click(screen.getByRole('button', { name: 'Continue' }));
+  expect(await screen.findByRole('button', { name: 'kubectl context' })).toBeTruthy();
+  expect(ipc.mock.calls.some(call => call[0] === 'setup_select_local')).toBe(false);
+});
+
+test('an earlier choice of this computer on a build without the local cluster does not trap the app on setup', async () => {
+  vi.stubGlobal('isTauri', true);
+  const ipc = vi.fn((command: string) => {
+    if (command === 'workspace_upgrade_status') return noUpgrade;
+    if (command === 'setup_status') return status('localVm');
+    if (command === 'setup_requirements') return null;
+    if (command === 'cluster_places') return { places: [], selectedKey: null, persistenceState: 'complete', accessLost: false };
+    throw Error('Forbidden command: ' + command);
+  });
+  mockIPC(ipc); const user = userEvent.setup(); render(<App />);
+  // Nothing is set up, so Bridge opens on Welcome as on a first launch, not on a setup that can't move; its way on is the cluster.
+  await user.click(await screen.findByRole('button', { name: 'I already run Orka on a cluster' }));
+  expect(await screen.findByRole('heading', { name: 'Clusters' })).toBeTruthy();
+  const local = screen.getByRole('region', { name: 'This computer' });
+  expect(within(local).getByText('Not available on this build')).toBeTruthy();
+  expect(within(local).getByText('Unavailable').closest('.pill')?.classList.contains('status-not-started')).toBe(true);
+  expect(screen.getByRole('button', { name: 'Add a cluster' }).classList.contains('button-primary')).toBe(true);
+  expect(screen.queryByRole('region', { name: 'Workspace setup' })).toBeNull();
+  expect(screen.queryByText('Getting your workspace ready')).toBeNull();
+  expect(within(screen.getByRole('contentinfo')).getByText('Not available on this build')).toBeTruthy();
+  expect(ipc.mock.calls.some(call => call[0] === 'setup_select_local')).toBe(false);
 });
 
 test.each([null, 'attempted'])('a lost selection reply preserves durable intent (%s) and resumes only observation across remount', async previous => {
@@ -107,8 +140,9 @@ test.each([null, 'attempted'])('a lost selection reply preserves durable intent 
   let selected = false; let reads = 0; let loseReply!: () => void;
   let intentAtSelection: string | null = null;
   const ipc = vi.fn((command: string) => {
+    if (command === 'workspace_upgrade_status') return noUpgrade;
     if (command === 'setup_status') return { selected: selected ? 'localVm' : null, localVm: !selected ? 'idle' : ++reads === 1 ? 'starting' : 'ready', model: selected && reads > 1 ? 'available' : 'locked' };
-    if (command === 'cluster_places') return { places: [], selectedKey: null, persistenceState: 'complete' };
+    if (command === 'cluster_places') return { places: [], selectedKey: null, persistenceState: 'complete', accessLost: false };
     if (command === 'setup_requirements') return null;
     if (command === 'setup_select_local') {
       intentAtSelection = localStorage.getItem('bridge.firstTest.v1'); selected = true;
@@ -117,6 +151,7 @@ test.each([null, 'attempted'])('a lost selection reply preserves durable intent 
     throw Error('Forbidden command: ' + command);
   });
   mockIPC(ipc); const user = userEvent.setup(); const view = render(<Setup onOpenExample={vi.fn()} />);
+  await user.click(await screen.findByRole('button', { name: 'Start with an example' }));
   await openLocalSetup(user);
   await user.click(await screen.findByRole('button', { name: 'Continue' }));
   expect(intentAtSelection).toBe(previous ?? 'pending');
@@ -128,7 +163,7 @@ test.each([null, 'attempted'])('a lost selection reply preserves durable intent 
   else await screen.findByText('Your workspace is ready on this computer.');
   expect(localStorage.getItem('bridge.firstTest.v1')).toBe(previous ?? 'pending');
   expect(ipc.mock.calls.filter(([command]) => command === 'setup_select_local')).toHaveLength(1);
-  expect(ipc.mock.calls.every(([command]) => ['setup_status', 'setup_requirements', 'setup_example', 'setup_select_local', 'cluster_places', 'overview_files', 'agents_list', 'agent_creation_root'].includes(command))).toBe(true);
+  expect(ipc.mock.calls.every(([command]) => ['setup_status', 'workspace_upgrade_status', 'setup_requirements', 'setup_example', 'setup_select_local', 'setup_github_cli', 'cluster_places', 'overview_files', 'agents_list', 'agent_creation_root', 'agent_run_status'].includes(command))).toBe(true);
 });
 
 test('browser preview never pretends that native persistence or integration works', async () => {
@@ -150,7 +185,7 @@ test('unsupported native replies cannot claim availability or leak extra data', 
 });
 
 test('save failures do not mark the choice saved and never render rejected paths', async () => {
-  native(); mockIPC(command => command === 'setup_status' ? status() : command === 'setup_requirements' ? null
+  native(); mockIPC(command => command === 'workspace_upgrade_status' ? noUpgrade : command === 'setup_status' ? status(null, 'idle') : command === 'setup_requirements' ? null
     : Promise.reject({ kind: 'storage', message: '/private/SECRET_MARKER' }));
   const user = userEvent.setup(); render(<App />); await openLocalSetup();
   await user.click(await screen.findByRole('button', { name: 'Continue' }));
@@ -161,8 +196,8 @@ test('save failures do not mark the choice saved and never render rejected paths
 
 test('a failed initial read can be checked again without changing the saved choice', async () => {
   native(); let reads = 0;
-  mockIPC(command => command === 'setup_status'
-    ? ++reads === 1 ? Promise.reject('SECRET_MARKER') : status('localVm') : Promise.reject({ kind: 'unavailable' }));
+  mockIPC(command => command === 'workspace_upgrade_status' ? noUpgrade : command === 'setup_status'
+    ? ++reads === 1 ? Promise.reject('SECRET_MARKER') : status('localVm', 'idle') : Promise.reject({ kind: 'unavailable' }));
   const user = userEvent.setup(); render(<App />); await openLocalSetup();
   expect(await screen.findByRole('alert')).toBeTruthy();
   expect(screen.queryByRole('region', { name: 'Workspace setup' })).toBeNull();
@@ -175,6 +210,7 @@ test('Continue shows real startup states and a ready session can open the owned 
   native(); let selected: 'localVm' | null = null; let reads = 0;
   const ipc = vi.fn((command: string) => {
     if (command === 'setup_select_local') { selected = 'localVm'; return { ...status(selected), localVm: 'preparing' }; }
+    if (command === 'workspace_upgrade_status') return noUpgrade;
     if (command === 'setup_status') return { ...status(selected), localVm: selected === null ? 'idle' : ++reads === 1 ? 'starting' : 'ready' };
     if (command === 'setup_requirements') return null;
     if (command === 'agent_open') return { documentId: '9b2b93c4-375c-4815-9717-39852a96e411', name: 'web-reader', agent: 'exact agent source', tests: 'exact test source' };
@@ -192,8 +228,11 @@ test('Continue shows real startup states and a ready session can open the owned 
   expect(ipc.mock.calls.filter(([name]) => name === 'setup_select_local')).toHaveLength(1);
   await user.click(screen.getByRole('button', { name: 'Read its instructions' }));
   expect(await screen.findByText('exact agent source')).toBeTruthy();
+  // The read-only test file sits in File view's tests card.
+  await user.click(screen.getByRole('button', { name: 'File' }));
+  await user.click(within(screen.getByRole('region', { name: 'This computer' })).getByText('Details'));
   expect(screen.getByText('exact test source')).toBeTruthy();
-  expect(ipc.mock.calls.every(([name]) => ['setup_status', 'setup_requirements', 'setup_select_local', 'setup_example', 'agent_open', 'agent_select', 'agents_list', 'agent_run_status', 'agent_chat_status', 'send_status', 'send_history', 'engine_call', 'cluster_places', 'overview_files'].includes(name))).toBe(true);
+  expect(ipc.mock.calls.every(([name]) => ['setup_status', 'workspace_upgrade_status', 'setup_requirements', 'setup_select_local', 'setup_github_cli', 'setup_example', 'agent_open', 'agent_select', 'agents_list', 'agent_run_status', 'agent_chat_status', 'send_status', 'send_history', 'engine_call', 'cluster_places', 'overview_files'].includes(name))).toBe(true);
 });
 
 test.each([
@@ -203,7 +242,7 @@ test.each([
   native(); mockIPC(command => command === 'setup_status'
     ? { ...status('localVm'), localVm: 'failed', localVmError } : Promise.reject({ kind: 'unavailable' }));
   const user = userEvent.setup(); render(<App />); await openLocalSetup();
-  expect((await screen.findByRole('alert')).textContent).toContain('Your agents are safe.');
+  expect((await screen.findByRole('alert')).textContent).toContain("Bridge couldn't tell why.");
   expect(screen.getByRole('button', { name: 'Try again' })).toBeTruthy();
   expect(screen.queryByText(localVmError)).toBeNull();
   await user.click(screen.getByRole('button', { name: 'Show details' }));
@@ -216,7 +255,7 @@ test.each([
 
 test('a delayed Continue reply stays pending across repeat activation and navigation', async () => {
   native(); let complete!: (value: unknown) => void; let selected: 'localVm' | null = null;
-  const ipc = vi.fn(command => command === 'setup_status' ? status(selected) : command === 'setup_select_local'
+  const ipc = vi.fn(command => command === 'workspace_upgrade_status' ? noUpgrade : command === 'setup_status' ? status(selected, 'idle') : command === 'setup_select_local'
     ? new Promise(resolve => { complete = resolve; }) : Promise.reject({ kind: 'unavailable' }));
   mockIPC(ipc);
   const user = userEvent.setup(); render(<App />); await openLocalSetup();
@@ -224,7 +263,7 @@ test('a delayed Continue reply stays pending across repeat activation and naviga
   expect(screen.getByRole('button', { name: 'Continue' }).matches(':disabled')).toBe(true);
   await user.click(screen.getByRole('button', { name: 'Continue' }));
   const designer = screen.getByRole('button', { name: 'Designer' });
-  await user.click(designer); selected = 'localVm'; complete(status(selected));
+  await user.click(designer); selected = 'localVm'; complete(status(selected, 'idle'));
   await waitFor(() => expect(document.querySelector('[aria-label="Workspace setup"]')?.closest('[hidden]')).toBeTruthy());
   expect(screen.getByRole('main', { name: 'Designer' })).toBeTruthy();
   expect(document.activeElement).toBe(designer);
@@ -236,6 +275,7 @@ test('a delayed Continue reply stays pending across repeat activation and naviga
 function nativeDirect() {
   vi.stubGlobal('isTauri', true);
   const ipc = vi.fn((command: string) => {
+    if (command === 'workspace_upgrade_status') return noUpgrade;
     if (command === 'setup_status') return { selected: null, localVm: 'idle', model: 'locked' };
     if (command === 'setup_requirements') return null;
     if (command === 'cluster_contexts') return [{ id: '00000000-0000-4000-8000-000000000001', name: 'team-dev', current: true }];
@@ -285,7 +325,7 @@ test('a shared place change alone never admits setup, starts the workspace or op
   expect(screen.getByRole('heading', { name: 'Clusters' })).toBeTruthy();
   view.rerender(<Setup onOpenExample={vi.fn()} place={{ kind: 'thisComputer' }} onPlace={onPlace} />);
   expect(screen.getByRole('button', { name: 'Set up' })).toBeTruthy();
-  expect(ipc.mock.calls.every(([c]) => ['setup_status', 'setup_requirements', 'cluster_places'].includes(c))).toBe(true);
+  expect(ipc.mock.calls.every(([c]) => ['setup_status', 'workspace_upgrade_status', 'setup_requirements', 'cluster_places'].includes(c))).toBe(true);
   expect(onPlace).not.toHaveBeenCalled();
 });
 
@@ -295,6 +335,7 @@ test('cluster configuration survives tab navigation without automatically using 
   const target = { id: '00000000-0000-4000-8000-000000000002', context_id: context.id, context_name: context.name,
     service_name: 'orka', service_namespace: 'control', watched_namespace: 'agents', image: 'ghcr.io/orka:0.9.4' };
   const ipc = vi.fn((command: string) => {
+    if (command === 'workspace_upgrade_status') return noUpgrade;
     if (command === 'setup_status') return { selected: 'localVm', localVm: 'ready', model: 'available' };
     if (command === 'setup_requirements') return null;
     if (command === 'cluster_contexts') return [context];
@@ -318,4 +359,24 @@ test('cluster configuration survives tab navigation without automatically using 
   expect((screen.getByRole('textbox', { name: 'ServiceAccount name' }) as HTMLInputElement).value).toBe('remembered-account');
   expect(ipc.mock.calls.filter(([c]) => c === 'cluster_use')).toHaveLength(1);
   expect(ipc.mock.calls.filter(([c]) => c === 'cluster_contexts')).toHaveLength(1);
+});
+
+test('without a usable GitHub CLI the setup AI card offers the key first, reading the CLI state once', async () => {
+  for (const localVm of ['installing', 'ready'] as const) {
+    vi.stubGlobal('isTauri', true);
+    const ipc = vi.fn((command: string) => {
+      if (command === 'workspace_upgrade_status') return noUpgrade;
+      if (command === 'setup_status') return { selected: 'localVm', localVm, model: localVm === 'ready' ? 'available' : 'locked', modelSupported: true };
+      if (command === 'setup_requirements') return null;
+      if (command === 'setup_github_cli') return 'missing';
+      throw { kind: 'unavailable' };
+    });
+    mockIPC(ipc); render(<App />); await openLocalSetup();
+    const key = await screen.findByRole('radio', { name: /^Your own API key/ }) as HTMLInputElement;
+    await waitFor(() => expect(key.checked).toBe(true));
+    expect(screen.getByText(/GitHub Copilot isn't offered first because GitHub CLI isn't installed on this computer/)).toBeTruthy();
+    expect(ipc.mock.calls.filter(([command]) => command === 'setup_github_cli')).toEqual([['setup_github_cli', {}]]);
+    expect(ipc.mock.calls.some(([command]) => ['setup_check_model', 'setup_connect_model', 'setup_connect_key'].includes(command))).toBe(false);
+    cleanup(); clearMocks(); vi.unstubAllGlobals();
+  }
 });

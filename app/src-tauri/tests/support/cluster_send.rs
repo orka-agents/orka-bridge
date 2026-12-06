@@ -1,7 +1,7 @@
 //! Native Send owner fixtures. A child of the forward fixture so it can count actual wire calls.
 use super::*;
 use bridge_engine::{
-    agent_folder::AgentFolder,
+    agent_folder::{AgentFolder, DocumentId},
     clusters::commands::ClusterSession,
     send::{AgentCheck, SendOwner, SendState},
 };
@@ -1049,6 +1049,64 @@ async fn unknown_explicit_resend_fresh_agent() {
 }
 
 #[tokio::test]
+async fn send_rechecks_and_opens_on_a_slow_kubernetes_link() {
+    let s = setup().await;
+    let preview = s.owner.preflight(&s.target, &s.provider).await;
+    assert!(preview.can_send);
+    // Delay the fresh binding, lease admission and pre-write binding rechecks.
+    *s.api.get_latency.lock().unwrap() = Duration::from_millis(1500);
+    let forwards = s.api.wire.forwards.load(Ordering::SeqCst);
+    let view = s.finish(&id(&s.start().await)).await;
+    assert_eq!(view["state"], "complete", "{view}");
+    assert_eq!(s.api.wire.posts(), 2);
+    assert_eq!(s.api.wire.forwards.load(Ordering::SeqCst), forwards + 1);
+}
+
+#[tokio::test]
+async fn send_names_a_hung_postupgrade_peer_read_and_does_not_write() {
+    let s = setup().await;
+    s.idle_forwards().await;
+    let forwards = s.api.wire.forwards.load(Ordering::SeqCst);
+    s.api.wire.calls.lock().unwrap().clear();
+    let (release, hold) = std::sync::mpsc::channel();
+    let weak = Arc::downgrade(&s.api);
+    *s.api.wire.before_upgrade.lock().unwrap() = Some(Box::new(move || {
+        let api = weak.upgrade().unwrap();
+        *api.raw_gate.lock().unwrap() = Some(hold);
+        *api.raw_response.lock().unwrap() = Some(("/replicasets".into(), Vec::new()));
+    }));
+    let view = s.finish(&id(&s.start().await)).await;
+    assert_eq!(
+        view["failure"],
+        json!({"check":"orkaPeerValidation","result":"timedOut"})
+    );
+    assert!(
+        s.api.wire.calls.lock().unwrap().is_empty(),
+        "no bearer before validation"
+    );
+    s.idle_forwards().await;
+    assert_eq!(s.api.wire.forwards.load(Ordering::SeqCst), forwards + 1);
+    assert!(s.owner.history().unwrap().is_empty());
+    release.send(()).unwrap();
+}
+
+#[tokio::test]
+async fn send_names_the_forward_step_without_request_details() {
+    let s = setup().await;
+    assert!(s.owner.preflight(&s.target, &s.provider).await.can_send);
+    *s.api.forward_status.lock().unwrap() = Some(502);
+    let view = s.finish(&id(&s.start().await)).await;
+    assert_eq!(
+        view["failure"],
+        json!({"check":"orkaPortForward","result":"connectionFailed"})
+    );
+    assert!(view["acknowledged"].as_array().unwrap().is_empty());
+    assert!(view["pending"].is_null());
+    assert_eq!(s.api.wire.posts(), 0);
+    assert!(s.owner.history().unwrap().is_empty());
+}
+
+#[tokio::test]
 async fn replaced_installation_or_kubeconfig_blocks_before_post() {
     let s = setup().await;
     *s.api.replacement.lock().unwrap() = true;
@@ -1076,6 +1134,10 @@ async fn provider_readiness_and_name_are_rechecked_before_writes() {
     *s.api.wire.mode.lock().unwrap() = "unready";
     let view = s.finish(&id(&s.start().await)).await;
     assert_eq!(view["error"], "preflight", "{view}");
+    assert_eq!(
+        view["failure"],
+        json!({"check":"providers","result":"notReady"})
+    );
     assert_eq!(s.api.wire.posts(), 0);
     // The selected configured Provider was removed/renamed after Use.
     *s.api.wire.mode.lock().unwrap() = "paged";
@@ -1090,6 +1152,10 @@ async fn missing_builtin_blocks_before_post() {
     let view = s.finish(&id(&s.start().await)).await;
     assert_eq!(view["state"], "unknown");
     assert_eq!(view["stage"], "preflight");
+    assert_eq!(
+        view["failure"],
+        json!({"check":"tools","result":"notFound"})
+    );
     assert_eq!(s.api.wire.posts(), 0);
 }
 
@@ -1240,6 +1306,33 @@ async fn send_start_future_is_send_for_desktop_dispatch() {
 }
 
 #[tokio::test]
+async fn a_send_to_the_place_in_use_keeps_its_place_when_use_mints_new_ids() {
+    let s = setup().await;
+    let started = s.start().await;
+    let done = s.finish(&id(&started)).await;
+    assert_eq!(done["providerId"], s.provider.as_str());
+    s.idle_forwards().await;
+    // Check access again: the same place and AI connection, under freshly minted ids.
+    let again = serde_json::to_value(s.session.use_target(&s.target, None).await).unwrap();
+    let provider = again["providers"][0]["id"].as_str().unwrap().to_string();
+    assert_ne!(provider, s.provider);
+    let view = s.view(Some(&id(&started)));
+    assert_eq!(view["targetId"], s.target.as_str());
+    assert_eq!(view["providerId"], provider.as_str());
+    let document = serde_json::to_value(s.owner.status_document(DocumentId::SAMPLE)).unwrap();
+    assert_eq!(document["view"]["providerId"], provider.as_str());
+    // Another place in use is another place: the Send keeps the ids it was made with.
+    s.session
+        .forget(&s.session.places().places[0].key)
+        .await
+        .unwrap();
+    assert_eq!(
+        s.view(Some(&id(&started)))["providerId"],
+        s.provider.as_str()
+    );
+}
+
+#[tokio::test]
 async fn reload_during_send_keeps_its_frozen_target_and_requires_use_again() {
     let s = setup().await;
     // Reload invalidates selection, but cannot start a second configuration read
@@ -1272,8 +1365,9 @@ async fn reload_immediately_after_running_admission_keeps_its_access() {
     assert_eq!(done["report"]["verdict"], "passed", "{done}");
     assert_eq!(s.agent_posts().len(), 1);
     s.idle_forwards().await;
+    // An unchanged reload keeps the place in use, so the next Send is admitted too.
     let next = s.start().await;
-    assert_eq!(s.finish(&id(&next)).await["error"], "access");
+    assert_eq!(s.finish(&id(&next)).await["error"], Value::Null);
     assert_eq!(s.agent_posts().len(), 1);
 }
 
@@ -1317,8 +1411,8 @@ async fn admission_does_not_wait_for_discovery_lock() {
     assert_eq!(s.view(None)["state"], "running");
     release.send(()).unwrap();
     assert!(discovery.await.unwrap());
-    // Rediscovery cleared the earlier Use, so this attempt never reaches a write.
+    // Browsing does not retire the place in use: the admitted attempt completes.
     let view = s.finish(&id(&first)).await;
-    assert_eq!(view["error"], "access");
-    assert_eq!(s.api.wire.posts(), 0);
+    assert_eq!(view["error"], Value::Null, "{view}");
+    assert_eq!(view["report"]["verdict"], "passed");
 }

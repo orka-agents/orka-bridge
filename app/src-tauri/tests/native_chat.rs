@@ -45,6 +45,11 @@ async fn two_turns_reuse_frozen_agent_and_session_and_drain_cursor_events() {
     );
     assert!(first.versions[0].turns[0].context_retained);
     assert_eq!(first.versions[0].turns[0].tools.len(), 2);
+    let started = first.versions[0].turns[0].started_at;
+    assert!(started > 0);
+    assert!(first.versions[0].turns[0]
+        .finished_at
+        .is_some_and(|finished| finished >= started));
     chat.send(f.vm.clone(), f.folder.clone(), "Follow-up".into())
         .unwrap();
     let second = ready(&chat, id).await;
@@ -69,13 +74,14 @@ async fn two_turns_reuse_frozen_agent_and_session_and_drain_cursor_events() {
 
 #[tokio::test]
 async fn unsupported_local_tool_preflight_preserves_context_and_removal_restores_chat() {
-    for (kind, name) in [
-        ("builtin", "request_approval"),
-        ("tool", "request_approval"),
-        ("builtin", " request_approval "),
-        ("builtin", "reply_in_conversation"),
-        ("tool", "reply_in_conversation"),
-        ("builtin", " reply_in_conversation "),
+    for (kind, name, error) in [
+        ("builtin", "request_approval", "unsupportedTool"),
+        ("tool", "request_approval", "unsupportedTool"),
+        ("builtin", " request_approval ", "source"),
+        ("builtin", "reply_in_conversation", "unsupportedTool"),
+        ("tool", "reply_in_conversation", "unsupportedTool"),
+        ("builtin", " reply_in_conversation ", "source"),
+        ("builtin", "custom_authorized_tool", "source"),
     ] {
         let f = Fixture::new().await;
         let chat = owner();
@@ -93,10 +99,7 @@ async fn unsupported_local_tool_preflight_preserves_context_and_removal_restores
         chat.send(f.vm.clone(), f.folder.clone(), "Unsupported".into())
             .unwrap();
         let rejected = until(&chat, id, |s| !s.busy).await;
-        assert_eq!(
-            serde_json::to_value(rejected.error).unwrap(),
-            "unsupportedTool"
-        );
+        assert_eq!(serde_json::to_value(rejected.error).unwrap(), error);
         assert_eq!(rejected.state, ChatState::Ready);
         assert!(rejected.can_send);
         assert_eq!(rejected.versions.len(), 1);
@@ -137,6 +140,110 @@ async fn status_is_read_only_and_workers_outlive_callers() {
     }
     ready(&chat, id).await;
     assert_eq!(f.guest.lock().unwrap().posts("tasks").len(), 1);
+}
+
+#[tokio::test]
+async fn retirement_does_not_admit_chat_before_replacement_startup() {
+    let f = Fixture::new().await;
+    let chat = owner();
+    let id = f.folder.document_id();
+    f.vm.cancel().await.unwrap();
+    chat.retire_for_workspace_replacement();
+    assert_eq!(
+        chat.send(f.vm.clone(), f.folder.clone(), "Too early".into())
+            .unwrap_err(),
+        ChatError::Busy
+    );
+    let fresh = chat.status(id);
+    assert!(fresh.versions.is_empty() && fresh.error.is_none() && !fresh.busy);
+    assert!(f.guest.lock().unwrap().requests.is_empty());
+}
+
+#[tokio::test]
+async fn old_lease_cannot_authorize_or_release_replacement_chat() {
+    let f = Fixture::new().await;
+    let chat = owner();
+    let id = f.folder.document_id();
+    let old = f.vm.try_authoring().unwrap();
+    f.vm.cancel().await.unwrap();
+    chat.retire_for_workspace_replacement();
+    f.vm.start();
+    for _ in 0..500 {
+        if f.vm.status() == bridge_engine::local_vm::LocalVmStatus::Ready {
+            break;
+        }
+        tokio::task::yield_now().await;
+    }
+    assert!(!f.vm.authoring_current(&old));
+    chat.send(f.vm.clone(), f.folder.clone(), "New boot".into())
+        .unwrap();
+    drop(old);
+    assert!(f.vm.try_authoring().is_none());
+    let fresh = ready(&chat, id).await;
+    assert!(fresh.error.is_none());
+    assert_eq!(fresh.versions[0].turns[0].message, "New boot");
+    f.vm.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn active_workspace_retirement_drops_worker_without_guest_cleanup() {
+    let f = Fixture::new().await;
+    {
+        let mut guest = f.guest.lock().unwrap();
+        guest.phase = "Running".into();
+        guest.release = false;
+    }
+    let chat = owner();
+    let id = f.folder.document_id();
+    chat.send(f.vm.clone(), f.folder.clone(), "Old work".into())
+        .unwrap();
+    until(&chat, id, |s| {
+        !s.versions.is_empty() && s.versions[0].turns[0].tools.len() == 2
+    })
+    .await;
+    chat.retire_for_workspace_replacement();
+    for _ in 0..200 {
+        if f.vm.try_authoring().is_some() || f.guest.lock().unwrap().deletes() > 0 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    }
+    assert_eq!(f.guest.lock().unwrap().deletes(), 0);
+    assert!(
+        f.vm.try_authoring().is_some(),
+        "retired worker must release its lease"
+    );
+    assert!(chat.status(id).versions.is_empty());
+}
+
+#[tokio::test]
+async fn workspace_retirement_forgets_context_without_guest_cleanup() {
+    let f = Fixture::new().await;
+    let chat = owner();
+    let id = f.folder.document_id();
+    chat.send(f.vm.clone(), f.folder.clone(), "Old workspace".into())
+        .unwrap();
+    assert!(ready(&chat, id).await.versions[0].turns[0].context_retained);
+    let requests = f.guest.lock().unwrap().requests.len();
+    chat.retire_for_workspace_replacement();
+    let fresh = chat.status(id);
+    assert!(fresh.versions.is_empty() && fresh.can_send && !fresh.busy);
+    assert_eq!(f.guest.lock().unwrap().requests.len(), requests);
+    assert!(f.vm.try_authoring().is_some());
+    chat.send(f.vm.clone(), f.folder.clone(), "New workspace".into())
+        .unwrap();
+    let fresh = ready(&chat, id).await;
+    assert_eq!(fresh.versions.len(), 1);
+    assert_eq!(fresh.versions[0].turns.len(), 1);
+    assert_eq!(fresh.versions[0].turns[0].message, "New workspace");
+    let guest = f.guest.lock().unwrap();
+    assert_eq!(guest.posts("agents").len(), 2);
+    let tasks = guest.posts("tasks");
+    assert_ne!(
+        tasks[0]["spec"]["sessionRef"]["name"],
+        tasks[1]["spec"]["sessionRef"]["name"]
+    );
+    assert_eq!(guest.deletes(), 0);
 }
 
 // Rejecting invalid user input must occur before admission, capture or guest writes.
@@ -264,10 +371,12 @@ async fn acknowledged_stop_is_not_termination_and_notice_survives_follow_up() {
     let id = f.folder.document_id();
     chat.send(f.vm.clone(), f.folder.clone(), "Work".into())
         .unwrap();
-    until(&chat, id, |s| {
+    let running = until(&chat, id, |s| {
         !s.versions.is_empty() && s.versions[0].turns[0].tools.len() == 2
     })
     .await;
+    assert!(running.versions[0].turns[0].started_at > 0);
+    assert!(running.versions[0].turns[0].finished_at.is_none());
     chat.stop(f.vm.clone(), id).unwrap();
     until(&chat, id, |s| s.state == ChatState::StopRequested).await;
     assert!(!chat.status(id).can_send);
@@ -791,4 +900,117 @@ async fn valid_events_continue_beyond_sixteen_pages_without_reconnect() {
         .requests
         .iter()
         .any(|r| r.after == Some(17)));
+}
+
+// A turn keeps a bounded record of its Task's events, here and on a cluster alike: the first
+// observations up to the cap, none with an oversized name, and no stream absurdly far ahead.
+#[tokio::test]
+async fn a_long_event_stream_is_kept_within_bounds() {
+    use bridge_engine::chat::{MAX_EVENT_BACKLOG, MAX_TOOL_FIELD, MAX_TOOL_OBSERVATIONS};
+    let f = Fixture::new().await;
+    {
+        let mut g = f.guest.lock().unwrap();
+        g.event_total = MAX_TOOL_OBSERVATIONS as u64 + 50;
+        g.events_per_page = 1000;
+    }
+    let chat = owner();
+    let id = f.folder.document_id();
+    chat.send(f.vm.clone(), f.folder.clone(), "Busy task".into())
+        .unwrap();
+    let s = ready(&chat, id).await;
+    assert_eq!(s.versions[0].turns[0].tools.len(), MAX_TOOL_OBSERVATIONS);
+    assert!(s.versions[0].turns[0].answer.is_some());
+
+    {
+        let mut g = f.guest.lock().unwrap();
+        g.event_total = 3;
+        g.tool_name = Some("x".repeat(MAX_TOOL_FIELD + 1));
+    }
+    chat.new_conversation(id).unwrap();
+    chat.send(f.vm.clone(), f.folder.clone(), "Odd names".into())
+        .unwrap();
+    let s = ready(&chat, id).await;
+    assert!(s.versions.last().unwrap().turns[0].tools.is_empty());
+
+    {
+        let mut g = f.guest.lock().unwrap();
+        g.tool_name = None;
+        g.latest_seq = Some(MAX_EVENT_BACKLOG + 1);
+    }
+    chat.new_conversation(id).unwrap();
+    chat.send(f.vm.clone(), f.folder.clone(), "Absurd stream".into())
+        .unwrap();
+    // Refused before any of it is read: the Task is no longer observed, and Reconnect is offered.
+    let s = until(&chat, id, |s| !s.busy).await;
+    assert_eq!(s.error, Some(ChatError::Response));
+    assert_eq!(s.state, ChatState::ObservationLost);
+    assert!(s.versions.last().unwrap().turns[0].tools.is_empty());
+}
+
+// The Navigator reuses the chat path under its own names, with Bridge's instructions and no tools.
+#[tokio::test]
+async fn navigator_turns_use_navigator_names_and_keep_one_agent_and_session() {
+    let f = Fixture::new().await;
+    let chat = owner();
+    let id = bridge_engine::navigator::CONVERSATION;
+    chat.send_navigator(
+        f.vm.clone(),
+        "- web-reader: Answers from a page".into(),
+        "What is a Task?".into(),
+    )
+    .unwrap();
+    ready(&chat, id).await;
+    assert!(chat.thinks_with().is_some());
+    // A newly saved agent does not restart the conversation's Session: the next message
+    // carries the current list, and the turn still shows only what the person wrote.
+    chat.send_navigator(
+        f.vm.clone(),
+        "- web-reader\n- inbox-digest".into(),
+        "And a Session?".into(),
+    )
+    .unwrap();
+    let second = ready(&chat, id).await;
+    assert_eq!(second.versions.len(), 1);
+    assert_eq!(second.versions[0].turns.len(), 2);
+    assert_eq!(second.versions[0].turns[1].message, "And a Session?");
+    assert!(second.versions[0].turns[1].context_retained);
+    let g = f.guest.lock().unwrap();
+    let agents = g.posts("agents");
+    assert_eq!(agents.len(), 1);
+    let name = agents[0]["name"].as_str().unwrap();
+    assert!(name.starts_with("bridge-nav-agent-"), "{name}");
+    assert_eq!(agents[0]["spec"]["tools"], serde_json::json!([]));
+    let prompt = agents[0]["spec"]["systemPrompt"]["inline"]
+        .as_str()
+        .unwrap();
+    assert!(prompt.contains("navigator-card"));
+    assert!(prompt.contains("- web-reader: Answers from a page"));
+    assert!(!prompt.contains("inbox-digest"));
+    let tasks = g.posts("tasks");
+    assert_eq!(tasks.len(), 2);
+    assert_eq!(tasks[0]["spec"]["prompt"], "What is a Task?");
+    assert_eq!(
+        tasks[1]["spec"]["prompt"],
+        bridge_engine::navigator::with_saved_agents(
+            "- web-reader\n- inbox-digest",
+            "And a Session?"
+        )
+    );
+    for task in &tasks {
+        assert!(task["name"]
+            .as_str()
+            .unwrap()
+            .starts_with("bridge-nav-task-"));
+        assert_eq!(task["spec"]["agentRef"]["name"], name);
+        assert!(task["spec"]["sessionRef"]["name"]
+            .as_str()
+            .unwrap()
+            .starts_with("bridge-nav-"));
+    }
+    assert_eq!(
+        tasks[0]["spec"]["sessionRef"]["name"],
+        tasks[1]["spec"]["sessionRef"]["name"]
+    );
+    // A document conversation owner never sees the Navigator's conversation.
+    assert!(owner().status(id).versions.is_empty());
 }

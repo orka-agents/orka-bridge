@@ -24,7 +24,7 @@ use tokio::sync::watch;
 
 #[path = "workspace_upgrade_retry.rs"]
 mod retry;
-const STORE: &str = "workspace-upgrades-v1";
+pub(crate) const STORE: &str = "workspace-upgrades-v1";
 type MetadataFiles<'a> = [(&'static str, &'a Option<Vec<u8>>); 2];
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -116,6 +116,20 @@ pub struct UpgradeStatusDto {
     pub repeated: bool,
     pub can_replace: bool,
     pub can_restore: bool,
+    pub can_cancel: bool,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum UpgradeCancelOutcome {
+    Requested,
+    Completed,
+    NotCancellable,
+}
+#[derive(Debug, Serialize)]
+#[serde(tag = "outcome", rename_all = "camelCase")]
+pub enum UpgradeActionReply {
+    Completed { status: UpgradeStatusDto },
+    Cancelled { status: UpgradeStatusDto },
 }
 impl UpgradeStatusDto {
     pub(crate) fn none() -> Self {
@@ -133,6 +147,7 @@ impl UpgradeStatusDto {
             repeated: false,
             can_replace: false,
             can_restore: false,
+            can_cancel: false,
         }
     }
     pub(crate) fn conflict(error: Option<&'static str>) -> Self {
@@ -150,7 +165,7 @@ pub(crate) fn classify_error(error: &RuntimeError) -> Option<&'static str> {
         RuntimeError::StopUnconfirmed(_) => "stopUnconfirmed",
         RuntimeError::Io(e) if e.kind() == std::io::ErrorKind::StorageFull => "noSpace",
         RuntimeError::Image(ImageError::NoSpace) => "noSpace",
-        RuntimeError::Image(ImageError::Integrity) => "integrity",
+        RuntimeError::Image(ImageError::Integrity | ImageError::StillDamaged) => "integrity",
         RuntimeError::Image(
             ImageError::WorkspaceUpdateRequired | ImageError::WorkspaceVersionUnsupported,
         ) => "unsupported",
@@ -171,18 +186,17 @@ fn eligible_status(
         return Ok(UpgradeStatusDto::none());
     };
     let root = local.join("local-vm-v1");
-    if !root.try_exists()? {
+    if !root.try_exists()? || never_booted(&root)? {
         return Ok(UpgradeStatusDto::none());
     }
-    let journal = match Journal::open(&root) {
-        Ok(journal) => journal,
-        Err(RuntimeError::Busy) => return Err(RuntimeError::Busy),
-        Err(_) => return Ok(UpgradeStatusDto::none()),
-    };
+    let journal = Journal::open(&root)?;
     let (_source_binding, source_releases, _target_binding, target_release) =
         match source.upgrade_eligibility(&journal) {
             Ok(eligibility) => eligibility,
-            Err(_) => return Ok(UpgradeStatusDto::none()),
+            Err(RuntimeError::Image(ImageError::WorkspaceVersionUnsupported)) => {
+                return Ok(UpgradeStatusDto::none());
+            }
+            Err(error) => return Err(error),
         };
     let retained_allocated_bytes = allocated(&root, Some(&journal), true)?;
     let metadata = SetupStore::new(Some(data.to_owned()))
@@ -200,6 +214,16 @@ fn eligible_status(
         can_replace: true,
         ..UpgradeStatusDto::none()
     })
+}
+/// A first install that never finished is not a workspace to update: no guest ever booted it, so
+/// it holds nothing to keep, and the launch starts it again from scratch. Before its first record
+/// it has no installation at all. A record that cannot be read is left to the update checks.
+fn never_booted(root: &Path) -> Result<bool, RuntimeError> {
+    let Some(bytes) = read_bytes(&root.join("record.json"), 32768)? else {
+        return Ok(true);
+    };
+    Ok(serde_json::from_slice::<InstallationRecord>(&bytes)
+        .is_ok_and(|record| record.phase != StatePhase::Consumed))
 }
 fn saved_credential_label(
     model: Option<&[u8]>,
@@ -841,6 +865,7 @@ impl WorkspaceUpgrade {
                     | UpgradeStatus::Consumed
                     | UpgradeStatus::Restoring
             ),
+            can_cancel: false,
         })
     }
     /// No transaction yet. Offer replace only when the native-selected target
@@ -1032,6 +1057,8 @@ impl WorkspaceUpgrade {
         space: impl FnOnce(&Dir) -> Result<u64, ImageError>,
     ) -> Result<UpgradeStatus, RuntimeError> {
         cancelled(closed)?;
+        // An unfinished fresh workspace owns local-vm-v1's name until it settles.
+        crate::workspace_fresh::admit(&self.local)?;
         let previous = self.read_intent()?;
         if let Some(intent) = &previous {
             if intent.phase != Phase::Restored
@@ -1266,6 +1293,7 @@ impl WorkspaceUpgrade {
         transaction: Uuid,
         point: impl Fn(&str) -> Result<(), RuntimeError>,
     ) -> Result<UpgradeStatus, RuntimeError> {
+        crate::workspace_fresh::admit(&self.local)?;
         self.reconcile_removed()?;
         let mut intent = self.read_intent()?.ok_or(RuntimeError::RetainedState)?;
         if intent.transaction != transaction || intent.phase == Phase::Restored {
@@ -1429,6 +1457,7 @@ pub(crate) fn validate_transaction(
     if transaction.is_nil() || !local.join(STORE).try_exists()? {
         return Err(RuntimeError::RetainedState);
     }
+    crate::workspace_fresh::admit(local)?;
     let owner = WorkspaceUpgrade::open(data, local)?;
     let intent = owner
         .read_intent()?
@@ -1458,7 +1487,17 @@ pub(crate) fn validate_transaction(
     }
     Ok(UpgradeStatus::SourceRetained)
 }
+/// Whether a workspace update has recorded a transaction. Its records name the workspace in
+/// `local-vm-v1`, so a fresh workspace must not replace that directory while they exist.
+pub(crate) fn has_transaction(data: &Path, local: &Path) -> Result<bool, RuntimeError> {
+    if !local.join(STORE).try_exists()? {
+        return Ok(false);
+    }
+    let owner = WorkspaceUpgrade::open(data, local)?;
+    Ok(!owner.intents()?.is_empty())
+}
 pub(crate) fn validate_new_replacement(data: &Path, local: &Path) -> Result<(), RuntimeError> {
+    crate::workspace_fresh::admit(local)?;
     if !local.join(STORE).try_exists()? {
         return Ok(());
     }
@@ -1472,32 +1511,33 @@ pub(crate) fn validate_new_replacement(data: &Path, local: &Path) -> Result<(), 
         Err(RuntimeError::RetainedState)
     }
 }
-/// Read-only status for the renderer. Never creates the upgrade store as a
-/// side effect of polling: the overwhelmingly common "never replaced" case
-/// takes the same fast, non-mutating path as ordinary admission.
+/// Explicit owner query; preserves typed failures instead of substituting a snapshot.
+pub(crate) fn query_upgrade_status(
+    data: &Path,
+    local: &Path,
+    source: Option<&ImageSource>,
+) -> Result<UpgradeStatusDto, RuntimeError> {
+    if !local.join(STORE).try_exists()? {
+        eligible_status(data, local, source)
+    } else {
+        WorkspaceUpgrade::open(data, local)?.status_dto_fallible(source)
+    }
+}
+/// Owner-backed DTO adapter for native callers needing in-band Busy/error status.
+/// This can acquire filesystem ownership and reconcile metadata; periodic
+/// renderer polling uses LocalVm's cached projection instead.
 pub(crate) fn upgrade_status(
     data: &Path,
     local: &Path,
     source: Option<&ImageSource>,
 ) -> UpgradeStatusDto {
-    match local.join(STORE).try_exists() {
-        Ok(false) => match eligible_status(data, local, source) {
-            Ok(dto) => dto,
-            Err(RuntimeError::Busy) => UpgradeStatusDto {
-                busy: true,
-                ..UpgradeStatusDto::none()
-            },
-            Err(error) => UpgradeStatusDto::conflict(classify_error(&error)),
+    match query_upgrade_status(data, local, source) {
+        Ok(dto) => dto,
+        Err(RuntimeError::Busy) => UpgradeStatusDto {
+            busy: true,
+            ..UpgradeStatusDto::none()
         },
-        Ok(true) => match WorkspaceUpgrade::open(data, local) {
-            Ok(owner) => owner.status_dto(source),
-            Err(RuntimeError::Busy) => UpgradeStatusDto {
-                busy: true,
-                ..UpgradeStatusDto::none()
-            },
-            Err(error) => UpgradeStatusDto::conflict(classify_error(&error)),
-        },
-        Err(error) => UpgradeStatusDto::conflict(classify_error(&RuntimeError::Io(error))),
+        Err(error) => UpgradeStatusDto::conflict(classify_error(&error)),
     }
 }
 /// Status-aware gate, called on every ordinary VM launch attempt, not only at
@@ -1515,6 +1555,7 @@ pub(crate) fn admit_prepared(
     }
     journal.verify_state()?;
     let local = root.parent().ok_or(RuntimeError::RetainedState)?;
+    crate::workspace_fresh::admit(local)?;
     if !local.join(STORE).try_exists()? {
         return Ok(());
     }
@@ -1526,6 +1567,8 @@ pub(crate) fn admit_prepared(
 }
 pub(crate) fn admit(data: &Path, root: &Path) -> Result<(), RuntimeError> {
     let local = root.parent().ok_or(RuntimeError::RetainedState)?;
+    // An unfinished fresh workspace must settle before any workspace is opened or created.
+    crate::workspace_fresh::admit(local)?;
     if !local.join(STORE).try_exists()? {
         return Ok(());
     }

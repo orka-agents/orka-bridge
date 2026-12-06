@@ -15,7 +15,7 @@ function native(failure?: WorkspaceFailure, raw = 'PRIVATE native diagnostic') {
   const ipc = vi.fn((command: string) => {
     if (command === 'setup_status') return status();
     if (command === 'setup_select_local') { localVm = 'starting'; return status(); }
-    if (command === 'setup_open_help') return null;
+    if (command === 'setup_open_help' || command === 'quit_bridge') return null;
     if (command === 'setup_connect_model') throw { kind: 'modelConnect' };
     if (command === 'setup_example') return { agent: '---\nname: web-reader\n---\nRead a page.', tests: 'A check.' };
     throw Error('Unsupported fake command');
@@ -30,14 +30,15 @@ test.each([
   ['permission', 'does not have permission', 'workspace'],
   ['noSpace', "isn't enough free space", 'workspace'],
   ['integrity', "couldn't be verified", 'workspace'],
+  ['stillDamaged', 'was damaged too', undefined],
   ['inUse', 'still in use', 'workspace'],
   ['network', "couldn't be downloaded", undefined],
   ['preparation', "couldn't be prepared", undefined],
   ['guestConnection', "didn't finish starting", undefined],
   ['services', "services couldn't start", undefined],
-  ['unknown', "Your workspace didn't start. Your agents are safe.", undefined],
+  ['unknown', "Your workspace didn't start. Bridge couldn't tell why.", undefined],
 ] as const)('finite %s cause offers recovery and a way out', async (cause, summary, topic) => {
-  const { ipc } = native({ cause, operation: cause === 'network' ? 'download' : 'start', codes: [] });
+  const { ipc } = native({ cause, operation: cause === 'network' || cause === 'stillDamaged' ? 'download' : 'start', codes: [] });
   const user = userEvent.setup(); render(<App />); await openLocalSetup();
   const alert = await screen.findByRole('alert');
   expect(alert.textContent).toContain(summary);
@@ -79,10 +80,27 @@ test('copy includes only native finite metadata, ignoring misleading raw diagnos
   expect(copy.mock.calls[0][0]).not.toMatch(/NoSpace|4294967296|Bearer|PRIVATE|private|Users/);
 });
 
+test('copy adds the build, system and bundled-file facts native reports, and the true stage', async () => {
+  const { ipc } = native({ cause: 'unknown', operation: 'begin', codes: [3] }, 'Starting the local VM failed: The system cannot find the path specified. (os error 3)');
+  const original = ipc.getMockImplementation()!;
+  const facts = { appVersion: '0.4.2', buildCommit: '0123456789ab', os: 'windows', osVersion: '10.0.26100', bundle: 'incomplete' };
+  ipc.mockImplementation(command => (command === 'setup_help_facts' ? facts : original(command)) as ReturnType<typeof original>);
+  const user = userEvent.setup(); const copy = vi.spyOn(navigator.clipboard, 'writeText').mockResolvedValue(); render(<App />); await openLocalSetup();
+  const alert = await screen.findByRole('alert');
+  expect(alert.textContent).not.toContain('os error');
+  expect(alert.textContent).not.toContain('Start a fresh workspace');
+  await user.click(within(alert).getByRole('button', { name: 'Copy details for help' }));
+  expect(copy.mock.calls[0][0].split('\n')).toEqual(['Bridge workspace setup', 'Operation: Getting ready to start', 'Category: unknown', 'OS code: 3',
+    'Bridge version: 0.4.2 (build 0123456789ab)', 'System: Windows 10.0.26100', 'Bundled files: incomplete', 'Private diagnostic text is not included.']);
+  await user.click(within(alert).getByRole('button', { name: 'Show details' }));
+  expect(within(alert).getByText('Stage: Getting ready to start')).toBeTruthy();
+  expect(within(alert).getByText(/os error 3/).tagName).toBe('PRE');
+});
+
 test('raw text can neither classify the error nor supply copied OS codes', async () => {
   native(undefined, 'virtualizationDisabled NoSpace code: 5 startupStopFailed');
   const user = userEvent.setup(); const copy = vi.spyOn(navigator.clipboard, 'writeText').mockResolvedValue(); render(<App />); await openLocalSetup();
-  expect((await screen.findByRole('alert')).textContent).toContain("Your workspace didn't start. Your agents are safe.");
+  expect((await screen.findByRole('alert')).textContent).toContain("Your workspace didn't start. Bridge couldn't tell why.");
   await user.click(screen.getByRole('button', { name: 'Copy details for help' }));
   expect(copy.mock.calls[0][0]).not.toContain('code: 5');
 });
@@ -105,6 +123,26 @@ test.each(['insufficientMemory', 'virtualizationDisabled', 'hypervisorUnavailabl
   await user.click(screen.getByRole('button', { name: 'Copy details for help' }));
   expect(copy.mock.calls[0][0]).toContain(`Category: ${preflightFailure}`);
   expect(copy.mock.calls[0][0]).not.toContain('SECRET');
+});
+
+test('first-time forced-stop recovery offers Quit without an unsafe retry', async () => {
+  const { ipc } = native({ cause: 'forcedStop', operation: 'stop', codes: [] });
+  const user = userEvent.setup(); render(<App />); await openLocalSetup();
+  const alert = await screen.findByRole('alert');
+  expect(alert.textContent).toContain('Changes that had not reached disk may be lost.');
+  expect(within(alert).queryByRole('button', { name: 'Try again' })).toBeNull();
+  await user.dblClick(within(alert).getByRole('button', { name: 'Quit Bridge' }));
+  expect(ipc.mock.calls.filter(([command]) => command === 'quit_bridge')).toHaveLength(1);
+});
+
+test('forced-stop Quit failure is recoverable without exposing native text', async () => {
+  const ipc = vi.fn(() => Promise.reject(Error('PRIVATE quit failure'))); mockIPC(ipc);
+  const user = userEvent.setup();
+  render(<Recovery failure={{ cause: 'forcedStop', operation: 'stop', codes: [] }} disabled={false} onRetry={() => {}} />);
+  await user.click(screen.getByRole('button', { name: 'Quit Bridge' }));
+  expect(await screen.findByText("Couldn't quit Bridge. Use Quit Bridge from the Bridge icon in the tray or menu bar.")).toBeTruthy();
+  expect(screen.getByRole('button', { name: 'Quit Bridge' }).matches(':disabled')).toBe(false);
+  expect(screen.queryByText(/PRIVATE/)).toBeNull();
 });
 
 test('typed unconfirmed stop cannot admit a second workspace', async () => {
@@ -149,10 +187,29 @@ test('AI failure marks its setup step and every shell status without losing the 
   const user = userEvent.setup(); render(<App />); await openLocalSetup();
   await user.click(await screen.findByRole('button', { name: 'Connect the AI' }));
   await waitFor(() => expect(screen.getByRole('alert').textContent).toContain('Bridge could not confirm the AI connection'));
-  expect(screen.getByText("Couldn't start").closest('li')?.className).toBe('step-failed');
+  // The step waits on the creator; what failed is said in the AI card beside the steps.
+  const row = screen.getByText('Connect the AI', { selector: 'li b' }).closest('li')!;
+  expect(row.className).toBe('step-current');
+  expect(within(row).getByText('Needs you')).toBeTruthy();
+  expect(screen.getByRole('heading', { name: "The AI couldn't connect" }).closest('.setup-side')).toBeTruthy();
   expect(within(screen.getByRole('navigation')).getByText('Setting up, step 3 of 4')).toBeTruthy();
   expect(screen.getByRole('contentinfo').textContent).toContain('AI not connected');
-  expect(document.querySelector('.host-chip')?.getAttribute('title')).toBe('The workspace is ready on this computer.');
+  expect(document.querySelector('.host-chip')?.getAttribute('data-tip')).toBe('The workspace is ready on this computer.');
   expect(document.querySelector('.host-chip .live-dot')?.className).toContain('ready');
   expect(screen.getByRole('alert').textContent).toContain('Your workspace and agent files are kept');
+});
+
+test('a missing or incomplete VM engine names the fix, keeps the OS text in details and offers nothing destructive', async () => {
+  native({ cause: 'engineMissing', operation: 'begin', codes: [3] }, 'Starting the local VM failed: The VM engine beside Bridge is missing or incomplete: The system cannot find the path specified. (os error 3)');
+  const user = userEvent.setup(); render(<App />); await openLocalSetup();
+  const alert = await screen.findByRole('alert');
+  expect(alert.textContent).toContain('missing or incomplete in the folder Bridge was opened from.');
+  expect(alert.textContent).toContain('Extract the whole download again, then open Bridge from the extracted folder.');
+  expect(alert.textContent).toContain('Nothing on this computer was changed. Your agent files are kept.');
+  expect(alert.textContent).not.toContain('os error');
+  const names = within(alert).getAllByRole('button').map(button => button.textContent);
+  expect(names).toEqual(['Try again', 'Copy details for help', 'Show details', 'Use a cluster you already have instead']);
+  expect(within(alert).queryByText(/fresh workspace/i)).toBeNull();
+  await user.click(within(alert).getByRole('button', { name: 'Show details' }));
+  expect(within(alert).getByText(/\(os error 3\)$/).tagName).toBe('PRE');
 });

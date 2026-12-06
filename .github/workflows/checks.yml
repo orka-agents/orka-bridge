@@ -9,7 +9,9 @@ permissions:
 
 concurrency:
   group: app-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  # Main publishes the shared Rust caches; let it finish while superseded PR
+  # and branch runs still stop promptly.
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
   shared-cluster-rbac:
@@ -57,10 +59,12 @@ jobs:
           - os: windows-2022
             artifact: windows-release-checks
             suite: release-checks
+            timeout: 45
             rust-cache: app-windows-2022-release-rust-1.98.1
           - os: windows-2022
             artifact: windows-x64
             suite: bundle
+            timeout: 45
             rust-cache: app-windows-2022-bundle-rust-1.98.1
           # Keep cold Mac debug/helper checks separate from release checks too.
           - os: macos-15
@@ -104,19 +108,22 @@ jobs:
             rust-cache: app-macos-15-model-fixtures-rust-1.98.1
             rust-cache-legacy: app-macos-15-fixtures-rust-1.98.1
             rust-cache-restore: app-macos-15-bundle-rust-1.98.1
-          # Each GUI theme has its own existing 30m job budget.
+          # Cold bundle builds and their native walks need the longer budget;
+          # all other rows keep the 30-minute default below.
           - os: macos-15
             artifact: macos-arm64-light
             suite: bundle
             theme: light
+            timeout: 45
             rust-cache: app-macos-15-bundle-rust-1.98.1
           - os: macos-15
             artifact: macos-arm64-dark
             suite: bundle
             theme: dark
+            timeout: 45
             rust-cache: app-macos-15-bundle-rust-1.98.1
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
+    timeout-minutes: ${{ matrix.timeout || 30 }}
     defaults:
       run:
         shell: bash
@@ -142,13 +149,19 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             app/src-tauri/target
-          key: ${{ matrix.rust-cache }}-${{ hashFiles('app/src-tauri/Cargo.lock', 'app/src-tauri/Cargo.toml') }}
+          # Rotate away from existing PR-scoped caches so they cannot shadow
+          # the default branch's newly owned entries on old pull requests.
+          key: ${{ matrix.rust-cache }}-shared-v2-${{ hashFiles('app/src-tauri/Cargo.lock', 'app/src-tauri/Cargo.toml') }}
           restore-keys: |
-            ${{ matrix.rust-cache }}-
-            ${{ matrix.rust-cache-legacy || matrix.rust-cache }}-
-            ${{ matrix.rust-cache-restore || matrix.rust-cache }}-
-            app-${{ matrix.os }}-rust-1.98.1-${{ hashFiles('app/src-tauri/Cargo.lock', 'app/src-tauri/Cargo.toml') }}
-            app-${{ matrix.os }}-rust-1.98.1-
+            ${{ matrix.rust-cache }}-shared-v2-
+            ${{ matrix.rust-cache-legacy || matrix.rust-cache }}-shared-v2-
+            ${{ matrix.rust-cache-restore || matrix.rust-cache }}-shared-v2-
+      # A Cargo/package version change misses the exact cache key and restores
+      # older target output. Tauri leaves versioned installers and bundles in
+      # place, which can both exhaust the runner and make "one installer" fail.
+      - name: Remove stale Tauri bundles after cache fallback
+        if: steps.rust-cache.outputs.cache-hit != 'true'
+        run: rm -rf src-tauri/target/debug/bundle src-tauri/target/release/bundle
       - run: npm ci
       - run: npm run build
       - name: Clean Intel Mac shell resource check
@@ -157,12 +170,43 @@ jobs:
           test ! -e src-tauri/gen/apple-helper/BridgeVM
           rustup target add x86_64-apple-darwin --toolchain 1.98.1
           cargo +1.98.1 check --manifest-path src-tauri/Cargo.toml --locked --target x86_64-apple-darwin --features custom-protocol
-      - name: Apple helper build and tests
+      - name: Apple helper and app open tests
         if: runner.os == 'macOS' && matrix.suite == 'debug-checks'
         run: |
           bash ../scripts/build-vm-helper-macos.sh
           bash ../scripts/test-vm-helper-macos.sh
+          bash ../scripts/test-app-opens-macos.sh
           cargo +1.98.1 test --manifest-path ../runtime/Cargo.toml --locked -p bridge-runtime-protocol --test runtime_core --test windows_backend --test agents
+      - name: Reclaim temporary Mac cross-target build space
+        if: runner.os == 'macOS' && matrix.suite == 'debug-checks'
+        run: |
+          # The Intel resource check and runtime protocol tests will not run again in this job.
+          # Keep them from exhausting the disk before the app's large, parallel unit suite.
+          du -sh src-tauri/target/x86_64-apple-darwin ../runtime/target 2>/dev/null || true
+          rm -rf src-tauri/target/x86_64-apple-darwin ../runtime/target
+      - name: Build opt-in physical Mac shutdown driver (no VM)
+        if: runner.os == 'macOS' && matrix.suite == 'release-checks'
+        run: |
+          cargo +1.98.1 test --release --manifest-path src-tauri/Cargo.toml --locked --test native_vm_shutdown --features custom-protocol --no-run --message-format=json > native-vm-build.jsonl
+          python3 - <<'PY'
+          import json, pathlib, shutil
+          rows = [json.loads(line) for line in pathlib.Path('native-vm-build.jsonl').read_text().splitlines()]
+          binary, = [r['executable'] for r in rows if r.get('reason') == 'compiler-artifact' and r.get('target', {}).get('name') == 'native_vm_shutdown' and r.get('executable')]
+          root = pathlib.Path('native-vm-driver')
+          (root / 'resources/native').mkdir(parents=True)
+          shutil.copy2(binary, root / 'native-vm-shutdown')
+          shutil.copy2('src-tauri/gen/apple-helper/BridgeVM', root / 'resources/native/BridgeVM')
+          PY
+          git rev-parse HEAD > native-vm-driver/head.txt
+          tar -czf native-vm-shutdown-driver.tar.gz.tmp -C native-vm-driver .
+          mv native-vm-shutdown-driver.tar.gz.tmp native-vm-shutdown-driver.tar.gz
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always() && runner.os == 'macOS' && matrix.suite == 'release-checks'
+        with:
+          name: mac-native-shutdown-driver
+          path: app/native-vm-shutdown-driver.tar.gz
+          retention-days: 3
+          if-no-files-found: error
       - name: Mac deferred termination (no VM or host logout)
         if: runner.os == 'macOS' && matrix.suite == 'debug-checks'
         run: cargo +1.98.1 test --manifest-path src-tauri/Cargo.toml --locked --test native_termination --features custom-protocol
@@ -185,7 +229,7 @@ jobs:
           cargo +1.98.1 clippy --release --manifest-path src-tauri/Cargo.toml --locked --all-targets --features custom-protocol -- -D warnings
       # Keep successful compilation/tests even if the later desktop walk fails.
       - name: Preserve verified Rust cache
-        if: (matrix.suite == 'debug-checks' || matrix.suite == 'release-checks') && steps.rust-cache.outputs.cache-hit != 'true'
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && (matrix.suite == 'debug-checks' || matrix.suite == 'release-checks') && steps.rust-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: |
@@ -202,11 +246,37 @@ jobs:
           cp public/licenses/*.txt windows-artifact/licenses/
           for notice in public/licenses/*.txt; do cmp "$notice" "windows-artifact/licenses/${notice##*/}"; done
           # Embedded frontend, but debug-only local-image integration remains enabled.
+          # Beside the release build, so both use the one VM engine in native/qemu.
           npm run tauri -- build --debug --features custom-protocol --no-bundle -- --locked
-          mkdir -p windows-artifact/development/licenses
-          cp src-tauri/target/debug/orka-bridge.exe windows-artifact/development/
-          cp public/licenses/*.txt windows-artifact/development/licenses/
-          for notice in public/licenses/*.txt; do cmp "$notice" "windows-artifact/development/licenses/${notice##*/}"; done
+          cp src-tauri/target/debug/orka-bridge.exe windows-artifact/orka-bridge-development.exe
+      - name: Windows VM engine beside the executables
+        if: runner.os == 'Windows' && matrix.suite == 'bundle'
+        timeout-minutes: 5
+        shell: pwsh
+        env:
+          # The unchanged engine shipped in a published release, read anonymously and pinned by
+          # digest. Its runtime manifest must match runtime_manifest_pin in local_vm_native.rs.
+          ENGINE_RELEASE_URL: https://github.com/orka-agents/orka-bridge/releases/download/v0.1.4/bridge-windows-x64.zip
+          ENGINE_RELEASE_BYTES: '58110067'
+          ENGINE_RELEASE_SHA256: 8de673801d589351533960b6f1ac7fe1d87b8140f04ab6e6f2d9b4e53cf4dc48
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $zip = Join-Path $env:RUNNER_TEMP "engine-$([Guid]::NewGuid().ToString('N')).zip"
+          Invoke-WebRequest -Uri $env:ENGINE_RELEASE_URL -OutFile $zip
+          if ((Get-Item $zip).Length -ne [long]$env:ENGINE_RELEASE_BYTES -or (Get-FileHash $zip -Algorithm SHA256).Hash.ToLowerInvariant() -ne $env:ENGINE_RELEASE_SHA256) { throw 'Engine release differs from its pin' }
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          $artifact = (Resolve-Path windows-artifact).Path
+          $archive = [IO.Compression.ZipFile]::OpenRead($zip)
+          try {
+            foreach ($entry in $archive.Entries) {
+              if (!($entry.FullName.StartsWith('native/qemu/') -or $entry.FullName -eq 'QEMU-SOURCE.txt') -or $entry.FullName.EndsWith('/')) { continue }
+              $target = [IO.Path]::GetFullPath((Join-Path $artifact $entry.FullName))
+              if (!$target.StartsWith($artifact + [IO.Path]::DirectorySeparatorChar)) { throw "Unsafe engine path: $($entry.FullName)" }
+              [void][IO.Directory]::CreateDirectory((Split-Path $target))
+              [IO.Compression.ZipFileExtensions]::ExtractToFile($entry, $target)
+            }
+          } finally { $archive.Dispose() }
+          & ../scripts/verify-windows-engine.ps1 -Artifact windows-artifact -Native src-tauri/src/local_vm_native.rs -Inputs ../runtime/windows/runtime-inputs.json
       - name: Windows integrated debug lifecycle walk (no VM)
         if: runner.os == 'Windows' && matrix.suite == 'bundle'
         timeout-minutes: 5
@@ -218,11 +288,18 @@ jobs:
           # Must precede any fixture walk: use the fresh hosted-CI known-folder profile.
           New-Item -ItemType Directory -Force windows-artifact/native-lifecycle | Out-Null
           git rev-parse HEAD | Set-Content windows-artifact/native-lifecycle/head.txt
-          & ../scripts/native-lifecycle-windows.ps1 -Executable src-tauri/target/debug/orka-bridge.exe -Output windows-artifact/native-lifecycle
+          # Loopback cluster fixture: the walk uses it only to leave the guided first run, then forgets it.
+          $env:BRIDGE_WALK_KUBECONFIG = Join-Path $env:RUNNER_TEMP 'lifecycle-kubeconfig.json'
+          $fixture = Start-Process python -ArgumentList @('../scripts/cluster-card-fixture.py', $env:BRIDGE_WALK_KUBECONFIG) -NoNewWindow -PassThru
+          try {
+            for ($i = 0; $i -lt 50 -and !((Test-Path $env:BRIDGE_WALK_KUBECONFIG) -and (Get-Item $env:BRIDGE_WALK_KUBECONFIG).Length); $i++) { Start-Sleep -Milliseconds 100 }
+            if (!((Test-Path $env:BRIDGE_WALK_KUBECONFIG) -and (Get-Item $env:BRIDGE_WALK_KUBECONFIG).Length)) { throw 'Cluster fixture did not start' }
+            & ../scripts/native-lifecycle-windows.ps1 -Executable src-tauri/target/debug/orka-bridge.exe -Output windows-artifact/native-lifecycle
+          } finally { Stop-Process -Id $fixture.Id -Force -ErrorAction SilentlyContinue }
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - name: Windows native recovery renderer fixtures (no VM or credentials)
         if: runner.os == 'Windows' && matrix.suite == 'bundle'
-        timeout-minutes: 3
+        timeout-minutes: 4
         shell: pwsh
         run: |
           $env:BRIDGE_DEV_IMAGE_DIR = Join-Path $env:RUNNER_TEMP "recovery-empty-$([Guid]::NewGuid().ToString('N'))"
@@ -231,15 +308,162 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           node ../scripts/native-recovery-windows.mjs src-tauri/target/debug/orka-bridge.exe windows-artifact/native-recovery core
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-      - name: Windows Chat agent and cluster renderer fixtures (no VM or credentials)
+      - name: Windows Try a task, agent and cluster renderer fixtures (no VM or credentials)
         if: runner.os == 'Windows' && matrix.suite == 'bundle'
-        timeout-minutes: 3
+        timeout-minutes: 4
         shell: pwsh
         run: |
           $env:BRIDGE_DEV_IMAGE_DIR = Join-Path $env:RUNNER_TEMP "ui-empty-$([Guid]::NewGuid().ToString('N'))"
           New-Item -ItemType Directory $env:BRIDGE_DEV_IMAGE_DIR | Out-Null
           node ../scripts/native-recovery-windows.mjs src-tauri/target/debug/orka-bridge.exe windows-artifact/native-chat-agent-clusters chat-agent-clusters
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Windows workspace upgrade renderer fixtures (no VM or credentials)
+        if: runner.os == 'Windows' && matrix.suite == 'bundle'
+        timeout-minutes: 4
+        shell: pwsh
+        run: |
+          $env:BRIDGE_DEV_IMAGE_DIR = Join-Path $env:RUNNER_TEMP "upgrade-empty-$([Guid]::NewGuid().ToString('N'))"
+          New-Item -ItemType Directory $env:BRIDGE_DEV_IMAGE_DIR | Out-Null
+          node ../scripts/native-recovery-windows.mjs src-tauri/target/debug/orka-bridge.exe windows-artifact/native-workspace-upgrade workspace-upgrade
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      # After the walks, which need a fresh profile. Packages the release executable already
+      # in windows-artifact and the engine verified above: no rebuild and no binary patching,
+      # so the installed executable is byte-identical to the ZIP's.
+      - name: Windows installer
+        if: runner.os == 'Windows' && matrix.suite == 'bundle'
+        timeout-minutes: 15
+        run: |
+          cmp src-tauri/target/release/orka-bridge.exe windows-artifact/orka-bridge.exe
+          npm run tauri -- bundle --bundles nsis --no-sign --no-binary-patching --config src-tauri/installer/windows.conf.json
+          cmp src-tauri/target/release/orka-bridge.exe windows-artifact/orka-bridge.exe
+          setups=(src-tauri/target/release/bundle/nsis/*-setup.exe)
+          test "${#setups[@]}" = 1
+          mkdir windows-installer
+          cp "${setups[0]}" windows-installer/bridge-windows-x64-setup.exe
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: runner.os == 'Windows' && matrix.suite == 'bundle'
+        with:
+          name: bridge-windows-x64-setup
+          path: app/windows-installer/bridge-windows-x64-setup.exe
+          retention-days: 3
+          compression-level: 0
+          if-no-files-found: error
+      # Install what was uploaded, not the local file.
+      # An artifact can be missing from the run's list for a few seconds after its upload
+      # finishes, so a failed first download waits and tries once more.
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        id: setup-download
+        if: runner.os == 'Windows' && matrix.suite == 'bundle'
+        continue-on-error: true
+        with:
+          name: bridge-windows-x64-setup
+          path: ${{ runner.temp }}/uploaded-setup
+      - name: Wait for the uploaded installer to be listed
+        if: runner.os == 'Windows' && matrix.suite == 'bundle' && steps.setup-download.outcome == 'failure'
+        shell: bash
+        run: sleep 30
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        if: runner.os == 'Windows' && matrix.suite == 'bundle' && steps.setup-download.outcome == 'failure'
+        with:
+          name: bridge-windows-x64-setup
+          path: ${{ runner.temp }}/uploaded-setup
+      - name: Windows installer installs, inspects and uninstalls (no VM)
+        if: runner.os == 'Windows' && matrix.suite == 'bundle'
+        timeout-minutes: 10
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $setup = Join-Path $env:RUNNER_TEMP 'uploaded-setup/bridge-windows-x64-setup.exe'
+          if ((Get-FileHash $setup).Hash -ne (Get-FileHash windows-installer/bridge-windows-x64-setup.exe).Hash) { throw 'Uploaded installer differs from the one built' }
+          # Per user: the installer asks Windows for no elevation.
+          $bytes = [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes($setup))
+          if (!$bytes.Contains('requestedExecutionLevel level="asInvoker"') -or $bytes.Contains('requireAdministrator') -or $bytes.Contains('highestAvailable')) { throw 'Installer would ask for elevation' }
+          Write-Output "Installer: $((Get-Item $setup).Length) bytes"
+          $dir = Join-Path $env:RUNNER_TEMP "Bridge install café $([Guid]::NewGuid().ToString('N'))"
+          $key = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\Bridge'
+          $menu = Join-Path ([Environment]::GetFolderPath('Programs')) 'Bridge.lnk'
+          $desktop = Join-Path ([Environment]::GetFolderPath('Desktop')) 'Bridge.lnk'
+          $install = {
+            # /D must come last and unquoted, even with spaces.
+            $run = Start-Process -FilePath $setup -ArgumentList @('/S', "/D=$dir") -Wait -PassThru
+            if ($run.ExitCode) { throw "Installer exited $($run.ExitCode)" }
+          }
+          $uninstall = { param([string[]]$options)
+            # _?= runs the uninstaller in place, so the wait covers all of it; it then leaves only
+            # itself and the folder, which an ordinary run from Apps removes too. Last, unquoted.
+            $run = Start-Process -FilePath (Join-Path $dir 'uninstall.exe') -ArgumentList (@('/S') + $options + "_?=$dir") -Wait -PassThru
+            if ($run.ExitCode) { throw "Uninstaller exited $($run.ExitCode)" }
+            $left = @(Get-ChildItem $dir -Recurse -Force | ForEach-Object { [IO.Path]::GetRelativePath($dir, $_.FullName) })
+            if (($left -join ',') -ne 'uninstall.exe') { throw "Uninstall left files: $($left -join ', ')" }
+            Remove-Item -LiteralPath (Join-Path $dir 'uninstall.exe'), $dir
+            foreach ($left in @($key, 'HKCU:\Software\orka\Bridge', 'HKCU:\Software\orka', $menu, $desktop)) {
+              if (Test-Path $left) { throw "Uninstall left $left" }
+            }
+          }
+          & $install
+          & ../scripts/verify-windows-engine.ps1 -Artifact $dir -Native src-tauri/src/local_vm_native.rs -Inputs ../runtime/windows/runtime-inputs.json
+          # The installed QEMU runs, with a Windows-only PATH.
+          & ../runtime/windows/inspect-delivery.ps1 -Installed $dir
+          $top = @(Get-ChildItem $dir -Force | ForEach-Object Name | Sort-Object)
+          if (Compare-Object $top (@('licenses', 'native', 'orka-bridge.exe', 'QEMU-SOURCE.txt', 'uninstall.exe') | Sort-Object)) { throw "Installed layout differs: $top" }
+          if ((@(Get-ChildItem (Join-Path $dir 'native') -Force | ForEach-Object Name) -join ',') -ne 'qemu') { throw 'Installed native folder differs' }
+          if ((Get-FileHash (Join-Path $dir 'orka-bridge.exe')).Hash -ne (Get-FileHash windows-artifact/orka-bridge.exe).Hash) { throw 'Installed executable differs from the ZIP' }
+          if ((Get-FileHash (Join-Path $dir 'QEMU-SOURCE.txt')).Hash -ne (Get-FileHash windows-artifact/QEMU-SOURCE.txt).Hash) { throw 'Installed source notice differs' }
+          $notices = @(Get-ChildItem public/licenses -Filter *.txt)
+          if (@(Get-ChildItem (Join-Path $dir 'licenses') -Force).Count -ne $notices.Count) { throw 'Installed notices differ' }
+          foreach ($notice in $notices) {
+            if ((Get-FileHash (Join-Path $dir "licenses/$($notice.Name)")).Hash -ne (Get-FileHash $notice.FullName).Hash) { throw "Installed notice differs: $($notice.Name)" }
+          }
+          $shell = New-Object -ComObject WScript.Shell
+          if (!(Test-Path $menu) -or $shell.CreateShortcut($menu).TargetPath -ne (Join-Path $dir 'orka-bridge.exe')) { throw 'Start menu entry missing or pointing elsewhere' }
+          $version = (Get-Content src-tauri/tauri.conf.json -Raw | ConvertFrom-Json).version
+          if ((Get-ItemProperty $key).DisplayVersion -ne $version) { throw 'Apps list entry differs' }
+          if (Test-Path 'HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\Bridge') { throw 'Installed for all users' }
+          if (!(Test-Path 'HKCU:\Software\orka\Bridge')) { throw 'Remembered install folder missing' }
+          # Bridge's data: both app-data folders (the walks above used the real ones) and a
+          # saved sign-in, beside the user's agent files and a credential Bridge doesn't own.
+          $local = Join-Path $env:LOCALAPPDATA 'ai.orka.bridge'
+          $roaming = Join-Path $env:APPDATA 'ai.orka.bridge'
+          $agents = Join-Path $env:USERPROFILE 'Orka/agents'
+          $mark = "uninstall-marker-$([Guid]::NewGuid().ToString('N'))"
+          foreach ($folder in @($local, $roaming, $agents)) { New-Item -ItemType Directory -Force $folder | Out-Null; Set-Content (Join-Path $folder $mark) 'marker' }
+          $signIn = "ai.orka.bridge.signin.v1/$([Guid]::NewGuid())"
+          $other = "ai.orka.bridge.unrelated/$([Guid]::NewGuid())"
+          # Saved as Bridge saves its sign-in (credential_store.rs): a generic credential written
+          # with CredWriteW, not through cmdkey.
+          Add-Type -Namespace Fixture -Name Cred -MemberDefinition @'
+          [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+          public struct CREDENTIAL { public uint Flags; public uint Type; public string TargetName; public string Comment; public long LastWritten; public uint CredentialBlobSize; public IntPtr CredentialBlob; public uint Persist; public uint AttributeCount; public IntPtr Attributes; public string TargetAlias; public string UserName; }
+          [DllImport("advapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)] public static extern bool CredWriteW(ref CREDENTIAL credential, uint flags);
+          [DllImport("advapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)] public static extern bool CredReadW(string target, uint type, uint flags, out IntPtr credential);
+          [DllImport("advapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)] public static extern bool CredDeleteW(string target, uint type, uint flags);
+          [DllImport("advapi32.dll")] public static extern void CredFree(IntPtr buffer);
+          '@
+          foreach ($target in @($signIn, $other)) {
+            $blob = [Runtime.InteropServices.Marshal]::StringToCoTaskMemUni('fixture')
+            try {
+              $credential = New-Object Fixture.Cred+CREDENTIAL
+              $credential.Type = 1; $credential.TargetName = $target; $credential.UserName = 'fixture'; $credential.Persist = 2
+              $credential.CredentialBlob = $blob; $credential.CredentialBlobSize = 14
+              if (![Fixture.Cred]::CredWriteW([ref]$credential, 0)) { throw "Could not save $target ($([Runtime.InteropServices.Marshal]::GetLastWin32Error()))" }
+            } finally { [Runtime.InteropServices.Marshal]::FreeCoTaskMem($blob) }
+          }
+          $saved = { param($target) $found = [IntPtr]::Zero; if ([Fixture.Cred]::CredReadW($target, 1, 0, [ref]$found)) { [Fixture.Cred]::CredFree($found); $true } else { $false } }
+          if (!(& $saved $signIn) -or !(& $saved $other)) { throw 'Fixture credentials missing' }
+          # An ordinary uninstall keeps all of it.
+          & $uninstall -options @()
+          foreach ($folder in @($local, $roaming, $agents)) { if (!(Test-Path (Join-Path $folder $mark))) { throw "Uninstall removed $folder" } }
+          if (!(& $saved $signIn)) { throw 'Uninstall removed the saved sign-in' }
+          # The documented switch removes Bridge's data, and only Bridge's.
+          & $install
+          & $uninstall -options @('/DELETEAPPDATA')
+          foreach ($gone in @($local, $roaming)) { if (Test-Path $gone) { throw "Uninstall with /DELETEAPPDATA left $gone" } }
+          if (& $saved $signIn) { throw 'Uninstall with /DELETEAPPDATA left the saved sign-in' }
+          if (!(& $saved $other)) { throw 'Uninstall removed a credential Bridge does not own' }
+          if (!(Test-Path (Join-Path $agents $mark))) { throw 'Uninstall touched the agent files' }
+          [void][Fixture.Cred]::CredDeleteW($other, 1, 0)
+          Remove-Item -LiteralPath (Join-Path $agents $mark)
+          Write-Output 'Installed per user and inspected; uninstall kept user data, and with /DELETEAPPDATA removed only Bridge''s.'
       # Restored targets do not include generated helper resources. Warm debug
       # dependencies outside the lifecycle walk's six-minute desktop deadline.
       - name: Prepare Mac lifecycle build
@@ -277,7 +501,13 @@ jobs:
             else defaults delete -g AppleInterfaceStyleSwitchesAutomatically 2>/dev/null || true; fi
             return "$status"
           }
-          trap restore_lifecycle_theme EXIT
+          # Loopback cluster fixture: the walk uses it only to leave the guided first run, then forgets it.
+          python3 ../scripts/cluster-card-fixture.py "$RUNNER_TEMP/lifecycle-kubeconfig.json" &
+          fixture_pid=$!
+          trap 'kill "$fixture_pid"; restore_lifecycle_theme' EXIT
+          for _ in {1..50}; do test -s "$RUNNER_TEMP/lifecycle-kubeconfig.json" && break; sleep 0.1; done
+          test -s "$RUNNER_TEMP/lifecycle-kubeconfig.json"
+          export BRIDGE_WALK_KUBECONFIG="$RUNNER_TEMP/lifecycle-kubeconfig.json"
           mkdir -p native-lifecycle
           git rev-parse HEAD > native-lifecycle/head.txt
           theme="${{ matrix.theme }}"
@@ -347,12 +577,15 @@ jobs:
           bundle=src-tauri/target/release/bundle/macos/Bridge.app
           bash ../scripts/check-vm-helper-bundle-macos.sh "$bundle"
           test "$(lipo -archs "$bundle/Contents/MacOS/orka-bridge")" = arm64
-          codesign --verify --ignore-resources "$bundle/Contents/MacOS/orka-bridge"
+          # Seal the finished bundle ad hoc. Without a seal, a browser download is
+          # "damaged" with no Open Anyway. No --deep: the helper keeps its own signature.
+          codesign --force --sign - "$bundle"
           tar -czf bridge-macos-arm64.tar.gz -C src-tauri/target/release/bundle/macos Bridge.app
           mkdir smoke-app
           tar -xzf bridge-macos-arm64.tar.gz -C smoke-app
           test -x smoke-app/Bridge.app/Contents/MacOS/orka-bridge
           bash ../scripts/check-vm-helper-bundle-macos.sh smoke-app/Bridge.app
+          bash ../scripts/check-app-opens-macos.sh smoke-app/Bridge.app
           cmp "$bundle/Contents/MacOS/orka-bridge" smoke-app/Bridge.app/Contents/MacOS/orka-bridge
           for notice in public/licenses/*.txt; do cmp "$notice" "smoke-app/Bridge.app/Contents/Resources/licenses/${notice##*/}"; done
           # The matrix covers both themes and keyboard navigation; restore preferences.
@@ -386,31 +619,122 @@ jobs:
           osascript -e "tell application \"System Events\" to tell appearance preferences to set dark mode to $dark"
           test "$(osascript -e 'tell application "System Events" to tell appearance preferences to get dark mode')" = "$dark"
           swift ../scripts/native-smoke.swift "native-walk/$theme" "$PWD/smoke-app/Bridge.app" "$theme"
-      - name: Preserve native bundle cache
-        if: (matrix.suite == 'bundle' || matrix.suite == 'lifecycle-fixtures' || matrix.suite == 'model-fixtures') && steps.rust-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+      # The same sealed bundle as the tar.gz, beside an Applications shortcut. One theme suffices.
+      - name: Mac disk image
+        if: runner.os == 'macOS' && matrix.suite == 'bundle' && matrix.theme == 'light'
+        timeout-minutes: 10
+        run: |
+          stage="$(mktemp -d "$RUNNER_TEMP/dmg-stage.XXXXXX")"
+          ditto src-tauri/target/release/bundle/macos/Bridge.app "$stage/Bridge.app"
+          ln -s /Applications "$stage/Applications"
+          mkdir mac-dmg
+          # hdiutil is occasionally busy on hosted runners.
+          for attempt in 1 2 3; do
+            hdiutil create -volname Bridge -srcfolder "$stage" -fs HFS+ -format UDZO -ov mac-dmg/bridge-macos-arm64.dmg && break
+            test "$attempt" -lt 3
+            sleep 5
+          done
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: runner.os == 'macOS' && matrix.suite == 'bundle' && matrix.theme == 'light'
         with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            app/src-tauri/target
-          key: ${{ steps.rust-cache.outputs.cache-primary-key }}
-      - name: Preserve compiled dependencies after a failed native check
-        if: failure() && matrix.suite != 'lifecycle-fixtures' && matrix.suite != 'model-fixtures' && steps.rust-cache.outcome == 'success' && steps.rust-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+          name: bridge-macos-arm64-dmg
+          path: app/mac-dmg/bridge-macos-arm64.dmg
+          retention-days: 3
+          compression-level: 0
+          if-no-files-found: error
+      # Check what was uploaded, not the local file.
+      # An artifact can be missing from the run's list for a few seconds after its upload
+      # finishes, so a failed first download waits and tries once more.
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        id: dmg-download
+        if: runner.os == 'macOS' && matrix.suite == 'bundle' && matrix.theme == 'light'
+        continue-on-error: true
         with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            app/src-tauri/target
-          key: ${{ steps.rust-cache.outputs.cache-primary-key }}
+          name: bridge-macos-arm64-dmg
+          path: ${{ runner.temp }}/uploaded-dmg
+      - name: Wait for the uploaded disk image to be listed
+        if: runner.os == 'macOS' && matrix.suite == 'bundle' && matrix.theme == 'light' && steps.dmg-download.outcome == 'failure'
+        shell: bash
+        run: sleep 30
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        if: runner.os == 'macOS' && matrix.suite == 'bundle' && matrix.theme == 'light' && steps.dmg-download.outcome == 'failure'
+        with:
+          name: bridge-macos-arm64-dmg
+          path: ${{ runner.temp }}/uploaded-dmg
+      - name: Mac disk image opens with its app and helper intact
+        if: runner.os == 'macOS' && matrix.suite == 'bundle' && matrix.theme == 'light'
+        timeout-minutes: 5
+        run: |
+          dmg="$RUNNER_TEMP/uploaded-dmg/bridge-macos-arm64.dmg"
+          cmp "$dmg" mac-dmg/bridge-macos-arm64.dmg
+          hdiutil verify "$dmg"
+          ls -l "$dmg"
+          mount="$(mktemp -d "$RUNNER_TEMP/dmg-mount.XXXXXX")"
+          hdiutil attach -nobrowse -readonly -noautoopen -mountpoint "$mount" "$dmg"
+          trap 'hdiutil detach "$mount" || hdiutil detach -force "$mount"' EXIT
+          test "$(find "$mount" -mindepth 1 -maxdepth 1 ! -name '.*' -exec basename {} \; | sort | tr '\n' ' ')" = 'Applications Bridge.app '
+          test "$(readlink "$mount/Applications")" = /Applications
+          bundle=src-tauri/target/release/bundle/macos/Bridge.app
+          app="$mount/Bridge.app"
+          test -x "$app/Contents/MacOS/orka-bridge"
+          test "$(lipo -archs "$app/Contents/MacOS/orka-bridge")" = arm64
+          bash ../scripts/check-vm-helper-bundle-macos.sh "$app"
+          bash ../scripts/check-app-opens-macos.sh "$app"
+          diff -r "$bundle" "$app"
+          for notice in public/licenses/*.txt; do cmp "$notice" "$app/Contents/Resources/licenses/${notice##*/}"; done
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always() && runner.os == 'Windows' && matrix.suite == 'bundle'
         with:
-          name: bridge-${{ matrix.artifact }}
+          # Kept on failure for the walk evidence; the normal name is uploaded only once verified below.
+          name: bridge-${{ matrix.artifact }}-unverified
           path: app/windows-artifact/
+          retention-days: 1
+          if-no-files-found: error
+          # The engine's licence tree has dot-directories (edk2's .pytool); without this they are dropped.
+          include-hidden-files: true
+      # The build as testers download it: every staged file back, and the whole engine against its pins.
+      # An artifact can be missing from the run's list for a few seconds after its upload
+      # finishes, so a failed first download waits and tries once more.
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        id: zip-download
+        if: runner.os == 'Windows' && matrix.suite == 'bundle'
+        continue-on-error: true
+        with:
+          name: bridge-${{ matrix.artifact }}-unverified
+          path: ${{ runner.temp }}/uploaded-windows-artifact
+      - name: Wait for the uploaded Windows build to be listed
+        if: runner.os == 'Windows' && matrix.suite == 'bundle' && steps.zip-download.outcome == 'failure'
+        shell: bash
+        run: sleep 30
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        if: runner.os == 'Windows' && matrix.suite == 'bundle' && steps.zip-download.outcome == 'failure'
+        with:
+          name: bridge-${{ matrix.artifact }}-unverified
+          path: ${{ runner.temp }}/uploaded-windows-artifact
+      - name: Uploaded Windows build matches what was staged
+        if: runner.os == 'Windows' && matrix.suite == 'bundle'
+        timeout-minutes: 5
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $uploaded = Join-Path $env:RUNNER_TEMP 'uploaded-windows-artifact'
+          $list = { param($root) Get-ChildItem $root -File -Recurse -Force | ForEach-Object { [IO.Path]::GetRelativePath($root, $_.FullName).Replace('\', '/') } | Sort-Object }
+          $staged = @(& $list (Resolve-Path windows-artifact).Path); $received = @(& $list $uploaded)
+          $difference = Compare-Object $staged $received
+          if ($difference) { $difference | ForEach-Object { Write-Output "$(if ($_.SideIndicator -eq '<=') { 'lost' } else { 'added' }): $($_.InputObject)" }; throw 'Uploaded Windows build differs from the staged one' }
+          foreach ($path in $staged) {
+            if ((Get-FileHash (Join-Path windows-artifact $path) -Algorithm SHA256).Hash -ne (Get-FileHash (Join-Path $uploaded $path) -Algorithm SHA256).Hash) { throw "Uploaded file differs: $path" }
+          }
+          Write-Output "Uploaded build has all $($staged.Count) staged files, byte for byte."
+          & ../scripts/verify-windows-engine.ps1 -Artifact $uploaded -Native src-tauri/src/local_vm_native.rs -Inputs ../runtime/windows/runtime-inputs.json
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: runner.os == 'Windows' && matrix.suite == 'bundle'
+        with:
+          name: bridge-${{ matrix.artifact }}
+          path: ${{ runner.temp }}/uploaded-windows-artifact
           retention-days: 3
           if-no-files-found: error
+          include-hidden-files: true
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always() && runner.os == 'macOS' && matrix.suite == 'bundle'
         with:
@@ -427,6 +751,15 @@ jobs:
           path: app/${{ matrix.capture }}/
           retention-days: 3
           if-no-files-found: error
+      - name: Preserve native bundle cache
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && (matrix.suite == 'bundle' || matrix.suite == 'lifecycle-fixtures' || matrix.suite == 'model-fixtures') && steps.rust-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            app/src-tauri/target
+          key: ${{ steps.rust-cache.outputs.cache-primary-key }}
 
   gate:
     name: App gate

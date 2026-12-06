@@ -1,4 +1,5 @@
 import { openLocalSetup } from './test-navigation';
+import { noUpgrade } from './test-upgrade';
 import { clearMocks, mockIPC } from '@tauri-apps/api/mocks';
 import { cleanup, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
@@ -6,7 +7,7 @@ import { afterEach, expect, test, vi } from 'vitest';
 import Setup from './SetupHarness';
 import App from '../App';
 
-const requirements = { memoryBytes: 6442450944, imageBytes: 3651994962, stateDiskBytes: 34359738368, downloadBytes: null };
+const requirements = { memoryBytes: 6442450944, stateDiskBytes: 34359738368, downloadBytes: null, setupDiskBytes: null, freeDiskBytes: null, readySeconds: null };
 const ready = { platform: 'windows', virtualization: 'ready', memory: 'ready', installedMemoryBytes: 8589934592, requiredMemoryBytes: 6442450944 };
 async function native(preflight: unknown = ready, integrated = true, onPlace = vi.fn()) {
   vi.stubGlobal('isTauri', true);
@@ -15,6 +16,7 @@ async function native(preflight: unknown = ready, integrated = true, onPlace = v
   const status = () => ({ selected: started ? 'localVm' : null, localVm: started ? 'starting' : integrated ? 'idle' : 'notIntegrated', model: 'locked' });
   const ipc = vi.fn(command => {
     if (command === 'setup_status') return status();
+    if (command === 'workspace_upgrade_status') return noUpgrade;
     if (command === 'setup_requirements') return integrated ? requirements : null;
     if (command === 'setup_preflight') return value;
     if (command === 'setup_select_local') { started = true; return status(); }
@@ -34,7 +36,7 @@ test('the default local choice keeps Continue inside the containing card', async
   const card = action.closest('.card');
   expect(card).toBeTruthy();
   expect(screen.getByRole('heading', { name: 'Where should your agents run?' })).toBeTruthy();
-  expect(within(card as HTMLElement).getByText('Step 1 of 4')).toBeTruthy();
+  expect(within(card as HTMLElement).getByText('Step 1 of 4 · Choose where agents run')).toBeTruthy();
   expect(within(card as HTMLElement).getByRole('group', { name: 'Where agents run' })).toBeTruthy();
   expect(screen.getByRole<HTMLInputElement>('radio', { name: 'On this computer' }).checked).toBe(true);
   expect(screen.getByRole<HTMLInputElement>('radio', { name: 'On a cluster you already have' }).checked).toBe(false);
@@ -89,20 +91,22 @@ test('returning to local while its check is pending cannot start early or accept
   expect(onPlace).not.toHaveBeenCalled();
 });
 
-test('insufficient installed memory blocks preparation and offers the cluster route, not a futile recheck', async () => {
+test('insufficient installed memory blocks preparation and offers the cluster route and help, not a futile recheck', async () => {
   const { ipc } = await native({ ...ready, memory: 'insufficient', installedMemoryBytes: 4294967296 });
   const user = userEvent.setup();
   const panel = await screen.findByRole('region', { name: 'Computer requirements' });
   await waitFor(() => expect(screen.getByRole('button', { name: 'Continue' }).matches(':disabled')).toBe(true));
   const memory = within(panel).getByRole('region', { name: 'Installed memory' });
-  await waitFor(() => expect(within(memory).getByRole('alert').textContent).toBe('This computer has 4.3 GB of memory; Bridge needs 6.4 GB.'));
+  await waitFor(() => expect(within(memory).getByRole('alert').textContent).toBe('Not enough memory. This computer has 4.3 GB of memory; Bridge needs 6.4 GB.'));
+  expect(within(memory).getByText('Not enough memory.', { selector: 'b' })).toBeTruthy();
   await user.click(within(memory).getByRole('button', { name: 'About this check' }));
   expect(memory.textContent).toMatch(/installed RAM, not currently free memory/);
   expect(ipc.mock.calls.some(([c]) => c === 'setup_select_local')).toBe(false);
   expect(within(panel).getByRole('status').textContent).toBe('');
   expect(memory.querySelector('.status-failed')).toBeTruthy();
   expect(screen.queryByRole('button', { name: 'Check again' })).toBeNull();
-  expect(screen.queryByRole('button', { name: 'Copy details for help' })).toBeNull();
+  expect(screen.getByRole('button', { name: 'Copy details for help' }).className).toContain('button-quiet');
+  expect(screen.getByText('Continue is off until the check passes.')).toBeTruthy();
   await user.click(screen.getByRole('button', { name: 'Continue' }));
   expect(ipc.mock.calls.some(([c]) => c === 'setup_select_local')).toBe(false);
   await user.click(screen.getByRole('button', { name: 'Use a cluster instead' }));
@@ -146,7 +150,29 @@ test('virtualization failure offers native fixed-topic help, sanitized copy, and
   expect(ipc.mock.calls.some(([c]) => c === 'setup_select_local')).toBe(false);
 });
 
-test.each([null, { ...ready, extra: 'SECRET_MARKER' }, { ...ready, requiredMemoryBytes: 1 }, { ...ready, installedMemoryBytes: -1 }, { ...ready, memory: 'SECRET_MARKER' }])('unreadable observations settle to unknown and defer to native launch: %j', async value => {
+test.each([
+  ['pending', new Promise(() => {}), 'Checking this computer before setup.', true],
+  ['run at start', null, 'Bridge checks virtualization and memory when the workspace starts.', true],
+  ['passed', ready, 'These checks do not change this computer.', false],
+])('a %s check reads as normal: no warning, no failure and Continue stays the main action', async (name, observation, line, shown) => {
+  await native(observation);
+  // A passed check's words also sit beside Continue as its hint; the check's own line is the status.
+  const status = await waitFor(() => { const found = screen.getAllByText(line).find(element => element.id === 'preflight-reason'); expect(found).toBeTruthy(); return found!; });
+  expect(status.className).toBe(shown ? 'muted' : 'sr-only');
+  expect(document.body.textContent).not.toMatch(/couldn't check/i);
+  expect(screen.queryByRole('alert')).toBeNull();
+  if (name !== 'pending') await waitFor(() => expect(screen.getByRole('button', { name: 'Continue' }).matches(':disabled')).toBe(false));
+});
+
+test('a failed check still reads as a problem and blocks Continue', async () => {
+  await native({ ...ready, platform: 'macos', virtualization: 'unsupported' });
+  expect(await screen.findByRole('alert')).toBeTruthy();
+  expect(screen.getByText('Not supported on this Mac')).toBeTruthy();
+  expect(screen.queryByText(/when the workspace starts/)).toBeNull();
+  expect(screen.getByRole('button', { name: 'Continue' }).matches(':disabled')).toBe(true);
+});
+
+test.each([{ ...ready, extra: 'SECRET_MARKER' }, { ...ready, requiredMemoryBytes: 1 }, { ...ready, installedMemoryBytes: -1 }, { ...ready, memory: 'SECRET_MARKER' }])('unreadable observations settle to unknown and defer to native launch: %j', async value => {
   const { ipc } = await native(value);
   expect(await screen.findByText("Bridge couldn't check virtualization or memory yet. It checks again when the workspace starts.")).toBeTruthy();
   await waitFor(() => expect(screen.getByRole('button', { name: 'Continue' }).matches(':disabled')).toBe(false));
@@ -174,7 +200,7 @@ test.each([
   expect(screen.getByText(`Bridge couldn't check ${virtualization === 'unknown' ? 'virtualization' : 'memory'} yet. It checks again when the workspace starts.`)).toBeTruthy();
   expect(screen.queryByText(/Fix the computer requirements|couldn't check this computer/)).toBeNull();
   expect(!!screen.queryByRole('button', { name: 'Check again' })).toBe(virtualization === 'disabled');
-  expect(!!screen.queryByRole('button', { name: 'Copy details for help' })).toBe(virtualization === 'disabled');
+  expect(screen.getByRole('button', { name: 'Copy details for help' })).toBeTruthy();
   expect(screen.getByRole('button', { name: 'Continue' }).matches(':disabled')).toBe(true);
 });
 
@@ -228,7 +254,7 @@ test('preflight cause stays specific in the app status and host pill', async () 
   mockIPC(command => command === 'setup_status' ? { selected: 'localVm', localVm: 'failed', model: 'locked', preflightFailure: 'insufficientMemory', localVmError: 'SECRET_MARKER' } : command === 'setup_requirements' ? requirements : Promise.reject({ kind: 'unavailable' }));
   render(<App />); await openLocalSetup();
   await waitFor(() => expect(screen.getByRole('contentinfo').textContent).toContain('less installed memory'));
-  expect(document.querySelector('.host-chip')?.getAttribute('title')).toContain('less installed memory');
+  expect(document.querySelector('.host-chip')?.getAttribute('data-tip')).toContain('less installed memory');
   expect(document.body.textContent).not.toContain('SECRET_MARKER');
 });
 

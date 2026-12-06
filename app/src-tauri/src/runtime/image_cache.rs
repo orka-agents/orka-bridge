@@ -6,16 +6,21 @@ use cap_std::fs::{Dir, DirBuilder, OpenOptions};
 use sha2::{Digest, Sha256};
 use std::{
     fs::File,
-    io::{self, Read, Write},
+    io::{self, Read, Seek, SeekFrom, Write},
     path::Path,
-    sync::Arc,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    },
 };
 
 #[path = "image_cache_fs.rs"]
 pub(crate) mod fs;
 #[path = "image_cache_verify.rs"]
 pub(crate) mod verification;
-use verification::{cancelled, marker, publish_marker, record, verify_set};
+use verification::{cancelled, marker, publish_marker, record, record_for, verify_set};
+/// The name prefix of a manifest directory set aside for deletion.
+const DISCARDED: &str = "discarded-";
 #[derive(Clone)]
 pub struct ImageCache {
     root: Arc<Dir>,
@@ -38,6 +43,7 @@ pub struct CacheTransaction {
     image: ResolvedImage,
     _lock: OwnerLock,
     published: bool,
+    decoded: AtomicBool,
     closed: Option<tokio::sync::watch::Receiver<bool>>,
     #[cfg(test)]
     point: Option<tests::recovery::Point>,
@@ -126,6 +132,80 @@ pub(crate) fn not_reparse(file: &File) -> Result<(), ImageError> {
     }
     let _ = file;
     Ok(())
+}
+// Used by the native factory, which is built only for the shipping platforms.
+#[cfg_attr(
+    not(any(
+        all(windows, target_arch = "x86_64"),
+        all(target_os = "macos", target_arch = "aarch64")
+    )),
+    allow(dead_code)
+)]
+/// What the cache at `path` keeps for one manifest, judged without writing and without hashing
+/// the image: by the markers and manifest that `verified` checks, as it checks them, before it
+/// hashes the image itself.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Retained {
+    /// No ready marker: first install downloads the image.
+    Absent,
+    /// Ready, with its generation marker and the pinned manifest exactly as the cache writes them.
+    Ready,
+    /// A ready marker, or what it vouches for, that `verified` refuses: first install could
+    /// neither use nor replace it.
+    Damaged,
+}
+#[cfg_attr(
+    not(any(
+        all(windows, target_arch = "x86_64"),
+        all(target_os = "macos", target_arch = "aarch64")
+    )),
+    allow(dead_code)
+)]
+pub(crate) fn retained(path: &Path, manifest_sha256: &str) -> Retained {
+    use std::ffi::OsStr;
+    let judged = || -> Result<Retained, ImageError> {
+        let mut dir = match Dir::open_ambient_dir(
+            path.parent().ok_or(ImageError::UnsafePath)?,
+            cap_std::ambient_authority(),
+        ) {
+            Ok(parent) => parent,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Retained::Absent),
+            Err(e) => return Err(storage(e)),
+        };
+        let names: [&OsStr; 4] = [
+            path.file_name().ok_or(ImageError::UnsafePath)?,
+            OsStr::new("images"),
+            OsStr::new("v2"),
+            OsStr::new(manifest_sha256),
+        ];
+        for name in names {
+            match read_directory(&dir, name)? {
+                Some(next) => dir = next,
+                None => return Ok(Retained::Absent),
+            }
+        }
+        if !marker(&dir, "ready.json", &record_for(manifest_sha256, "ready"))? {
+            return Ok(Retained::Absent);
+        }
+        let stage = read_directory(&dir, "generation-1")?.ok_or(ImageError::Integrity)?;
+        if !marker(
+            &stage,
+            "generation.json",
+            &record_for(manifest_sha256, "generation"),
+        )? {
+            return Err(ImageError::Integrity);
+        }
+        let mut bytes = Vec::new();
+        regular(&stage, "manifest.json", false, false)?
+            .take(8 * 1024 * 1024 + 1)
+            .read_to_end(&mut bytes)
+            .map_err(storage)?;
+        if format!("{:x}", Sha256::digest(&bytes)) != manifest_sha256 {
+            return Err(ImageError::Integrity);
+        }
+        Ok(Retained::Ready)
+    };
+    judged().unwrap_or(Retained::Damaged)
 }
 pub(crate) fn read_directory(
     parent: &Dir,
@@ -273,11 +353,79 @@ impl ImageCache {
         if !marker(&stage, "generation.json", &record(image, "generation"))? {
             return Err(ImageError::Integrity);
         }
-        verify_set(&stage, image, closed)?;
+        verify_set(&stage, image, closed, true)?;
         Ok(Some(VerifiedImageSet {
             directory: Arc::new(stage),
             image: image.clone(),
         }))
+    }
+    /// Sets one manifest's cache aside so it downloads again, when verification found it damaged.
+    /// Like Start a fresh workspace, the directory is renamed, never deleted in place: under its
+    /// owner lock, within this versioned folder and without replacing anything, to a
+    /// `discarded-<id>` name that only this cache writes. Each crash leaves either the damaged
+    /// directory in place, found damaged again, or a discarded one, which the next sweep deletes.
+    /// Nothing outside the manifest's own directory is touched.
+    pub(crate) fn set_aside(&self, manifest_sha256: &str) -> Result<(), ImageError> {
+        if manifest_sha256.len() != 64
+            || !manifest_sha256
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        {
+            return Err(ImageError::Invalid("cache pin"));
+        }
+        let Some(entry) = read_directory(&self.root, manifest_sha256)? else {
+            return Ok(());
+        };
+        let lock = regular(&entry, "owner.lock", true, true)?;
+        lock.try_lock().map_err(|e| match e {
+            std::fs::TryLockError::WouldBlock => ImageError::Busy,
+            std::fs::TryLockError::Error(e) => storage(e),
+        })?;
+        let lock = OwnerLock(lock, std::process::id());
+        let name = format!(
+            "{DISCARDED}{}",
+            bridge_runtime_protocol::Uuid::new_v4().simple()
+        );
+        // Windows refuses to rename a directory while a handle inside it is open, so the lock is
+        // released just before the rename there; elsewhere it is held through the rename.
+        drop(entry);
+        #[cfg(windows)]
+        drop(lock);
+        fs::publish_named(&self.root, manifest_sha256, &name)?;
+        #[cfg(not(windows))]
+        drop(lock);
+        fs::sync(&self.root)?;
+        self.sweep();
+        Ok(())
+    }
+    /// Deletes set-aside directories in the background, without following links. Best effort: one
+    /// that cannot be deleted now is tried again by the next sweep.
+    fn sweep(&self) {
+        let Ok(root) = self.root.try_clone() else {
+            return;
+        };
+        let discarded = |root: &Dir| -> Vec<String> {
+            root.entries()
+                .into_iter()
+                .flatten()
+                .flatten()
+                .filter_map(|entry| entry.file_name().into_string().ok())
+                .filter(|name| name.starts_with(DISCARDED))
+                .collect()
+        };
+        if discarded(&root).is_empty() {
+            return;
+        }
+        std::thread::spawn(move || {
+            for name in discarded(&root) {
+                if root
+                    .symlink_metadata(&name)
+                    .is_ok_and(|metadata| metadata.is_dir())
+                {
+                    let _ = root.remove_dir_all(&name);
+                }
+            }
+        });
     }
     /// A native app-local-data location, never a renderer-supplied path.
     pub fn open(path: &Path) -> Result<Self, ImageError> {
@@ -295,12 +443,14 @@ impl ImageCache {
             root,
             parent,
         ]);
-        Ok(Self {
+        let cache = Self {
             root: Arc::new(versioned),
             ancestors,
             #[cfg(test)]
             available: None,
-        })
+        };
+        cache.sweep();
+        Ok(cache)
     }
     pub fn begin(&self, image: &ResolvedImage) -> Result<CacheTransaction, ImageError> {
         let available = available_space(&self.root)?;
@@ -349,6 +499,7 @@ impl ImageCache {
             image: image.clone(),
             _lock: lock,
             published,
+            decoded: AtomicBool::new(false),
             closed: None,
             #[cfg(test)]
             point: None,
@@ -390,8 +541,6 @@ struct Chunks<'a> {
     expected: Option<(u64, &'a str)>,
     bytes: u64,
     hash: Sha256,
-    total: u64,
-    whole: Sha256,
 }
 impl Read for Chunks<'_> {
     fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
@@ -407,18 +556,7 @@ impl Read for Chunks<'_> {
                         .checked_add(n as u64)
                         .filter(|n| *n <= self.expected.unwrap().0)
                         .ok_or(io::ErrorKind::InvalidData)?;
-                    self.total = self
-                        .total
-                        .checked_add(n as u64)
-                        .filter(|n| {
-                            *n <= self
-                                .image
-                                .compressed_bytes
-                                .min(self.image.limits.compressed_bytes)
-                        })
-                        .ok_or(io::ErrorKind::InvalidData)?;
                     self.hash.update(&buffer[..n]);
-                    self.whole.update(&buffer[..n]);
                     return Ok(n);
                 }
                 let (length, hash) = self.expected.take().unwrap();
@@ -461,19 +599,129 @@ fn chunk_stream<'a>(stage: &'a Dir, image: &'a ResolvedImage) -> Chunks<'a> {
         expected: None,
         bytes: 0,
         hash: Sha256::new(),
-        total: 0,
-        whole: Sha256::new(),
+    }
+}
+/// Counts and hashes the whole compressed stream, refusing more than its pinned size.
+struct Compressed<'a, R> {
+    source: R,
+    image: &'a ResolvedImage,
+    total: u64,
+    whole: Sha256,
+}
+impl<'a, R: Read> Compressed<'a, R> {
+    fn new(image: &'a ResolvedImage, source: R) -> Self {
+        let whole = Sha256::new();
+        Self {
+            source,
+            image,
+            total: 0,
+            whole,
+        }
+    }
+    fn matches(&self) -> bool {
+        self.total == self.image.compressed_bytes
+            && format!("{:x}", self.whole.clone().finalize()) == self.image.compressed_sha256
+    }
+}
+impl<R: Read> Read for Compressed<'_, R> {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        let n = self.source.read(buffer)?;
+        let limit = self
+            .image
+            .compressed_bytes
+            .min(self.image.limits.compressed_bytes);
+        self.total = self
+            .total
+            .checked_add(n as u64)
+            .filter(|n| *n <= limit)
+            .ok_or(io::ErrorKind::InvalidData)?;
+        self.whole.update(&buffer[..n]);
+        Ok(n)
+    }
+}
+/// Leaves all-zero blocks of a fresh, empty file unwritten, so filesystems with holes store them free.
+struct SparseOutput {
+    file: File,
+    length: u64,
+    hole: u64,
+}
+const SPARSE_BLOCK: u64 = 4096;
+fn zero(block: &[u8]) -> bool {
+    let (words, tail) = block.as_chunks::<8>();
+    words.iter().fold(0, |a, w| a | u64::from_ne_bytes(*w)) == 0 && tail.iter().all(|b| *b == 0)
+}
+/// macOS can zero-fill a skipped range when a later write lands past it; punching returns those
+/// blocks. A volume without holes refuses, and its zeros read the same, so failure is ignored.
+#[cfg(target_os = "macos")]
+fn punch(file: &File, start: u64, length: u64) {
+    use std::os::fd::AsRawFd;
+    let from = start.next_multiple_of(SPARSE_BLOCK);
+    let to = (start + length) / SPARSE_BLOCK * SPARSE_BLOCK;
+    let length = to.saturating_sub(from);
+    if let (true, Ok(fp_offset), Ok(fp_length)) =
+        (length > 0, i64::try_from(from), i64::try_from(length))
+    {
+        let mut hole = libc::fpunchhole_t {
+            fp_flags: 0,
+            reserved: 0,
+            fp_offset,
+            fp_length,
+        };
+        // fcntl reads this region descriptor for the open file; no pointer outlives the call.
+        unsafe { libc::fcntl(file.as_raw_fd(), libc::F_PUNCHHOLE, &mut hole) };
+    }
+}
+#[cfg(not(target_os = "macos"))]
+fn punch(_: &File, _: u64, _: u64) {}
+impl SparseOutput {
+    fn write(&mut self, mut data: &[u8]) -> io::Result<()> {
+        while !data.is_empty() {
+            // Blocks align to the logical offset; a run of non-zero blocks is one write.
+            let mut run = 0;
+            let mut zeroes = None;
+            while run < data.len() {
+                let step = ((SPARSE_BLOCK - (self.length + run as u64) % SPARSE_BLOCK) as usize)
+                    .min(data.len() - run);
+                let empty = zero(&data[run..run + step]);
+                if *zeroes.get_or_insert(empty) != empty {
+                    break;
+                }
+                run += step;
+            }
+            if zeroes == Some(true) {
+                self.hole += run as u64;
+            } else {
+                let start = self.length - self.hole;
+                if self.hole > 0 {
+                    let hole = i64::try_from(self.hole).map_err(|_| io::ErrorKind::InvalidData)?;
+                    self.file.seek(SeekFrom::Current(hole))?;
+                }
+                self.file.write_all(&data[..run])?;
+                punch(&self.file, start, std::mem::take(&mut self.hole));
+            }
+            self.length += run as u64;
+            data = &data[run..];
+        }
+        Ok(())
+    }
+    fn finish(self) -> io::Result<File> {
+        self.file.set_len(self.length)?;
+        Ok(self.file)
     }
 }
 fn decode_gzip(
     image: &ResolvedImage,
-    stage: &Dir,
-    mut output: File,
+    source: impl Read,
+    output: File,
     closed: &tokio::sync::watch::Receiver<bool>,
 ) -> Result<(), ImageError> {
     use std::io::{BufRead, BufReader};
-    let chunks = chunk_stream(stage, image);
-    let mut source = BufReader::with_capacity(65536, chunks);
+    let mut source = BufReader::with_capacity(65536, Compressed::new(image, source));
+    let mut output = SparseOutput {
+        file: output,
+        length: 0,
+        hole: 0,
+    };
     let mut bytes = 0u64;
     let mut digest = Sha256::new();
     let mut first = true;
@@ -518,20 +766,22 @@ fn decode_gzip(
                 .checked_add(n as u64)
                 .filter(|n| *n <= image.disk_bytes.min(image.limits.disk_bytes))
                 .ok_or(ImageError::Integrity)?;
-            output.write_all(&buffer[..n]).map_err(storage)?;
+            output.write(&buffer[..n]).map_err(storage)?;
             digest.update(&buffer[..n]);
         }
         first = false;
     }
-    let chunks = source.get_ref();
     if bytes != image.disk_bytes
         || format!("{:x}", digest.finalize()) != image.disk_sha256
-        || chunks.total != image.compressed_bytes
-        || format!("{:x}", chunks.whole.clone().finalize()) != image.compressed_sha256
+        || !source.get_ref().matches()
     {
         return Err(ImageError::Integrity);
     }
-    output.sync_all().map_err(storage)?;
+    output
+        .finish()
+        .map_err(storage)?
+        .sync_all()
+        .map_err(storage)?;
     Ok(())
 }
 fn verify_checked(
@@ -596,20 +846,12 @@ impl CacheTransaction {
         #[cfg(test)]
         let point = |name: &str| self.point.as_ref().map_or(Ok(()), |p| p(name));
         cancelled(closed)?;
-        if !self.published {
-            match regular(&self.stage, "os.disk", false, false) {
-                Ok(_) => {} // The complete set is revalidated below before publication.
-                Err(ImageError::Storage(io::ErrorKind::NotFound)) => {
-                    let file = regular(&self.stage, "disk.pending", true, true)?;
-                    file.set_len(0).map_err(storage)?;
-                    self.space(self.image.disk_bytes)?;
-                    decode_gzip(&self.image, &self.stage, file, closed)?;
-                    fs::link(&self.stage, "disk.pending", "os.disk")?;
-                }
-                Err(e) => return Err(e),
-            }
+        if self.needs_disk()? {
+            self.decode(chunk_stream(&self.stage, &self.image), closed)?;
         }
-        verify_set(&self.stage, &self.image, Some(closed))?;
+        // A disk this owner decoded was hashed as it was written; an older one is reread.
+        let reread = !self.decoded.load(Ordering::Acquire);
+        verify_set(&self.stage, &self.image, Some(closed), reread)?;
         if !self.published {
             publish_marker(
                 &self.stage,
@@ -645,7 +887,8 @@ impl CacheTransaction {
         )? {
             return Err(ImageError::Integrity);
         }
-        verify_set(&committed, &self.image, Some(closed))?;
+        // The rename kept the files just checked; installs reread the disk they copy.
+        verify_set(&committed, &self.image, Some(closed), false)?;
         cancelled(closed)?;
         #[cfg(test)]
         point("before-selector")?;
@@ -658,30 +901,137 @@ impl CacheTransaction {
             image: self.image.clone(),
         })
     }
-    pub(crate) fn start_asset(&self, index: usize) -> Result<Option<File>, ImageError> {
-        self.closed.as_ref().map_or(Ok(()), cancelled)?;
+    /// Whether the OS disk is still to be decoded; acquisition then streams chunks into `decode`.
+    pub(crate) fn needs_disk(&self) -> Result<bool, ImageError> {
+        if self.published {
+            return Ok(false);
+        }
+        match regular(&self.stage, "os.disk", false, false) {
+            Ok(_) => Ok(false),
+            Err(ImageError::Storage(io::ErrorKind::NotFound)) => Ok(true),
+            Err(e) => Err(e),
+        }
+    }
+    /// Names the disk `os.disk` only after both the compressed and raw hashes match.
+    pub(crate) fn decode(
+        &self,
+        source: impl Read,
+        closed: &tokio::sync::watch::Receiver<bool>,
+    ) -> Result<(), ImageError> {
+        let file = regular(&self.stage, "disk.pending", true, true)?;
+        file.set_len(0).map_err(storage)?;
+        self.space(self.image.disk_bytes)?;
+        decode_gzip(&self.image, source, file, closed)?;
+        fs::link(&self.stage, "disk.pending", "os.disk")?;
+        self.decoded.store(true, Ordering::Release);
+        Ok(())
+    }
+    /// Hands a chunk kept from an earlier run to a decoder that starts from the first byte.
+    #[allow(dead_code)] // Image-only harnesses omit the acquisition caller.
+    pub(crate) fn replay(
+        &self,
+        index: usize,
+        decoder: &std::sync::mpsc::SyncSender<Vec<u8>>,
+    ) -> Result<(), ImageError> {
+        self.replay_from(&format!("asset-{index}"), u64::MAX, decoder)
+    }
+    /// Hands the kept prefix of a partial chunk to the decoder before its download continues.
+    #[allow(dead_code)] // Image-only harnesses omit the acquisition caller.
+    pub(crate) fn replay_prefix(
+        &self,
+        index: usize,
+        length: u64,
+        decoder: &std::sync::mpsc::SyncSender<Vec<u8>>,
+    ) -> Result<(), ImageError> {
+        self.replay_from(&format!("pending-{index}"), length, decoder)
+    }
+    fn replay_from(
+        &self,
+        name: &str,
+        length: u64,
+        decoder: &std::sync::mpsc::SyncSender<Vec<u8>>,
+    ) -> Result<(), ImageError> {
+        let mut file = regular(&self.stage, name, false, false)?.take(length);
+        loop {
+            self.closed.as_ref().map_or(Ok(()), cancelled)?;
+            let mut bytes = vec![0; 65536];
+            let n = file.read(&mut bytes).map_err(storage)?;
+            if n == 0 {
+                return Ok(());
+            }
+            bytes.truncate(n);
+            decoder
+                .send(bytes)
+                .map_err(|_| ImageError::Storage(io::ErrorKind::BrokenPipe))?;
+        }
+    }
+    /// A completed asset kept from an earlier run, rehashed; `true` when it is in place.
+    fn kept_asset(&self, index: usize) -> Result<bool, ImageError> {
         let asset = self
             .image
             .assets
             .get(index)
             .ok_or(ImageError::Invalid("asset index"))?;
-        let name = format!("asset-{index}");
-        match regular(&self.stage, &name, false, false) {
+        match regular(&self.stage, &format!("asset-{index}"), false, false) {
             Ok(mut file) => {
                 verify_checked(&mut file, asset.bytes, &asset.sha256, self.closed.as_ref())?;
                 self.sync_namespace()?;
-                return Ok(None);
+                Ok(true)
             }
-            Err(ImageError::Storage(io::ErrorKind::NotFound)) => {}
-            Err(e) => return Err(e),
+            Err(ImageError::Storage(io::ErrorKind::NotFound)) if self.published => {
+                Err(ImageError::Integrity)
+            }
+            Err(ImageError::Storage(io::ErrorKind::NotFound)) => Ok(false),
+            Err(e) => Err(e),
         }
-        if self.published {
-            return Err(ImageError::Integrity);
+    }
+    /// Opens an asset's download from its first byte, discarding any partial copy.
+    pub(crate) fn start_asset(&self, index: usize) -> Result<Option<File>, ImageError> {
+        self.closed.as_ref().map_or(Ok(()), cancelled)?;
+        if self.kept_asset(index)? {
+            return Ok(None);
         }
+        let asset = &self.image.assets[index];
         let file = regular(&self.stage, &format!("pending-{index}"), true, true)?;
         file.set_len(0).map_err(storage)?;
         self.space(asset.bytes)?;
         Ok(Some(file))
+    }
+    /// Opens an asset's download where an interrupted one stopped. The kept prefix is hashed to
+    /// seed the running hash; the download still has to match the pinned length and SHA-256 as a
+    /// whole, so a damaged prefix fails the final check instead of being trusted.
+    pub(crate) fn resume_asset(&self, index: usize) -> Result<Option<Partial>, ImageError> {
+        self.closed.as_ref().map_or(Ok(()), cancelled)?;
+        if self.kept_asset(index)? {
+            return Ok(None);
+        }
+        let asset = &self.image.assets[index];
+        let mut file = regular(&self.stage, &format!("pending-{index}"), true, true)?;
+        let length = file.metadata().map_err(storage)?.len();
+        let mut hash = Sha256::new();
+        let mut offset = 0u64;
+        if length > 0 && length < asset.bytes {
+            let mut buffer = [0; 65536];
+            while offset < length {
+                self.closed.as_ref().map_or(Ok(()), cancelled)?;
+                let want = buffer.len().min((length - offset) as usize);
+                let n = file.read(&mut buffer[..want]).map_err(storage)?;
+                if n == 0 {
+                    break;
+                }
+                hash.update(&buffer[..n]);
+                offset += n as u64;
+            }
+        }
+        if offset == 0 || offset != length {
+            // Nothing kept, a complete-length file that was never confirmed, or a file that
+            // changed while it was read: start again from the first byte.
+            (hash, offset) = (Sha256::new(), 0);
+            file.set_len(0).map_err(storage)?;
+        }
+        file.seek(SeekFrom::Start(offset)).map_err(storage)?;
+        self.space(asset.bytes - offset)?;
+        Ok(Some(Partial { file, offset, hash }))
     }
     pub(crate) fn finish_asset(&self, index: usize) -> Result<(), ImageError> {
         self.closed.as_ref().map_or(Ok(()), cancelled)?;
@@ -698,6 +1048,13 @@ impl CacheTransaction {
         fs::link(&self.stage, &pending, &format!("asset-{index}"))?;
         self.sync_namespace()
     }
+}
+/// An asset download to continue: the open `pending-N`, positioned after its kept prefix, and the
+/// running hash of that prefix.
+pub(crate) struct Partial {
+    pub(crate) file: File,
+    pub(crate) offset: u64,
+    pub(crate) hash: Sha256,
 }
 #[cfg(test)]
 #[path = "image_cache_tests.rs"]

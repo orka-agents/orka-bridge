@@ -12,6 +12,49 @@ fn run_cancel_guest(build: &str) -> bool {
 }
 #[path = "local_vm_image.rs"]
 pub(crate) mod image;
+/// Whether the release image this build installs for `target` was built from a guest that
+/// `accepts` lists as handling API keys.
+#[cfg_attr(
+    not(any(
+        test,
+        all(windows, target_arch = "x86_64"),
+        all(target_os = "macos", target_arch = "aarch64")
+    )),
+    allow(dead_code)
+)]
+fn release_accepts_keys(
+    target: crate::runtime::image_types::ImageTarget,
+    accepts: impl Fn(&str) -> bool,
+) -> bool {
+    image::shipping_image(target)
+        .and_then(|image| image.build_source_commit())
+        .is_some_and(|build| accepts(&build))
+}
+/// Whether the image this build installs on this computer accepts an API key. Until one does,
+/// a key would be refused, so setup keeps offering Copilot first.
+pub fn installs_key_image() -> bool {
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    {
+        release_accepts_keys(
+            crate::runtime::image_types::ImageTarget::WindowsAmd64,
+            crate::runtime::client::model_key_guest,
+        )
+    }
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    {
+        release_accepts_keys(
+            crate::runtime::image_types::ImageTarget::MacosArm64,
+            crate::runtime::client::model_key_guest,
+        )
+    }
+    #[cfg(not(any(
+        all(windows, target_arch = "x86_64"),
+        all(target_os = "macos", target_arch = "aarch64")
+    )))]
+    {
+        false
+    }
+}
 #[cfg(any(
     test,
     all(windows, target_arch = "x86_64"),
@@ -99,6 +142,12 @@ fn wait_for_infrastructure(
         Ok(()) => Ok(session),
         Err(error) => {
             if let Err(cleanup) = session.stop() {
+                if matches!(cleanup, RuntimeError::ShutdownForced) {
+                    // The worker has confirmed termination and cleared its
+                    // lease. Drop this wrapper; the failure still gates retry.
+                    eprintln!("Orka infrastructure startup failed: {}; guest shutdown timed out and hard stop completed.", failure_reason(&error));
+                    return Err(cleanup);
+                }
                 // Keep the entire session, not just its error, until process exit.
                 std::mem::forget(session);
                 return Err(RuntimeError::StopUnconfirmed(format!(
@@ -221,14 +270,21 @@ pub fn configured(
             development.1,
             release,
         ) {
-            return LocalVm::new(Arc::new(NativeFactory {
-                resources: resources.clone(),
-                data: data.clone(),
-                root,
-                cache: local.join("image-cache-v1"),
-                source,
-                pending: Arc::new(Mutex::new(JournalCustody(None))),
-            }));
+            let close_origin = Arc::new(Mutex::new(None));
+            return LocalVm::make_with_close_origin(
+                Some(Arc::new(NativeFactory {
+                    resources: resources.clone(),
+                    data: data.clone(),
+                    root,
+                    cache: local.join("image-cache-v1"),
+                    source,
+                    pending: Arc::new(Mutex::new(JournalCustody(None))),
+                    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+                    close_origin: close_origin.clone(),
+                })),
+                false,
+                close_origin,
+            );
         }
     }
     let _ = (resources, data, local);
@@ -343,15 +399,97 @@ fn read_runtime_manifest(root: &Path, pin: &FilePin) -> Result<Vec<FilePin>, Run
     pins.push(pin.clone()); // Nested provenance manifest is itself in the exact inventory.
     Ok(pins)
 }
+/// The bundled VM engine, checked against the compiled manifest pin. A missing folder or
+/// file, or bytes that differ from the pins, is reported as an incomplete engine beside
+/// Bridge, not as a bare OS error. Other errors, such as denied access, keep their cause.
+#[cfg(any(test, all(windows, target_arch = "x86_64")))]
+fn verified_engine(
+    root: PathBuf,
+    pin: &FilePin,
+) -> Result<crate::runtime::windows::inputs::VerifiedWindowsInputs, RuntimeError> {
+    use std::io::ErrorKind;
+    read_runtime_manifest(&root, pin)
+        .and_then(|pins| verify_windows_runtime(&pins, root))
+        .map_err(|error| match error {
+            RuntimeError::Io(error)
+                if matches!(
+                    error.kind(),
+                    ErrorKind::NotFound | ErrorKind::NotADirectory | ErrorKind::InvalidData
+                ) =>
+            {
+                RuntimeError::EngineIncomplete(Some(error))
+            }
+            RuntimeError::Unavailable => RuntimeError::EngineIncomplete(None),
+            error => error,
+        })
+}
+/// This computer's OS product version for Copy details for help, as the image policy reads it.
+pub(crate) fn host_version() -> Option<String> {
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    let target = crate::runtime::image_types::ImageTarget::WindowsAmd64;
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    let target = crate::runtime::image_types::ImageTarget::MacosArm64;
+    #[cfg(any(
+        all(windows, target_arch = "x86_64"),
+        all(target_os = "macos", target_arch = "aarch64")
+    ))]
+    return image::native_host_target(target)
+        .ok()
+        .map(|host| host.host_version);
+    #[cfg(not(any(
+        all(windows, target_arch = "x86_64"),
+        all(target_os = "macos", target_arch = "aarch64")
+    )))]
+    None
+}
+/// Whether the engine bundled beside the app is complete, for Copy details for help. On
+/// Windows this is the same check a start makes (`verified_engine`), so it agrees with the
+/// EngineMissing cause; on a Mac, the same VM helper check (`helper_path`). None where this build bundles no engine or
+/// the check failed for another reason, such as denied access.
+pub(crate) fn bundled_files_complete(resources: Option<&Path>) -> Option<bool> {
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    return engine_complete(resources?.join("native/qemu"), &runtime_manifest_pin());
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    return complete(crate::runtime::apple_input::helper_path(resources?));
+    #[cfg(not(any(
+        all(windows, target_arch = "x86_64"),
+        all(target_os = "macos", target_arch = "aarch64")
+    )))]
+    {
+        let _ = resources;
+        None
+    }
+}
+#[cfg(any(test, all(windows, target_arch = "x86_64")))]
+fn engine_complete(root: PathBuf, pin: &FilePin) -> Option<bool> {
+    complete(verified_engine(root, pin))
+}
+/// The bundled-files fact from the same check a start makes, so it agrees with EngineMissing.
+#[cfg(any(
+    test,
+    all(windows, target_arch = "x86_64"),
+    all(target_os = "macos", target_arch = "aarch64")
+))]
+fn complete<T>(check: Result<T, RuntimeError>) -> Option<bool> {
+    match check {
+        Ok(_) => Some(true),
+        Err(RuntimeError::EngineIncomplete(_)) => Some(false),
+        Err(_) => None,
+    }
+}
+/// Reading the saved record is still before any stage; `verifying` is called only once it
+/// has opened, as checking its image begins.
 fn reopen(
     root: &Path,
     source: &mut image::ImageSource,
+    verifying: impl FnOnce(),
 ) -> Result<Option<(Journal, Arc<InstalledImageSet>)>, RuntimeError> {
     match fs::symlink_metadata(root) {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(error) => Err(error.into()),
         Ok(_) => {
             let journal = Journal::open(root)?;
+            verifying();
             let image = image::open_selected(source, &journal)?;
             Ok(Some((journal, image)))
         }
@@ -369,6 +507,8 @@ struct NativeFactory {
     cache: PathBuf,
     source: image::ImageSource,
     pending: Arc<Mutex<JournalCustody>>,
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    close_origin: Arc<Mutex<Option<std::time::Instant>>>,
 }
 #[cfg(any(
     test,
@@ -397,6 +537,12 @@ impl JournalCustody {
     all(target_os = "macos", target_arch = "aarch64")
 ))]
 impl LocalFactory for NativeFactory {
+    fn creation_consumed(&self) -> Option<bool> {
+        Some(
+            self.pending.lock().ok()?.0.as_ref()?.record().phase
+                == crate::runtime::journal::StatePhase::Consumed,
+        )
+    }
     fn preflight_replacement(&self, target: &UpgradeTarget) -> Result<(), RuntimeError> {
         self.pending
             .lock()
@@ -410,6 +556,48 @@ impl LocalFactory for NativeFactory {
             .0
             .take();
         Ok(())
+    }
+    fn fresh_image(&self) -> crate::workspace_fresh::FreshImage {
+        use crate::workspace_fresh::{download_sizes, image_cached, FreshImage};
+        match &self.source {
+            image::ImageSource::Pinned { profile, .. } => {
+                if image_cached(&self.cache, &profile.pin.manifest_sha256) {
+                    FreshImage::Cached
+                } else {
+                    FreshImage::Download {
+                        bytes: download_sizes(&profile.manifest).map(|(download, _)| download),
+                    }
+                }
+            }
+            #[cfg(debug_assertions)]
+            image::ImageSource::Development => FreshImage::Unknown,
+        }
+    }
+    fn fresh_download_check(&self) -> crate::local_vm::FreshCheck<'_> {
+        use crate::workspace_fresh::{cached_check, download_check, download_sizes};
+        Box::pin(async move {
+            let (profile, host) = match &self.source {
+                image::ImageSource::Pinned { profile, host } => (profile, host),
+                #[cfg(debug_assertions)]
+                image::ImageSource::Development => return Ok(()),
+            };
+            // First install would refuse an image this host cannot use, so nothing moves for it.
+            let resolved = profile
+                .validate_host(host)
+                .map_err(|_| (crate::workspace_fresh::Refusal::Unavailable, None))?;
+            // A cached image is hashed in full before anything is stopped or retired.
+            let cache = self.cache.clone();
+            let cached = tokio::task::spawn_blocking(move || cached_check(&cache, &resolved))
+                .await
+                .unwrap_or(Some(Err(crate::workspace_fresh::Refusal::Unavailable)));
+            if let Some(cached) = cached {
+                return cached.map_err(|reason| (reason, None));
+            }
+            let needed = download_sizes(&profile.manifest).map(|(_, needed)| needed);
+            download_check(&self.cache, &profile.pin, needed.unwrap_or(0))
+                .await
+                .map_err(|reason| (reason, needed))
+        })
     }
     /// Explicit replace/retry already renamed A and created B under this exact
     /// root; keep that live journal so an ordinary later start reuses its
@@ -438,6 +626,8 @@ impl LocalFactory for NativeFactory {
             self.source.clone(),
             self.cache.clone(),
         );
+        #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+        let close_origin = self.close_origin.clone();
         Box::pin(blocking_start(move |runtime| {
             use crate::runtime::{self, types::BackendKind};
             if *closed.borrow() {
@@ -452,10 +642,9 @@ impl LocalFactory for NativeFactory {
                             &root,
                             bridge_runtime_protocol::Uuid::nil(),
                         )?;
-                        let path = resources.join("native/qemu");
-                        Arc::new(verify_windows_runtime(
-                            &read_runtime_manifest(&path, &runtime_manifest_pin())?,
-                            path,
+                        Arc::new(verified_engine(
+                            resources.join("native/qemu"),
+                            &runtime_manifest_pin(),
                         )?)
                     };
                     // Admission must use the exact live creator journal when present.
@@ -500,16 +689,24 @@ impl LocalFactory for NativeFactory {
                     let cancel_supported =
                         run_cancel_guest(&installed.identity().build_source_commit);
                     let journal = custody.take_for_launch(&closed)?;
+                    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+                    let generation = journal.record().generation;
                     drop(custody); // A stopped worker returns the original owner through this slot.
                     #[cfg(windows)]
                     let native =
                         start_windows_session(inputs, journal, installed, &root, utc, pending)?;
                     #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
                     let session = runtime::apple_session::AppleVmSession::launch_retaining(
-                        resources, journal, installed, utc, pending,
+                        resources,
+                        journal,
+                        installed,
+                        utc,
+                        pending,
+                        closed.clone(),
+                        close_origin,
                     )?;
                     #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-                    let native = NativeSession(session, installation, cancel_supported);
+                    let native = NativeSession(session, installation, generation, cancel_supported);
                     wait_for_infrastructure(Box::new(native), closed, runtime)
                 },
             )?
@@ -529,6 +726,7 @@ fn start_windows_session(
     // shutdown releases its worker before diagnostics are written.
     let diagnostic_root = crate::runtime::windows::security::private_af_directory(root)?;
     let installation = image.installation_id();
+    let generation = journal.record().generation;
     let cancel_supported = run_cancel_guest(&image.identity().build_source_commit);
     let backend = crate::runtime::windows::backend::WindowsBackend::new(inputs);
     let failure = backend.failure_diagnostics();
@@ -543,6 +741,7 @@ fn start_windows_session(
         Ok(session) => Ok(NativeSession {
             session,
             installation,
+            generation,
             cancel_supported,
             root: root.to_owned(),
             _diagnostic_root: diagnostic_root,
@@ -560,6 +759,7 @@ fn start_windows_session(
 struct NativeSession {
     session: crate::runtime::windows::session::WindowsSession,
     installation: bridge_runtime_protocol::Uuid,
+    generation: u64,
     cancel_supported: bool,
     root: PathBuf,
     _diagnostic_root: fs::File,
@@ -568,6 +768,7 @@ struct NativeSession {
 struct NativeSession(
     crate::runtime::apple_session::AppleVmSession,
     bridge_runtime_protocol::Uuid,
+    u64,
     bool,
 );
 #[cfg(any(
@@ -575,6 +776,18 @@ struct NativeSession(
     all(target_os = "macos", target_arch = "aarch64")
 ))]
 impl LocalSession for NativeSession {
+    fn workspace_identity(&self) -> Option<crate::local_vm::WorkspaceIdentity> {
+        Some(crate::local_vm::WorkspaceIdentity {
+            #[cfg(windows)]
+            installation: self.installation,
+            #[cfg(windows)]
+            generation: self.generation,
+            #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+            installation: self.1,
+            #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+            generation: self.2,
+        })
+    }
     fn run_cancel_supported(&self) -> bool {
         #[cfg(windows)]
         {
@@ -582,7 +795,7 @@ impl LocalSession for NativeSession {
         }
         #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
         {
-            self.2
+            self.3
         }
     }
     fn with_client(
@@ -659,6 +872,21 @@ impl LocalSession for NativeSession {
         }
         #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
         self.0.stop()
+    }
+    fn lost(&mut self) -> bool {
+        #[cfg(windows)]
+        {
+            self.session.lost()
+        }
+        #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+        {
+            self.0.lost()
+        }
+        // Another native session supplies its own check; without one nothing is seen.
+        #[cfg(not(any(windows, all(target_os = "macos", target_arch = "aarch64"))))]
+        {
+            false
+        }
     }
 }
 #[cfg(test)]

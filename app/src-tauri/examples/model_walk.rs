@@ -3,6 +3,17 @@
 #[cfg(not(all(target_os = "macos", feature = "custom-protocol")))]
 fn main() {}
 
+#[cfg(all(target_os = "macos", feature = "custom-protocol"))]
+fn fixture_millis() -> u64 {
+    u64::try_from(
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis(),
+    )
+    .unwrap_or(u64::MAX)
+}
+
 // Stages are advanced only by explicit UI actions and status reads. The final
 // turn waits for Stop so the driver cannot miss that control on a fast runner.
 #[cfg(all(target_os = "macos", feature = "custom-protocol"))]
@@ -24,6 +35,10 @@ impl ChatFixture {
                 can_send: true,
                 versions: vec![],
                 error: None,
+                denied: None,
+                kept_on_cluster: false,
+                read_only: false,
+                attempts: 0,
             },
             started: None,
             fresh: true,
@@ -63,6 +78,7 @@ impl ChatFixture {
                     turn.termination_unconfirmed = true;
                 } else {
                     turn.phase = "Succeeded".into();
+                    turn.finished_at = Some(fixture_millis());
                     turn.answer = Some(if first {
                         "The checksum is ALPHA. <script>fixture</script>".into()
                     } else {
@@ -127,6 +143,7 @@ impl ChatFixture {
                         call_id: "fixture-tool".into(),
                         phase: "running".into(),
                     }],
+                    started_at: fixture_millis(),
                     ..ChatTurn::default()
                 });
                 let held = self.phase_file.as_ref().is_some_and(|path| path.exists());
@@ -209,6 +226,179 @@ fn fixture_recovery(stage: Option<&str>) -> serde_json::Value {
     recovery
 }
 
+// Phase-selected canned UpgradeStatus DTOs only; no rename, archive, vault or real
+// mutation. `key` is the BRIDGE_SETUP_PROGRESS content with its "upgrade-" prefix
+// (and, for the returning-workspace variant, its "-manage" suffix) stripped.
+#[cfg(all(target_os = "macos", feature = "custom-protocol"))]
+// Finite fixture-only metadata acknowledgement: rejection returns no new DTO;
+// only a subsequent cached read exposes changed bytes, never repaired I/O/history.
+fn upgrade_refresh_bytes(key: &str, refresh: bool, failed: &mut bool) -> Result<i64, &'static str> {
+    let rejection = matches!(key, "refresh-busy" | "refresh-io");
+    if refresh && rejection {
+        *failed = true;
+        return Err(if key == "refresh-busy" {
+            "refreshBusy"
+        } else {
+            "Synthetic owner I/O failure"
+        });
+    }
+    Ok(if !refresh && rejection && *failed {
+        1300000000
+    } else {
+        1200000000
+    })
+}
+
+#[cfg(all(target_os = "macos", feature = "custom-protocol"))]
+fn upgrade_status(key: &str) -> serde_json::Value {
+    use serde_json::json;
+    let transaction = "40000000-0000-4000-8000-000000000004";
+    let mut status = json!({"state":"none", "transaction":null, "createdAt":null,
+        "sourceReleases":["0.1.2"], "targetRelease":"0.1.3",
+        "retainedAllocatedBytes":1200000000_i64, "additionalBytes":2400000000_i64,
+        "credential":"absent", "busy":false, "error":null,
+        "repeated":false, "canReplace":false, "canRestore":false, "canCancel":false});
+    let with_transaction = [
+        "incomplete",
+        "incomplete-stop",
+        "incomplete-forced",
+        "busy",
+        "busy-locked",
+        "refresh-pending",
+        "refresh-busy",
+        "refresh-io",
+        "cancel-requested",
+        "cancel-completed",
+        "cancel-not-cancellable",
+        "forward-cancelled",
+        "fresh-absent",
+        "fresh-eligible",
+        "fresh-attention",
+        "fresh-transferred",
+        "fresh-removed",
+        "consumed",
+        "sourceSelected",
+        "sourceRetained",
+        "restoring",
+        "restored",
+    ]
+    .contains(&key);
+    if with_transaction {
+        status["transaction"] = json!(transaction);
+        status["createdAt"] = json!(1700000000_i64);
+    }
+    match key {
+        "eligible-absent" => {
+            status["state"] = json!("eligible");
+            status["canReplace"] = json!(true);
+        }
+        "eligible-credential" => {
+            status["state"] = json!("eligible");
+            status["credential"] = json!("eligible");
+            status["canReplace"] = json!(true);
+        }
+        "eligible-offline" => {
+            status["state"] = json!("eligible");
+            status["canReplace"] = json!(true);
+            status["error"] = json!("network");
+        }
+        "eligible-nospace" => {
+            status["state"] = json!("eligible");
+            status["canReplace"] = json!(true);
+            status["error"] = json!("noSpace");
+        }
+        "sourceSelected" | "sourceRetained" | "restoring" => {
+            // These are independent canned observations, not a transaction replay.
+            // A distinct visible-details witness prevents identical recovery prose
+            // from acknowledging the preceding sourceSelected scene.
+            if key == "sourceRetained" {
+                status["transaction"] = json!("40000000-0000-4000-8000-000000000005");
+            }
+            status["state"] = json!(key);
+            status["canReplace"] = json!(key != "restoring");
+            status["canRestore"] = json!(true);
+        }
+        "incomplete" => {
+            status["state"] = json!("incomplete");
+            status["canReplace"] = json!(true);
+        }
+        "incomplete-stop" | "incomplete-forced" => {
+            status["state"] = json!("incomplete");
+            status["error"] = json!(if key == "incomplete-stop" {
+                "stopUnconfirmed"
+            } else {
+                "forcedStop"
+            });
+        }
+        "busy"
+        | "busy-locked"
+        | "cancel-requested"
+        | "cancel-completed"
+        | "cancel-not-cancellable" => {
+            status["state"] = json!("sourceSelected");
+            status["busy"] = json!(true);
+            status["canCancel"] = json!(key != "busy-locked");
+            status["canRestore"] = json!(key == "cancel-requested");
+        }
+        "refresh-pending" | "refresh-busy" | "refresh-io" | "forward-cancelled" => {
+            status["state"] = json!("incomplete");
+            status["canReplace"] = json!(true);
+            if key.starts_with("refresh-") {
+                status["canRestore"] = json!(true);
+                status["error"] = json!("unknown");
+            }
+        }
+        "fresh-absent" => {
+            status["state"] = json!("fresh");
+            status["canRestore"] = json!(true);
+        }
+        "fresh-eligible" => {
+            status["state"] = json!("fresh");
+            status["credential"] = json!("eligible");
+            status["canRestore"] = json!(true);
+        }
+        "fresh-attention" => {
+            status["state"] = json!("fresh");
+            status["credential"] = json!("attention");
+            status["canRestore"] = json!(true);
+        }
+        "fresh-transferred" => {
+            status["state"] = json!("fresh");
+            status["credential"] = json!("transferred");
+            status["canRestore"] = json!(true);
+        }
+        "fresh-removed" => {
+            status["state"] = json!("fresh");
+            status["credential"] = json!("removed");
+            status["canRestore"] = json!(true);
+        }
+        "consumed" => {
+            status["state"] = json!("consumed");
+            status["canRestore"] = json!(true);
+        }
+        "restored" => {
+            status["state"] = json!("restored");
+            status["repeated"] = json!(true);
+            status["canReplace"] = json!(true);
+        }
+        "conflict" => {
+            status["state"] = json!("conflict");
+        }
+        _ => {}
+    }
+    status
+}
+
+// Restore fixture-only presentation intent after old-page callbacks have gone away.
+#[cfg(all(target_os = "macos", feature = "custom-protocol"))]
+const UPGRADE_INITIALIZE: &str = r#"
+const upgradeIntent = sessionStorage.getItem('bridge.fixture.upgradeIntent');
+if (upgradeIntent === 'pending' || upgradeIntent === 'attempted') {
+    localStorage.setItem('bridge.firstTest.v1', upgradeIntent);
+    sessionStorage.removeItem('bridge.fixture.upgradeIntent');
+}
+"#;
+
 #[cfg(all(target_os = "macos", feature = "custom-protocol"))]
 fn main() {
     use serde_json::json;
@@ -244,6 +434,8 @@ fn main() {
     // selector creates it; reset clears this flag, never a real store or file.
     let mismatched = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let first_test_pending = std::sync::atomic::AtomicBool::new(false);
+    let upgrade_scene = std::sync::atomic::AtomicU8::new(0);
+    let upgrade_ack = std::sync::Mutex::new((String::new(), false));
     let cluster_selected = std::sync::atomic::AtomicBool::new(false);
     let target = json!({"id":"42345678-1234-4234-8234-123456789abc",
         "context_id":"52345678-1234-4234-8234-123456789abc", "context_name":"team-dev",
@@ -260,6 +452,7 @@ fn main() {
     let run_source = std::sync::Mutex::new(source.clone());
     let run_attempt = std::sync::Mutex::new(None::<String>);
     tauri::Builder::default()
+        .append_invoke_initialization_script(UPGRADE_INITIALIZE)
         .setup(|app| {
             app.get_webview_window("main")
                 .unwrap()
@@ -269,6 +462,10 @@ fn main() {
         .invoke_handler(move |invoke| {
             let capture_phase = setup_progress.as_ref().and_then(|path| std::fs::read_to_string(path).ok());
             let account_scene = matches!(capture_phase.as_deref(), Some("cluster-account-picker" | "cluster-account-forbidden"));
+            if capture_phase.as_deref().is_some_and(|phase| phase.starts_with("upgrade-")) {
+                assert!(!matches!(invoke.message.command(), "setup_connect_model" | "agent_run" | "agent_chat_send" | "agent_chat_reconnect" | "setup_select_local"),
+                    "Upgrade capture must never auto-Connect, Test, Chat or start a workspace");
+            }
             let reply = match invoke.message.command() {
                 "overview_files" => {
                     let content = agent.lock().unwrap();
@@ -335,7 +532,8 @@ fn main() {
                         "agentType":"runtime","model":"team-model","tools":["web_fetch"],"record":null
                     }]
                 },{
-                    "key":"team-remembered","context":"team-west","service":"control/orka","namespace":"agents",
+                    // A long remembered label exercises the Overview filter; discovery fixtures below remain independent.
+                    "key":"team-remembered","context":format!("context-{}", "unbrokensegment".repeat(7)),"service":"control/orka","namespace":"agents",
                     "stale":true,"observedAt":null,"agents":[]
                 }]})
                 },
@@ -375,8 +573,12 @@ fn main() {
                 "cluster_places" => json!({"places":[{
                     "key":"team-observed", "context":"team-dev", "service":"control/orka", "namespace":"agents",
                     "stale":false, "observedAt":1234567890000_u64, "agents":[]
-                }], "selectedKey":cluster_selected.load(std::sync::atomic::Ordering::SeqCst).then_some("team-observed"), "persistenceState":"complete"}),
+                }], "selectedKey":cluster_selected.load(std::sync::atomic::Ordering::SeqCst).then_some("team-observed"), "persistenceState":"complete",
+                    // Required since places report lost access; this synthetic place never loses it.
+                    "accessLost":false}),
                 "cluster_reconnect" => target.clone(),
+                // The walk opens no dashboard window; a synthetic place answers as one that serves it.
+                "dashboard_open" => json!({"outcome":"opened"}),
                 "cluster_use" => {
                     if account_scene {
                         assert!(matches!(invoke.message.payload(), tauri::ipc::InvokeBody::Json(args)
@@ -501,6 +703,43 @@ fn main() {
                         return true;
                     }
                     if command == "setup_status" {
+                        if let Some(p) = phase.as_deref().filter(|p| p.starts_with("upgrade-")) {
+                            let manage = p.ends_with("-manage");
+                            // Interactive scenes get a fresh renderer so component-local acknowledgements
+                            // cannot leak into the next named capture. IDs remain a finite fixture roster.
+                            let group = match p.strip_prefix("upgrade-").and_then(|key| key.strip_suffix("-manage")) {
+                                Some("refresh-pending") => 3,
+                                Some("refresh-busy") => 4,
+                                Some("refresh-io") => 5,
+                                Some("cancel-requested") => 6,
+                                Some("cancel-completed") => 7,
+                                Some("cancel-not-cancellable") => 8,
+                                Some("forward-cancelled") => 9,
+                                Some("busy-locked") => 10,
+                                Some("incomplete-forced") => 11,
+                                _ => if manage { 2 } else { 1 },
+                            };
+                            if upgrade_scene.swap(group, std::sync::atomic::Ordering::SeqCst) != group {
+                                workspace.lock().unwrap().returning = manage;
+                                first_test_pending.store(true, std::sync::atomic::Ordering::SeqCst);
+                                running.store(false, std::sync::atomic::Ordering::SeqCst);
+                                connected.store(false, std::sync::atomic::Ordering::SeqCst);
+                                let intent = if manage { "attempted" } else { "pending" };
+                                invoke.message.webview()
+                                    .eval(format!("sessionStorage.setItem('bridge.fixture.upgradeIntent', '{intent}'); location.reload();"))
+                                    .expect("fixture upgrade renderer reload");
+                            }
+                        }
+                        if phase.as_deref() == Some("setup-forced-stop") {
+                            let mut state = workspace.lock().unwrap();
+                            if state.returning {
+                                state.returning = false;
+                                invoke.message.webview().eval("localStorage.removeItem('bridge.firstTest.v1'); location.reload();").expect("fixture first-run recovery reload");
+                            }
+                            invoke.resolver.resolve(json!({"selected":"localVm", "localVm":"failed", "model":"locked", "modelSupported":true,
+                                "workspaceFailure":{"operation":"stop", "cause":"forcedStop", "codes":[]}}));
+                            return true;
+                        }
                         let progress = match phase.as_deref() {
                             Some("designer-no-destination") => Some(json!({"selected":null, "localVm":"cancelled", "model":"locked", "modelSupported":true})),
                             Some("installing") => Some(json!({"selected":"localVm", "localVm":"installing", "model":"locked", "modelSupported":true,
@@ -509,6 +748,11 @@ fn main() {
                                 "workspaceProgress":{"phase":"starting", "bytes":null, "totalBytes":null, "elapsedMs":45000, "remainingMs":null}})),
                             Some("image-update" | "image-unsupported") => Some(json!({"selected":"localVm", "localVm":"failed", "model":"locked", "modelSupported":true,
                                 "workspaceFailure":{"operation":"verify", "cause":if phase.as_deref() == Some("image-update") {"workspaceUpdateRequired"} else {"workspaceVersionUnsupported"}, "codes":[]}})),
+                            // Native UpgradeStatus eligibility (below) is what unlocks the card here,
+                            // not this setup_status failure shape, which matches the plain refusal above.
+                            Some(p) if p.starts_with("upgrade-") && p.ends_with("-manage") => Some(json!({"selected":"localVm", "localVm":"ready", "model":"available", "modelSupported":true, "workspaceReplaced":true})),
+                            Some(p) if p.starts_with("upgrade-") => Some(json!({"selected":"localVm", "localVm":"failed", "model":"locked", "modelSupported":true,
+                                "workspaceFailure":{"operation":"verify", "cause":"workspaceUpdateRequired", "codes":[]}})),
                             _ => None,
                         };
                         if let Some(progress) = progress {
@@ -521,7 +765,7 @@ fn main() {
                         let scene = match phase.as_deref() {
                             Some("workspace-scene-ready") => Some("ready"),
                             Some("workspace-scene-starting") => Some("starting"),
-                            Some("workspace-scene-failed" | "workspace-scene-stopped-unexpectedly" | "workspace-scene-stop-failed") => Some("failed"),
+                            Some("workspace-scene-failed" | "workspace-scene-stopped-unexpectedly" | "workspace-scene-stop-failed" | "workspace-scene-forced-stop") => Some("failed"),
                             Some("workspace-scene-closed") => Some("closed"),
                             _ => None,
                         };
@@ -530,7 +774,7 @@ fn main() {
                             state.selected = true;
                             state.phase = scene;
                             state.returning = true;
-                            state.stop_failed = phase.as_deref() == Some("workspace-scene-stop-failed");
+                            state.stop_failed = matches!(phase.as_deref(), Some("workspace-scene-stop-failed" | "workspace-scene-forced-stop"));
                             if reload {
                                 // Retire setup presentation once, then observe the saved selection
                                 // on a fresh renderer, just as a returning fixture session would.
@@ -539,6 +783,9 @@ fn main() {
                                     .expect("fixture returning renderer reload");
                             }
                             let mut status = state.status();
+                            if phase.as_deref() == Some("workspace-scene-forced-stop") {
+                                status["workspaceFailure"]["cause"] = json!("forcedStop");
+                            }
                             if phase.as_deref() == Some("workspace-scene-stopped-unexpectedly") {
                                 status["workspaceFailure"] = json!({"operation":"start", "cause":"unknown", "codes":[]});
                                 status["localVmError"] = json!("Synthetic workspace stopped unexpectedly.");
@@ -633,9 +880,11 @@ fn main() {
                     state.status()
                 }
                 "setup_example" => json!({"agent":original, "tests":tests}),
+                // Finite facts in the native shape; the fixture has no bundled engine to check.
+                "setup_help_facts" => serde_json::to_value(bridge_engine::setup::help::help_facts(None)).unwrap(),
                 // Sizing is synthetic, distinct from transfer progress above. The renderer
                 // must show decimal GB without treating materialized image bytes as a download.
-                "setup_requirements" => json!({"memoryBytes":4294967296_u64, "imageBytes":3006477107_u64, "stateDiskBytes":21474836480_u64, "downloadBytes":2800000000_u64}),
+                "setup_requirements" => json!({"memoryBytes":4294967296_u64, "stateDiskBytes":21474836480_u64, "downloadBytes":2800000000_u64, "setupDiskBytes":null, "freeDiskBytes":null, "readySeconds":null}),
                 "setup_preflight" => {
                     let phase = setup_progress.as_ref().and_then(|path| std::fs::read_to_string(path).ok());
                     let unknown = phase.as_deref() == Some("preflight-unknown");
@@ -658,11 +907,19 @@ fn main() {
                     connected.store(true, std::sync::atomic::Ordering::SeqCst);
                     key_connected.store(false, std::sync::atomic::Ordering::SeqCst);
                     // A synthetic login only; no GitHub CLI or credential is read.
-                    let vendor = matches!(invoke.message.payload(), tauri::ipc::InvokeBody::Json(args) if !args["vendor"].is_null());
+                    let (vendor, model) = match invoke.message.payload() {
+                        tauri::ipc::InvokeBody::Json(args) => (!args["vendor"].is_null(), args["model"].as_str().map(String::from)),
+                        _ => (false, None),
+                    };
+                    // No model yet stands for a saved choice of the fixed catalog's first model.
                     if vendor { json!({"ready":true}) } else {
-                        json!({"ready":true, "connection":{"kind":"copilot", "model":"gpt-5.6-terra", "account":"synthetic-user"}})
+                        json!({"ready":true, "connection":{"kind":"copilot", "model":model.unwrap_or_else(|| "gpt-5.6-terra".into()), "account":"synthetic-user"}})
                     }
                 }
+                // A fixed Copilot catalog: the walk never asks GitHub or reads GitHub CLI.
+                // GitHub CLI signed in: Copilot stays the first route in the walk.
+                "setup_github_cli" => json!("signedIn"),
+                "setup_check_model" => json!({"account":"synthetic-user", "models":[{"id":"gpt-5.6-terra"}, {"id":"gpt-6.1-terra"}], "preselected":"gpt-5.6-terra"}),
                 "setup_connect_key" => {
                     let tauri::ipc::InvokeBody::Json(args) = invoke.message.payload() else { return false; };
                     let vendor = args["vendor"].as_str().unwrap_or("");
@@ -747,6 +1004,74 @@ fn main() {
                         return true;
                     }
                     json!({"ready":false})
+                }
+                // Finite synthetic owner transitions only; never VM/filesystem/vault mutation.
+                "workspace_upgrade_status" | "workspace_upgrade_replace" | "workspace_upgrade_retry"
+                | "workspace_upgrade_restore" | "workspace_upgrade_transfer" | "workspace_upgrade_remove"
+                | "workspace_upgrade_cancel" => {
+                    let command = invoke.message.command();
+                    let phase = capture_phase.as_deref().unwrap_or("");
+                    let key = phase.strip_prefix("upgrade-").and_then(|k| k.strip_suffix("-manage")).or_else(|| phase.strip_prefix("upgrade-")).unwrap_or("");
+                    let tauri::ipc::InvokeBody::Json(args) = invoke.message.payload() else {
+                        panic!("Upgrade fixture requires JSON arguments");
+                    };
+                    let empty = args.is_null() || args.as_object().is_some_and(|args| args.is_empty());
+                    let manual = matches!(key, "refresh-pending" | "refresh-busy" | "refresh-io")
+                        && args.as_object().is_some_and(|args| args.len() == 1 && args.get("refresh") == Some(&json!(true)));
+                    let expected_call = match command {
+                        "workspace_upgrade_status" => empty || manual,
+                        "workspace_upgrade_cancel" => matches!(key, "cancel-requested" | "cancel-completed" | "cancel-not-cancellable") && empty,
+                        "workspace_upgrade_retry" => key == "forward-cancelled"
+                            && args.as_object().is_some_and(|args| args.len() == 1 && args.get("transaction") == Some(&json!("40000000-0000-4000-8000-000000000004"))),
+                        _ => false,
+                    };
+                    // Fail the fixture even if React catches an unexpected mutation/error.
+                    assert!(expected_call, "Unexpected upgrade capture call: {command} {args}");
+                    let mut ack = upgrade_ack.lock().unwrap();
+                    if ack.0 != key { *ack = (key.to_owned(), false); }
+                    let mut status = upgrade_status(key);
+                    if ack.1 && key.starts_with("cancel-") {
+                        status["canCancel"] = json!(false);
+                        if key == "cancel-completed" {
+                            status["state"] = json!("incomplete");
+                            status["busy"] = json!(false);
+                            status["canReplace"] = json!(true);
+                        }
+                    }
+                    match command {
+                        "workspace_upgrade_status" => {
+                            let refresh = matches!(invoke.message.payload(), tauri::ipc::InvokeBody::Json(args) if args["refresh"] == true);
+                            match upgrade_refresh_bytes(key, refresh, &mut ack.1) {
+                                Ok(bytes) => status["retainedAllocatedBytes"] = json!(bytes),
+                                Err(error) => {
+                                    invoke.resolver.reject(error);
+                                    return true;
+                                }
+                            }
+                            if refresh && key == "refresh-pending" {
+                                let selector = setup_progress.clone();
+                                let resolver = invoke.resolver;
+                                let selected_phase = phase.to_owned();
+                                tauri::async_runtime::spawn(async move {
+                                    while selector.as_ref().and_then(|path| std::fs::read_to_string(path).ok()).as_deref() == Some(selected_phase.as_str()) {
+                                        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+                                    }
+                                    resolver.resolve(status);
+                                });
+                                return true;
+                            }
+                            status
+                        }
+                        "workspace_upgrade_cancel" if key.starts_with("cancel-") => {
+                            ack.1 = true;
+                            json!(match key { "cancel-requested" => "requested", "cancel-completed" => "completed", _ => "notCancellable" })
+                        }
+                        "workspace_upgrade_replace" | "workspace_upgrade_retry" => {
+                            json!({"outcome":if key == "forward-cancelled" { "cancelled" } else { "completed" }, "status":status})
+                        }
+                        "workspace_upgrade_cancel" => json!("notCancellable"),
+                        _ => status,
+                    }
                 }
                 _ => {
                     invoke
