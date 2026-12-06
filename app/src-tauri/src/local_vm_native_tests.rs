@@ -308,6 +308,12 @@ mod infrastructure_tests {
         }
     }
     impl LocalSession for TestSession {
+        fn workspace_identity(&self) -> Option<WorkspaceIdentity> {
+            Some(WorkspaceIdentity {
+                installation: Uuid::from_u128(42),
+                generation: 1,
+            })
+        }
         fn with_client(
             &mut self,
             work: &mut dyn FnMut(Uuid, &mut VmClient) -> Result<(), RuntimeError>,
@@ -398,6 +404,44 @@ mod infrastructure_tests {
         .unwrap();
     }
     #[tokio::test]
+    async fn identity_bound_keep_blocks_run_admission_while_it_holds_the_session() {
+        let probe = Arc::new(Probe {
+            state: AtomicU8::new(1),
+            ..Probe::default()
+        });
+        let vm = LocalVm::new(Arc::new(Factory(probe)));
+        vm.start();
+        phase(&vm, LocalVmStatus::Ready).await;
+
+        let competing = vm.clone();
+        let (identity, session_held, can_admit) = vm
+            .with_authoring_identity(move |identity| {
+                // Stand in for Keep's local save while it holds the live VM session.
+                (
+                    identity,
+                    competing.inner.session.try_lock().is_err(),
+                    competing.try_authoring().is_some(),
+                )
+            })
+            .await
+            .unwrap();
+        assert_eq!(identity.installation, Uuid::from_u128(42));
+        assert!(session_held);
+        assert!(
+            !can_admit,
+            "Run could be admitted while Keep holds the session"
+        );
+        let run_lease = vm.try_authoring().expect("Keep must release its lease");
+        assert!(matches!(
+            vm.with_authoring_identity(|_| panic!("Keep must not enter during Run"))
+                .await,
+            Err(RuntimeError::Busy)
+        ));
+        assert!(vm.authoring_current(&run_lease));
+        drop(run_lease);
+        vm.shutdown().await.unwrap();
+    }
+    #[tokio::test]
     async fn starting_infrastructure_locks_credentials_and_connect_until_ready() {
         let probe = Arc::new(Probe::default());
         let vm = LocalVm::new(Arc::new(Factory(probe.clone())));
@@ -414,7 +458,7 @@ mod infrastructure_tests {
             .with_client(|_, _| panic!("credential capture must not be admitted"))
             .await
             .is_err());
-        assert!(vm.connect_model(store).await.is_err());
+        assert!(vm.connect_model(store, None).await.is_err());
         assert_eq!(vm.status(), LocalVmStatus::Starting);
         probe.state.store(1, Ordering::SeqCst);
         phase(&vm, LocalVmStatus::Ready).await;
@@ -1237,6 +1281,44 @@ fn authenticated_nested_manifest_is_part_of_the_complete_runtime_inventory() {
     assert!(verify_windows_runtime(&pins, root.to_owned()).is_err());
 }
 #[test]
+fn bundled_engine_check_agrees_with_the_engine_missing_cause() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    // The folder itself missing is what a partly extracted download looks like.
+    assert_eq!(
+        engine_complete(root.join("missing"), &runtime_manifest_pin()),
+        Some(false)
+    );
+    fs::create_dir(root.join("bin")).unwrap();
+    fs::create_dir(root.join("provenance")).unwrap();
+    let bytes = b"inert runtime fixture";
+    let sha = format!("{:x}", Sha256::digest(bytes));
+    for name in ["qemu-img.exe", "qemu-system-x86_64.exe"] {
+        fs::write(root.join("bin").join(name), bytes).unwrap();
+    }
+    let manifest = serde_json::to_vec(&serde_json::json!({"files":[
+        {"path":"bin/qemu-img.exe","bytes":bytes.len(),"sha256":sha},
+        {"path":"bin/qemu-system-x86_64.exe","bytes":bytes.len(),"sha256":sha}
+    ]}))
+    .unwrap();
+    let pin = FilePin {
+        name: "provenance/runtime-manifest.json".into(),
+        bytes: manifest.len() as u64,
+        sha256: format!("{:x}", Sha256::digest(&manifest)),
+    };
+    fs::write(root.join(&pin.name), &manifest).unwrap();
+    assert_eq!(engine_complete(root.to_owned(), &pin), Some(true));
+    // Same size, different bytes: incomplete, exactly as a start would report it.
+    fs::write(root.join("bin/qemu-img.exe"), b"inert runtime fixtur!").unwrap();
+    assert_eq!(engine_complete(root.to_owned(), &pin), Some(false));
+    assert!(matches!(
+        verified_engine(root.to_owned(), &pin),
+        Err(RuntimeError::EngineIncomplete(_))
+    ));
+    fs::remove_file(root.join("bin/qemu-img.exe")).unwrap();
+    assert_eq!(engine_complete(root.to_owned(), &pin), Some(false));
+}
+#[test]
 fn missing_manifest_and_untrusted_self_description_cannot_supply_runtime_pins() {
     let temp = tempfile::tempdir().unwrap();
     assert!(read_runtime_manifest(temp.path(), &runtime_manifest_pin()).is_err());
@@ -1248,18 +1330,121 @@ fn missing_manifest_and_untrusted_self_description_cannot_supply_runtime_pins() 
     .unwrap();
     assert!(read_runtime_manifest(temp.path(), &runtime_manifest_pin()).is_err());
 }
+fn engine_failure(error: RuntimeError) -> WorkspaceFailure {
+    assert!(
+        matches!(error, RuntimeError::EngineIncomplete(_)),
+        "{error:?}"
+    );
+    WorkspaceFailure::from_error(&error, WorkspaceOperation::Start)
+}
+#[cfg(unix)]
+#[test]
+fn a_missing_or_non_executable_mac_helper_is_an_incomplete_engine() {
+    use crate::runtime::apple_input::helper_path;
+    use std::os::unix::fs::PermissionsExt;
+    let temp = tempfile::tempdir().unwrap();
+    let native = temp.path().join("native");
+    let helper = native.join("BridgeVM");
+    let incomplete = |expected: Option<bool>| {
+        assert_eq!(complete(helper_path(temp.path())), expected);
+        let failure = engine_failure(helper_path(temp.path()).unwrap_err());
+        assert_eq!(failure.operation, WorkspaceOperation::Begin);
+        assert_eq!(failure.cause, WorkspaceCause::EngineMissing);
+    };
+    incomplete(Some(false)); // No native folder.
+    fs::write(&native, b"").unwrap();
+    incomplete(Some(false)); // `native` is not a folder.
+    fs::remove_file(&native).unwrap();
+    fs::create_dir_all(helper.join("dir")).unwrap();
+    incomplete(Some(false)); // The helper is a folder.
+    fs::remove_dir_all(&helper).unwrap();
+    fs::write(&helper, b"#!/bin/sh\n").unwrap();
+    fs::set_permissions(&helper, fs::Permissions::from_mode(0o600)).unwrap();
+    incomplete(Some(false)); // Not executable.
+    fs::set_permissions(&helper, fs::Permissions::from_mode(0o700)).unwrap();
+    assert_eq!(helper_path(temp.path()).unwrap(), helper);
+    assert_eq!(complete(helper_path(temp.path())), Some(true));
+    // Denied access is not an incomplete engine: its cause is kept and the fact stays unknown.
+    fs::set_permissions(&native, fs::Permissions::from_mode(0o000)).unwrap();
+    let denied = helper_path(temp.path());
+    fs::set_permissions(&native, fs::Permissions::from_mode(0o700)).unwrap();
+    let denied = denied.unwrap_err();
+    assert!(
+        matches!(&denied, RuntimeError::Io(e) if e.kind() == std::io::ErrorKind::PermissionDenied),
+        "{denied:?}"
+    );
+    assert_eq!(complete::<()>(Err(denied)), None);
+}
+#[test]
+fn a_missing_vm_engine_folder_is_reported_as_an_incomplete_engine() {
+    let temp = tempfile::tempdir().unwrap();
+    let error = verified_engine(temp.path().join("native/qemu"), &runtime_manifest_pin())
+        .err()
+        .unwrap();
+    // The OS text stays in the private detail; only the finite cause reaches the renderer.
+    let detail = error.to_string();
+    assert!(
+        detail.starts_with("The VM engine beside Bridge is missing or incomplete: "),
+        "{detail}"
+    );
+    let failure = engine_failure(error);
+    assert_eq!(failure.operation, WorkspaceOperation::Begin);
+    assert_eq!(failure.cause, WorkspaceCause::EngineMissing);
+    assert!(failure.codes.len() <= 1);
+}
+#[test]
+fn a_vm_engine_that_differs_from_its_pins_is_reported_as_an_incomplete_engine() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    fs::create_dir(root.join("bin")).unwrap();
+    fs::create_dir(root.join("provenance")).unwrap();
+    let bytes = b"inert runtime fixture";
+    let sha = format!("{:x}", Sha256::digest(bytes));
+    for name in ["qemu-img.exe", "qemu-system-x86_64.exe"] {
+        fs::write(root.join("bin").join(name), bytes).unwrap();
+    }
+    let manifest = serde_json::to_vec(&serde_json::json!({"files":[
+        {"path":"bin/qemu-img.exe","bytes":bytes.len(),"sha256":sha},
+        {"path":"bin/qemu-system-x86_64.exe","bytes":bytes.len(),"sha256":sha}
+    ]}))
+    .unwrap();
+    let pin = FilePin {
+        name: "provenance/runtime-manifest.json".into(),
+        bytes: manifest.len() as u64,
+        sha256: format!("{:x}", Sha256::digest(&manifest)),
+    };
+    fs::write(root.join(&pin.name), &manifest).unwrap();
+    drop(verified_engine(root.to_owned(), &pin).unwrap());
+    // A file that differs from the manifest's pin.
+    fs::write(root.join("bin/qemu-img.exe"), b"inert runtime fixtur!").unwrap();
+    let failure = engine_failure(verified_engine(root.to_owned(), &pin).err().unwrap());
+    assert_eq!(
+        (failure.operation, failure.cause),
+        (WorkspaceOperation::Begin, WorkspaceCause::EngineMissing)
+    );
+    // A file missing from the manifest's inventory.
+    fs::remove_file(root.join("bin/qemu-img.exe")).unwrap();
+    engine_failure(verified_engine(root.to_owned(), &pin).err().unwrap());
+    // A manifest that differs from the compiled pin.
+    fs::write(root.join("bin/qemu-img.exe"), bytes).unwrap();
+    engine_failure(
+        verified_engine(root.to_owned(), &runtime_manifest_pin())
+            .err()
+            .unwrap(),
+    );
+}
 #[test]
 fn reopen_never_creates_or_repairs_missing_or_incomplete_installations() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path().join("local-vm-v1");
     let (_fixture, profile, _) = release_image_tests::profile();
     let mut source = release_image_tests::source(profile);
-    assert!(reopen(&root, &mut source).unwrap().is_none());
+    assert!(reopen(&root, &mut source, || {}).unwrap().is_none());
     assert!(!root.exists());
     let journal = Journal::create(&root, BackendKind::Qemu, b"pc-q35-11.0".to_vec()).unwrap();
     drop(journal);
     let before = fs::read(root.join("record.json")).unwrap();
-    assert!(reopen(&root, &mut source).is_err());
+    assert!(reopen(&root, &mut source, || {}).is_err());
     assert_eq!(fs::read(root.join("record.json")).unwrap(), before);
     assert_eq!(fs::metadata(root.join("state.disk")).unwrap().len(), 0);
     assert!(!root.join("image-binding.json").exists());
@@ -1429,6 +1614,7 @@ mod retry_custody_tests {
                                 stage: Stage::Early,
                                 guest_nonce: Uuid::new_v4(),
                                 run_cleanup: false,
+                                navigator_chat: false,
                                 accepted_boot_nonce: None,
                             },
                             0,
@@ -1796,6 +1982,51 @@ mod release_image_tests {
                 ));
             }
             assert!(!temp.path().join("cache").exists());
+        }
+    }
+
+    #[test]
+    fn an_unreadable_saved_record_fails_before_verification_begins() {
+        let (temp, profile, _) = profile();
+        let root = temp.path().join("install");
+        let runtime = runtime();
+        let (_stop, closed) = watch::channel(false);
+        drop(Journal::create(&root, BackendKind::Qemu, vec![1]).unwrap());
+        // Intact record: opening it begins verification, whatever the image check finds.
+        // Malformed, then missing: no stage has begun, so neither claims Checking cluster files.
+        for (record, verified) in [(None, true), (Some(&b"{"[..]), false), (None, false)] {
+            match record {
+                Some(bytes) => fs::write(root.join("record.json"), bytes).unwrap(),
+                None if !verified => fs::remove_file(root.join("record.json")).unwrap(),
+                None => {}
+            }
+            let events = std::sync::Mutex::new(Vec::new());
+            let mut custody = JournalCustody(None);
+            let error = prepare_installation(
+                &source(profile.clone()),
+                &root,
+                &temp.path().join("cache"),
+                &mut custody,
+                closed.clone(),
+                |event| events.lock().unwrap().push(format!("{event:?}")),
+                || panic!("a retained installation is never recreated"),
+                runtime.handle(),
+            )
+            .err()
+            .unwrap();
+            assert_eq!(
+                events
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .any(|e| e.contains("Verifying")),
+                verified
+            );
+            if !verified {
+                let failure = WorkspaceFailure::from_error(&error, WorkspaceOperation::Begin);
+                assert_eq!(failure.operation, WorkspaceOperation::Begin, "{error:?}");
+            }
+            assert!(custody.0.is_none());
         }
     }
 
@@ -2596,4 +2827,22 @@ fn factory_configuration_without_native_paths_cannot_activate_a_session() {
         configured(None, None, None).status(),
         LocalVmStatus::NotIntegrated
     );
+}
+
+#[test]
+fn key_route_follows_the_guest_of_the_image_this_build_installs() {
+    use crate::runtime::image_types::ImageTarget;
+    for target in [ImageTarget::MacosArm64, ImageTarget::WindowsAmd64] {
+        let build = image::shipping_image(target)
+            .and_then(|image| image.build_source_commit())
+            .expect("pinned image names its guest");
+        assert!(build.len() == 40 && build.bytes().all(|b| b.is_ascii_hexdigit()));
+        // Listed as handling keys: setup may offer the key first. Not listed: it never does.
+        assert!(release_accepts_keys(target, |guest| guest == build));
+        assert!(!release_accepts_keys(target, |guest| guest != build));
+        assert_eq!(
+            release_accepts_keys(target, crate::runtime::client::model_key_guest),
+            crate::runtime::client::model_key_guest(&build)
+        );
+    }
 }

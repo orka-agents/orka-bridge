@@ -19,6 +19,11 @@ pub(crate) struct Predecessor {
     pub target_manifests: Vec<String>,
 }
 impl ReleaseImage {
+    /// The guest commit this image was built from, as its reviewed manifest names it.
+    pub(crate) fn build_source_commit(&self) -> Option<String> {
+        let value: serde_json::Value = serde_json::from_slice(&self.manifest).ok()?;
+        value["buildSourceCommit"].as_str().map(str::to_owned)
+    }
     fn validate_installed(
         &self,
         image: &crate::runtime::image_install::InstalledImageSet,
@@ -56,7 +61,7 @@ impl ReleaseImage {
         }
         Err(ImageError::WorkspaceVersionUnsupported)
     }
-    fn validate_host(&self, host: &HostTarget) -> Result<ResolvedImage, ImageError> {
+    pub(super) fn validate_host(&self, host: &HostTarget) -> Result<ResolvedImage, ImageError> {
         let resolved = crate::runtime::manifest::resolve_image(&self.pin, &self.manifest, host)?;
         self.validate(resolved.identity(), resolved.target())?;
         Ok(resolved)
@@ -345,21 +350,26 @@ pub(super) fn prepare_installation(
     if *closed.borrow() {
         return Err(RuntimeError::Closed);
     }
-    progress(LocalProgress::Image(ImageProgress::Verifying));
+    let verifying = || progress(LocalProgress::Image(ImageProgress::Verifying));
     let mut source = source.clone();
     let existing = if let Some(journal) = &custody.0 {
+        verifying();
         match open_selected(&mut source, journal) {
             Ok(image) => Some(image),
             Err(RuntimeError::Image(ImageError::RetainedImage)) => None,
             Err(error) => return Err(error),
         }
     } else {
-        match super::reopen(root, &mut source)? {
+        // A missing or malformed saved record fails before verification has begun.
+        match super::reopen(root, &mut source, verifying)? {
             Some((journal, image)) => {
                 custody.0 = Some(journal);
                 Some(image)
             }
-            None => None,
+            None => {
+                verifying();
+                None
+            }
         }
     };
     let resolved = match &source {

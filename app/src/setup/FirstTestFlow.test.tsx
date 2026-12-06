@@ -25,6 +25,8 @@ function native(holdSave = false, lostReplies = false) {
   vi.stubGlobal('isTauri', true);
   let selected = false; let running = false; let finished = false; let stopped = false; let workspaceFailed = false;
   let attemptId: unknown;
+  // Like the workspace, the AI is connected only once Connect has succeeded.
+  let connected = false;
   let unreadable = false; let unreadableFiles = false; let verdict = 'passed'; let saved = pair; let modelUnavailable = false;
   const status = () => ({ selected: selected ? 'localVm' : null, localVm: workspaceFailed ? 'failed' : stopped ? 'cancelled' : selected ? 'ready' : 'idle', model: selected && !stopped && !workspaceFailed ? 'available' : 'locked' });
   const ipc = vi.fn((command: string, payload?: unknown): unknown => {
@@ -36,8 +38,8 @@ function native(holdSave = false, lostReplies = false) {
     if (command === 'setup_cancel_local') { stopped = true; running = false; return status(); }
     if (command === 'setup_change_local') { selected = false; return status(); }
     if (command === 'setup_example') return { agent: pair.agent, tests: pair.tests };
-    if (command === 'setup_connect_model') return { ready: true };
-    if (command === 'setup_remove_model') return { ready: false };
+    if (command === 'setup_connect_model') { connected = true; return { ready: true }; }
+    if (command === 'setup_remove_model') { connected = false; return { ready: false }; }
     if (command === 'workspace_catalog') return { defaultModel: 'file-model', models: { state: 'ready', items: [{ id: 'file-model' }] }, tools: { state: 'ready', items: [] } };
     if (command === 'agent_select') return null;
     if (command === 'agents_list') return [{ id: sample, name: 'web-reader', path: '/agents/web-reader.agent.md', available: true }, { id: other, name: 'other', path: '/agents/other.agent.md', available: true }];
@@ -45,10 +47,13 @@ function native(holdSave = false, lostReplies = false) {
     if (command === 'agent_save') { if (holdSave) return new Promise(() => {}); saved = { ...pair, agent: String(args?.content), source: { ...pair.source, agent: 'c'.repeat(64) } }; return { ...saved, documentId: sample, name: 'web-reader' }; }
     if (command === 'agent_run') { attemptId = args?.attemptId; running = true; finished = false; if (lostReplies) throw Error('Lost run reply'); return { ...idle, ...(attemptId ? { attemptId } : {}), state: 'running', canRun: false, busy: { documentId: sample, name: 'web-reader' } }; }
     if (command === 'agent_run_status') {
-      if (args?.documentId === other) return { ...idle, documentId: other };
-      if (unreadable) throw Error('Lost sample status');
-      if (modelUnavailable) return { ...idle, state: 'unknown', error: 'model' };
-      return finished ? { ...idle, ...(attemptId ? { attemptId } : {}), source: pair.source, state: 'complete', report: { verdict, cases: [{ id: 'checksum', question: 'What checksum is on the page?', phase: 'Succeeded', answer: 'Correct checksum', completedTools: ['web_fetch'], assertions: [{ id: 'checksum', kind: 'contains', expected: 'Correct checksum', verdict }], verdict }] } } : running ? { ...idle, state: 'running', canRun: false, busy: { documentId: sample, name: 'web-reader' } } : idle;
+      const reply = ((): Record<string, unknown> => {
+        if (args?.documentId === other) return { ...idle, documentId: other };
+        if (unreadable) throw Error('Lost sample status');
+        if (modelUnavailable) return { ...idle, state: 'unknown', error: 'model' };
+        return finished ? { ...idle, ...(attemptId ? { attemptId } : {}), source: pair.source, state: 'complete', report: { verdict, cases: [{ id: 'checksum', question: 'What checksum is on the page?', phase: 'Succeeded', answer: 'Correct checksum', completedTools: ['web_fetch'], assertions: [{ id: 'checksum', kind: 'contains', expected: 'Correct checksum', verdict }], verdict }] } } : running ? { ...idle, state: 'running', canRun: false, busy: { documentId: sample, name: 'web-reader' } } : idle;
+      })();
+      return { ...reply, modelConnected: connected };
     }
     if (command === 'send_history' || command === 'cluster_contexts') return [];
     if (command === 'overview_files') return { state: 'complete', files: [{ documentId: other, name: 'other', state: 'readable', source: null, summary: null, reason: null }], runActive: running && !finished };
@@ -82,12 +87,12 @@ test('a replaced workspace retires a stale pending first test even after explici
   expect(ipc.mock.calls.filter(([c]) => c === 'agent_run')).toEqual([]);
 });
 
-test.each(['sourceSelected', 'restoring'] as const)('recovery %s blocks local Designer Run and Chat despite a ready VM and capable snapshots', async state => {
+test.each(['sourceSelected', 'restoring'] as const)('recovery %s blocks local Designer Run and Try a task despite a ready VM and capable snapshots', async state => {
   const { ipc } = native(); const original = ipc.getMockImplementation()!;
   ipc.mockImplementation((command, args) => command === 'setup_status'
     ? { selected: 'localVm', localVm: 'ready', model: 'available', workspaceReplaced: true }
     : command === 'workspace_upgrade_status' ? { ...consumedUpgrade, state, canReplace: state === 'sourceSelected' }
-    : command === 'agent_chat_status' ? { documentId: sample, state: 'ready', busy: false, canSend: true, versions: [], error: null }
+    : command === 'agent_chat_status' ? { documentId: sample, state: 'ready', busy: false, canSend: true, versions: [], error: null, denied: null, keptOnCluster: false, readOnly: false }
     : command === 'agent_run_status' ? { ...idle, model: 'capable-run-snapshot' }
     : original(command, args));
   localStorage.setItem('bridge.firstTest.v1', 'attempted');
@@ -97,13 +102,13 @@ test.each(['sourceSelected', 'restoring'] as const)('recovery %s blocks local De
   const run = await screen.findByRole('button', { name: 'Run tests' });
   await within(document.querySelector('.example-run')!).findByText('capable-run-snapshot');
   expect(run.matches(':disabled')).toBe(true); fireEvent.click(run);
-  await user.click(screen.getByRole('button', { name: 'Chat' }));
-  const message = await screen.findByRole('textbox', { name: 'Message' });
+  await user.click(screen.getByRole('button', { name: 'Try a task' }));
+  const message = await screen.findByRole('textbox', { name: /one task$/ });
   fireEvent.change(message, { target: { value: 'Do not send during recovery' } }); fireEvent.keyDown(message, { key: 'Enter' });
-  expect(screen.getByRole('button', { name: 'Send message' }).matches(':disabled')).toBe(true);
+  expect(screen.getByRole('button', { name: 'Run task' }).matches(':disabled')).toBe(true);
   expect(ipc.mock.calls.filter(([command]) => ['agent_run', 'agent_chat_send', 'setup_connect_model'].includes(command))).toEqual([]);
 });
-test.each(['hung', 'failed'] as const)('unreadable upgrade blocks capable local Run and Chat but leaves file editing available (%s)', async observation => {
+test.each(['hung', 'failed'] as const)('unreadable upgrade blocks capable local Run and Try a task but leaves file editing available (%s)', async observation => {
   const { ipc } = native(); const original = ipc.getMockImplementation()!;
   ipc.mockImplementation((command, args) => {
     if (command === 'setup_status') return { selected: 'localVm', localVm: 'ready', model: 'available', workspaceReplaced: true };
@@ -111,7 +116,7 @@ test.each(['hung', 'failed'] as const)('unreadable upgrade blocks capable local 
       if (observation === 'failed') throw Error('Lost upgrade status');
       return new Promise(() => {});
     }
-    if (command === 'agent_chat_status') return { documentId: sample, state: 'ready', busy: false, canSend: true, versions: [], error: null };
+    if (command === 'agent_chat_status') return { documentId: sample, state: 'ready', busy: false, canSend: true, versions: [], error: null, denied: null, keptOnCluster: false, readOnly: false };
     if (command === 'agent_run_status') return { ...idle, model: 'capable-run-snapshot' };
     return original(command, args);
   });
@@ -123,11 +128,11 @@ test.each(['hung', 'failed'] as const)('unreadable upgrade blocks capable local 
   await within(document.querySelector('.example-run')!).findByText('capable-run-snapshot');
   expect(run.matches(':disabled')).toBe(true);
   expect(screen.getByRole('textbox', { name: 'Instructions' }).matches(':disabled')).toBe(false);
-  await user.click(screen.getByRole('button', { name: 'Chat' }));
-  const message = await screen.findByRole('textbox', { name: 'Message' });
+  await user.click(screen.getByRole('button', { name: 'Try a task' }));
+  const message = await screen.findByRole('textbox', { name: /one task$/ });
   fireEvent.change(message, { target: { value: 'Do not send while upgrade status is unknown' } });
   fireEvent.keyDown(message, { key: 'Enter' });
-  expect(screen.getByRole('button', { name: 'Send message' }).matches(':disabled')).toBe(true);
+  expect(screen.getByRole('button', { name: 'Run task' }).matches(':disabled')).toBe(true);
   expect(ipc.mock.calls.filter(([command]) => ['agent_run', 'agent_chat_send', 'setup_connect_model'].includes(command))).toEqual([]);
 });
 
@@ -328,7 +333,8 @@ test.each(['passed', 'failed', 'unreadable', 'edited'] as const)('Setup retains 
   } else if (state === 'edited') {
     await user.click(screen.getByRole('button', { name: 'File' }));
     await user.type(screen.getByRole('textbox', { name: 'Agent file' }), ' Edited.');
-    await screen.findByText('Saved', { selector: 'span' });
+    // The editor head and the tests card both say Saved once the edit is written.
+    await waitFor(() => expect(document.querySelector('.file-toolbar [role="status"]')?.textContent).toBe('Saved'));
   }
   await user.click(screen.getByRole('button', { name: 'Clusters' }));
   expect(screen.queryByRole('heading', { name: 'Your first agent passed its test' })).toBeNull();
@@ -506,7 +512,7 @@ test('a newer automatic test replaces retained sample evidence after Designer sw
   await waitFor(() => expect(ipc.mock.calls.filter(([c]) => c === 'agent_run')).toHaveLength(1));
   expect(screen.getByText('Run your first agent', { selector: 'li b' }).closest('li')!.textContent).toBe('Run your first agentRunning');
   await user.click(screen.getByRole('button', { name: 'Overview' })); finish();
-  await screen.findByText('The workspace is stopped. Start it to test or chat.', {}, { timeout: 2000 });
+  await screen.findByText('The workspace is stopped. Start it to run tests or try a task.', {}, { timeout: 2000 });
   await user.click(screen.getByRole('button', { name: 'Clusters' }));
   expect(screen.getByText('Run your first agent', { selector: 'li b' }).closest('li')!.textContent).toBe('Run your first agentIts test passed');
 });
@@ -540,7 +546,7 @@ test.each([false, true])('Overview refreshes after the automatic test releases n
   await user.click(screen.getByRole('button', { name: 'Overview' }));
   await screen.findByText('Updating when the test finishes.');
   finish();
-  expect(await screen.findByText('The workspace is stopped. Start it to test or chat.', {}, { timeout: 2000 })).toBeTruthy();
+  expect(await screen.findByText('The workspace is stopped. Start it to run tests or try a task.', {}, { timeout: 2000 })).toBeTruthy();
   expect(screen.queryByText('Updating when the test finishes.')).toBeNull();
   expect(screen.getByRole('button', { name: 'Overview' }).getAttribute('aria-current')).toBe('page');
   expect(ipc.mock.calls.filter(([c]) => c === 'agent_run')).toHaveLength(1);

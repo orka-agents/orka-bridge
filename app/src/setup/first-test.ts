@@ -4,9 +4,25 @@ import { type RunSnapshot, runCall } from '../designer/run-api';
 import type { CheckStepState } from './Steps';
 import { loadExample } from './state';
 
-const preference = 'bridge.firstTest.v1';
+export const firstTestPreference = 'bridge.firstTest.v1';
+const preference = firstTestPreference;
 export function armFirstTest() {
   try { if (localStorage.getItem(preference) === null) localStorage.setItem(preference, 'pending'); } catch { /* No durable claim means no automatic side effect. */ }
+}
+// A fresh workspace is a new first setup: its first test runs automatically again.
+export function rearmFirstTest() {
+  try { localStorage.setItem(preference, 'pending'); } catch { /* No durable claim means no automatic side effect. */ }
+}
+// The fresh workspace whose first test was re-armed, so each replacement re-arms once, including one native finished at launch.
+// With a saved job being set up, the replacement is only recorded: the job, not the bundled sample, is that setup's first run.
+export const freshRearmPreference = 'bridge.firstTest.freshTransaction.v1';
+export function rearmFirstTestForFresh(transaction: string, savedJob = false) {
+  try {
+    if (localStorage.getItem(freshRearmPreference) === transaction) return false;
+    localStorage.setItem(freshRearmPreference, transaction);
+    if (!savedJob) localStorage.setItem(preference, 'pending');
+    return true;
+  } catch { return false; }
 }
 export function retireFirstTest() {
   try { if (localStorage.getItem(preference) === 'pending') localStorage.setItem(preference, 'attempted'); } catch { /* An unreadable preference cannot admit a test. */ }

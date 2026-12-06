@@ -15,6 +15,8 @@ pub(super) struct SelectedPeer {
     controller: OwnerReference,
     selector: BTreeMap<String, String>,
     service_port: ServicePort,
+    service_version: Option<String>,
+    deployment_version: Option<String>,
 }
 
 // Keep the existing list authority, scoped to the named object. A partial or
@@ -62,17 +64,18 @@ fn controller(owners: &[OwnerReference], kind: &str) -> Option<OwnerReference> {
         && !owner.uid.is_empty())
     .then(|| owner.clone())
 }
-async fn service(
-    creator: &Client,
-    binding: &TargetBinding,
-) -> Result<(BTreeMap<String, String>, ServicePort), ErrorKind> {
-    let service: Service = exact(
+async fn service(creator: &Client, binding: &TargetBinding) -> Result<Service, ErrorKind> {
+    exact(
         creator,
         &binding.service_namespace,
         &binding.service_name,
         &binding.service_uid,
     )
-    .await?;
+    .await
+}
+fn service_contract(
+    service: Service,
+) -> Result<(BTreeMap<String, String>, ServicePort), ErrorKind> {
     let spec = service.spec.ok_or(ErrorKind::Identity)?;
     let selector = spec
         .selector
@@ -89,20 +92,22 @@ async fn service(
     }
     Ok((selector, port))
 }
-async fn deployment(creator: &Client, binding: &TargetBinding) -> Result<(), ErrorKind> {
+async fn deployment(creator: &Client, binding: &TargetBinding) -> Result<Deployment, ErrorKind> {
     // Owner references cannot cross namespaces.
     if binding.service_namespace != binding.deployment_namespace {
         return Err(ErrorKind::Identity);
     }
-    let deployment: Deployment = exact(
+    exact(
         creator,
         &binding.deployment_namespace,
         &binding.deployment_name,
         &binding.deployment_uid,
     )
-    .await?;
+    .await
+}
+fn check_deployment(deployment: &Deployment, binding: &TargetBinding) -> Result<(), ErrorKind> {
     if deployment.metadata.deletion_timestamp.is_some()
-        || !super::super::client::deployment_watches(&deployment, &binding.watched_namespace)
+        || !super::super::client::deployment_watches(deployment, &binding.watched_namespace)
     {
         return Err(ErrorKind::Identity);
     }
@@ -186,8 +191,12 @@ pub(super) async fn select(
     creator: &Client,
     binding: &TargetBinding,
 ) -> Result<SelectedPeer, ErrorKind> {
-    let (selector, service_port) = service(creator, binding).await?;
-    deployment(creator, binding).await?;
+    let (service, deployment) =
+        tokio::try_join!(service(creator, binding), deployment(creator, binding))?;
+    let service_version = service.resource_version();
+    let deployment_version = deployment.resource_version();
+    let (selector, service_port) = service_contract(service)?;
+    check_deployment(&deployment, binding)?;
     let labels = selector
         .iter()
         .map(|(k, v)| format!("{k}={v}"))
@@ -211,6 +220,8 @@ pub(super) async fn select(
                     controller,
                     selector,
                     service_port,
+                    service_version,
+                    deployment_version,
                 })
             }
             // A foreign candidate must not hide a valid rollout Pod. Kubernetes
@@ -225,27 +236,49 @@ pub(super) async fn select(
         ErrorKind::Transport
     })
 }
+fn same_version(selected: Option<&str>, live: Option<&str>) -> bool {
+    selected.is_some_and(|version| !version.is_empty() && live == Some(version))
+}
+
 pub(super) async fn validate(
     creator: &Client,
     binding: &TargetBinding,
     selected: &SelectedPeer,
 ) -> Result<(), ErrorKind> {
-    let (selector, service_port) = service(creator, binding).await?;
-    if selector != selected.selector || service_port != selected.service_port {
-        return Err(ErrorKind::Identity);
+    // All four names and UIDs are frozen. Read them together, but complete
+    // each pass on its own side of the upgrade.
+    let (service, deployment, pod, ()) = tokio::try_join!(
+        service(creator, binding),
+        deployment(creator, binding),
+        exact::<Pod>(
+            creator,
+            &selected.peer.pod_namespace,
+            &selected.peer.pod_name,
+            &selected.peer.pod_uid,
+        ),
+        owner_chain(creator, binding, &selected.controller),
+    )?;
+    // Exact lookup already matched identity. Reuse selection's checked inputs
+    // only for the same object version; otherwise check the live fields again.
+    if !same_version(
+        selected.service_version.as_deref(),
+        service.resource_version().as_deref(),
+    ) {
+        let (selector, port) = service_contract(service)?;
+        if selector != selected.selector || port != selected.service_port {
+            return Err(ErrorKind::Identity);
+        }
     }
-    deployment(creator, binding).await?;
-    let pod: Pod = exact(
-        creator,
-        &selected.peer.pod_namespace,
-        &selected.peer.pod_name,
-        &selected.peer.pod_uid,
-    )
-    .await?;
-    let (peer, controller) =
-        pod_peer(&pod, binding, &selector, &service_port).ok_or(ErrorKind::Identity)?;
+    if !same_version(
+        selected.deployment_version.as_deref(),
+        deployment.resource_version().as_deref(),
+    ) {
+        check_deployment(&deployment, binding)?;
+    }
+    let (peer, controller) = pod_peer(&pod, binding, &selected.selector, &selected.service_port)
+        .ok_or(ErrorKind::Identity)?;
     if peer != selected.peer || controller != selected.controller {
         return Err(ErrorKind::Identity);
     }
-    owner_chain(creator, binding, &controller).await
+    Ok(())
 }
