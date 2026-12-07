@@ -289,9 +289,19 @@ pub struct SetupError {
     diagnostic: Option<bridge_runtime_protocol::ModelDiagnostic>,
     #[serde(skip_serializing_if = "Option::is_none")]
     cleanup: Option<(&'static str, &'static str)>,
+    #[serde(rename = "cleanupResult", skip_serializing_if = "Option::is_none")]
+    cleanup_result: Option<CleanupResult>,
     /// Copilot preflight outcomes and the model choice only, boxed to keep errors small.
     #[serde(flatten, skip_serializing_if = "Option::is_none")]
     copilot: Option<Box<CopilotDetail>>,
+}
+/// Clipboard projection of the closed guest diagnostic, never process output or identity.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct CleanupResult {
+    classification: bridge_runtime_protocol::ModelDiagnosticClass,
+    stage: Option<bridge_runtime_protocol::ModelStage>,
+    error_code: Option<bridge_runtime_protocol::ModelErrorCode>,
 }
 #[derive(Debug, Default, Serialize)]
 struct CopilotDetail {
@@ -318,6 +328,22 @@ impl SetupError {
         };
         Self {
             diagnostic,
+            ..Self::model(kind)
+        }
+    }
+    fn cleanup_failure(
+        kind: &'static str,
+        operation: &'static str,
+        class: &'static str,
+        diagnostic: Option<bridge_runtime_protocol::ModelDiagnostic>,
+    ) -> Self {
+        Self {
+            cleanup: Some((operation, class)),
+            cleanup_result: diagnostic.map(|d| CleanupResult {
+                classification: d.classification,
+                stage: d.stage,
+                error_code: d.error_code,
+            }),
             ..Self::model(kind)
         }
     }
@@ -386,6 +412,7 @@ impl SetupError {
             message,
             vendor: None,
             cleanup: None,
+            cleanup_result: None,
             diagnostic: None,
             native: None,
             recovery: None,
@@ -402,6 +429,7 @@ fn storage_error() -> SetupError {
         message: "The setup choice could not be read or saved.",
         vendor: None,
         cleanup: None,
+        cleanup_result: None,
         diagnostic: None,
         native: None,
         recovery: None,
