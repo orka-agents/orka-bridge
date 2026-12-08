@@ -162,10 +162,28 @@ fn release_image(
     })
 }
 
+// Shared upgrade code matches these variants even on targets where no local
+// image source is constructed. Only supported native hosts and tests create them.
 #[derive(Clone)]
 pub(crate) enum ImageSource {
     #[cfg(debug_assertions)]
+    #[cfg_attr(
+        not(any(
+            test,
+            all(windows, target_arch = "x86_64"),
+            all(target_os = "macos", target_arch = "aarch64")
+        )),
+        expect(dead_code)
+    )]
     Development,
+    #[cfg_attr(
+        not(any(
+            test,
+            all(windows, target_arch = "x86_64"),
+            all(target_os = "macos", target_arch = "aarch64")
+        )),
+        expect(dead_code)
+    )]
     Pinned {
         profile: Box<ReleaseImage>,
         host: HostTarget,
@@ -241,6 +259,11 @@ impl ImageSource {
             .and_then(|n| n.checked_add(bridge_runtime_protocol::STATE_BYTES))
             .ok_or(ImageError::NoSpace)
     }
+    #[cfg(any(
+        test,
+        all(windows, target_arch = "x86_64"),
+        all(target_os = "macos", target_arch = "aarch64")
+    ))]
     pub fn validate(
         &self,
         identity: &ImageIdentity,
@@ -254,6 +277,11 @@ impl ImageSource {
     }
 }
 
+#[cfg(any(
+    test,
+    all(windows, target_arch = "x86_64"),
+    all(target_os = "macos", target_arch = "aarch64")
+))]
 pub(super) fn select_source(
     development: bool,
     override_present: bool,
@@ -271,6 +299,11 @@ pub(super) fn select_source(
     })
 }
 
+#[cfg(any(
+    test,
+    all(windows, target_arch = "x86_64"),
+    all(target_os = "macos", target_arch = "aarch64")
+))]
 pub(super) fn open_selected(
     source: &mut ImageSource,
     journal: &crate::runtime::journal::Journal,
@@ -323,6 +356,11 @@ pub(super) fn open_selected(
 
 /// This helper never owns a backend. The factory keeps the original Journal
 /// across preparation retries and transfers it only at the native launch boundary.
+#[cfg(any(
+    test,
+    all(windows, target_arch = "x86_64"),
+    all(target_os = "macos", target_arch = "aarch64")
+))]
 #[allow(clippy::too_many_arguments)] // Keep the source, paths and retained owner explicit.
 pub(super) fn prepare_installation(
     source: &ImageSource,
@@ -430,6 +468,11 @@ pub(super) fn prepare_installation(
     Ok(std::sync::Arc::new(image))
 }
 
+#[cfg(any(
+    test,
+    all(windows, target_arch = "x86_64"),
+    all(target_os = "macos", target_arch = "aarch64")
+))]
 pub(super) fn checked_host_version(value: &str) -> Result<String, ImageError> {
     let value = value.strip_suffix('\0').unwrap_or(value);
     let parts: Vec<_> = value.split('.').collect();
@@ -445,6 +488,11 @@ pub(super) fn checked_host_version(value: &str) -> Result<String, ImageError> {
     Ok(value.into())
 }
 
+#[cfg(any(
+    test,
+    all(windows, target_arch = "x86_64"),
+    all(target_os = "macos", target_arch = "aarch64")
+))]
 pub(super) fn native_host_target(target: ImageTarget) -> Result<HostTarget, ImageError> {
     #[cfg(all(windows, target_arch = "x86_64"))]
     let version = {
