@@ -1,20 +1,20 @@
 {
   "schemaVersion": "bridge-release-set/v1",
   "imageRelease": {
-    "tag": "bridge-images-preview-43e73491-r2",
-    "title": "Bridge VM images — preview-43e73491-r2",
-    "sourceCommit": "43e7349115b4c7e9b1865a4d5f0989a02726724c"
+    "tag": "bridge-images-preview-3ba375ba",
+    "title": "Bridge VM images — preview-3ba375ba",
+    "sourceCommit": "3ba375ba4c4154edb7a60c3effc6e45772f4753a"
   },
   "images": {
     "macos-arm64": {
       "profile": "preview-macos-arm64",
       "manifestName": "manifest-macos-arm64.json",
-      "manifestSha256": "f8c2d2b1423aa63b9f9b626eb428c944e5283277303872e47df655ee6064709e"
+      "manifestSha256": "449fb36aed07e1db527ead8fb635c0d2f057d937de077ada26aea599062d1359"
     },
     "windows-amd64": {
       "profile": "preview-windows-amd64",
       "manifestName": "manifest-windows-amd64.json",
-      "manifestSha256": "be18ce4298a22b28bec2de5776288726bc5bd020c2dc9a62c360fc256a9718e9"
+      "manifestSha256": "68fd262bd28a8005441cf36ed4400cca904cc07e88ff9de0b2b29765d890bf90"
     }
   },
   "appCandidates": {
