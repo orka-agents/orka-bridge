@@ -95,12 +95,7 @@ pub(super) fn shipping_image(target: ImageTarget) -> Option<ReleaseImage> {
             "68fd262bd28a8005441cf36ed4400cca904cc07e88ff9de0b2b29765d890bf90",
         ),
     };
-    let mut image = release_image(
-        target,
-        manifest,
-        digest,
-        "bridge-images-preview-3ba375ba",
-    )?;
+    let mut image = release_image(target, manifest, digest, "bridge-images-preview-3ba375ba")?;
     let source = match target {
         ImageTarget::MacosArm64 => {
             include_bytes!("../../../images/predecessors/v0.1.2/macos-arm64.json").as_slice()
