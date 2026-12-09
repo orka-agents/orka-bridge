@@ -556,6 +556,24 @@ test('a newer turn with the same message is never the card\'s, and its Stop neve
   expect(calls.some(call => call.command === 'agent_chat_stop')).toBe(false);
 });
 
+test('a successful task card retains its archive warning after it stops following the run', async () => {
+  const question = 'What does https://example.com say?';
+  nav.turns = [turn(question, `That needs the live page.\n\n${card({ kind: 'task', agent: 'web-reader', task: question })}`)];
+  const done = turn(question, 'Our answer', { finishedAt: Date.now() });
+  let sent = false;
+  taskIPC(command => command === 'agent_chat_send' ? (sent = true, chat([], { state: 'preparing', busy: true, canSend: false }))
+    : sent ? chat([done], { historySaveFailed: true }) : chat([]));
+  const user = userEvent.setup(); home();
+  const proposal = within(await screen.findByRole('article', { name: 'Proposed task' }));
+  const create = proposal.getByRole('button', { name: 'Create task' });
+  await waitFor(() => expect(create.matches(':disabled')).toBe(false));
+  await user.click(create);
+  const result = within(await screen.findByRole('article', { name: 'Task web-reader: Succeeded' }));
+  await waitFor(() => expect(conversationState().cards[String(nav.turns[0].startedAt)].task?.outcome?.historySaveFailed).toBe(true));
+  expect(result.getByText('Our answer')).toBeTruthy();
+  expect(result.getByRole('alert').textContent).toBe('Bridge couldn’t confirm that a settled turn was saved to history.');
+});
+
 test('a send native ends before its Task exists says why and offers Try again, instead of Running forever', async () => {
   const question = 'What does https://example.com say?';
   nav.turns = [turn(question, `That needs the live page.\n\n${card({ kind: 'task', agent: 'web-reader', task: question })}`)];

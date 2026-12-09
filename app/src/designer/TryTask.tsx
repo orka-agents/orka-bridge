@@ -1,7 +1,7 @@
 import './try-task.css';
 import { type ReactNode, useEffect, useId, useRef } from 'react';
 import { Button } from '../components/Button';
-import { ConversationHistory, historyPlace } from '../components/ConversationHistory';
+import { ConversationHistory, historyPlace, historyRevision } from '../components/ConversationHistory';
 import { CardSection, type Status, StatusIcon, StatusPill } from '../components/DesignSystem';
 import { Disclosure } from '../components/Disclosure';
 import { relativeTime } from '../components/RelativeTime';
@@ -236,7 +236,7 @@ export default function TryTask({ documentId, agentName, model, modelProblem, bl
     {!!earlier.length && <Disclosure className="try-earlier" label={`Earlier tasks: ${earlier.length}`}>
       <div className="try-earlier-list">{earlier.map(({ turn, index }) => <Result key={index} label="Earlier task" turn={turn} model={models.current.get(modelKey(index))} modelProblem={modelProblem} />)}</div>
     </Disclosure>}
-    <ConversationHistory place={archivePlace} documentId={documentId} busy={snapshot?.busy} saveFailed={snapshot?.historySaveFailed && (!!place || archivePlace?.scope.kind === 'thisComputer')} />
+    <ConversationHistory place={archivePlace} documentId={documentId} busy={snapshot?.busy} revision={historyRevision(snapshot)} saveFailed={snapshot?.historySaveFailed && (!!place || archivePlace?.scope.kind === 'thisComputer')} />
     {/* What Try a task keeps and what Stop can promise, from the native conversation path. */}
     <Disclosure className="try-about" label="About tasks here">
       <div className="try-about-copy muted">

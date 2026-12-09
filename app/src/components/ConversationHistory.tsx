@@ -1,6 +1,7 @@
 import { invoke, isTauri } from '@tauri-apps/api/core';
 import { useEffect, useRef, useState } from 'react';
 import type { SelectedPlace } from '../clusters/api';
+import type { ChatSnapshot } from '../designer/chat-api';
 import { Button } from './Button';
 import { Disclosure } from './Disclosure';
 import './conversation-history.css';
@@ -25,12 +26,19 @@ function isArchive(value: unknown): value is SavedTurn[][] {
 }
 const date = (time: number) => new Date(time).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
 
-type Props = { place?: Place; documentId?: string; busy?: boolean; saveFailed?: boolean };
+// A fast send can settle between reads without any observed busy transition.
+export function historyRevision(snapshot?: ChatSnapshot) {
+  const turns = snapshot?.versions.at(-1)?.turns;
+  return snapshot && `${snapshot.state}:${snapshot.versions.length}:${turns?.length}:${turns?.at(-1)?.finishedAt}`;
+}
+
+export const historySaveWarning = 'Bridge couldn’t confirm that a settled turn was saved to history.';
+type Props = { place?: Place; documentId?: string; busy?: boolean; revision?: string; saveFailed?: boolean };
 export function ConversationHistory({ place, ...props }: Props) {
   // Remount on scope change so a slow read or clear can never display the previous place or document.
   return place && isTauri() ? <Archive key={JSON.stringify([place.scope, props.documentId])} place={place} {...props} /> : null;
 }
-function Archive({ place, documentId, busy, saveFailed }: Omit<Props, 'place'> & { place: Place }) {
+function Archive({ place, documentId, busy, revision, saveFailed }: Omit<Props, 'place'> & { place: Place }) {
   const [open, setOpen] = useState(false);
   const [groups, setGroups] = useState<SavedTurn[][]>();
   const [readFailed, setReadFailed] = useState(false);
@@ -47,7 +55,7 @@ function Archive({ place, documentId, busy, saveFailed }: Omit<Props, 'place'> &
       else setReadFailed(true);
     }, () => { if (current) setReadFailed(true); });
     return () => { current = false; };
-  }, [open, clearing, busy, documentId, scope]);
+  }, [open, clearing, busy, revision, documentId, scope]);
   async function clear() {
     setClearState('clearing');
     try {
@@ -57,7 +65,7 @@ function Archive({ place, documentId, busy, saveFailed }: Omit<Props, 'place'> &
   }
   const label = documentId ? 'Try a task history' : 'Chat history';
   return <div className="conversation-history">
-    {saveFailed && <p role="alert">Bridge couldn’t confirm that a settled turn was saved to history.</p>}
+    {saveFailed && <p role="alert">{historySaveWarning}</p>}
     <Disclosure label={label} hint="Read-only" open={open} summaryRef={summary} onOpenChange={next => { setOpen(next); if (!next && !clearing) setClearState('idle'); }}>
       {open && <div className="conversation-history-body">
         <p className="muted">Saved on this computer for {place.name}. This history is read-only and doesn’t continue a live conversation. Bridge keeps recent turns, including any sensitive text in them.</p>

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Button } from '../components/Button';
-import { ConversationHistory, historyPlace } from '../components/ConversationHistory';
+import { ConversationHistory, historyPlace, historyRevision } from '../components/ConversationHistory';
 import { StatusIcon, StatusPill } from '../components/DesignSystem';
 import type { ChatSnapshot, ChatTurn } from '../designer/chat-api';
 import { type AgentEntry, listDocuments } from '../designer/documents-api';
@@ -224,8 +224,12 @@ function Navigator({ active, revision, gate, onOpenPage, onOpenAgent, onAgentCre
   useEffect(() => {
     // Hidden, Home leaves the page that is shown alone; it scrolls to the end again when it is shown.
     if (!active) return;
-    const page = end.current?.closest('.page-content');
-    if (page) page.scrollTop = page.scrollHeight;
+    const marker = end.current;
+    const page = marker?.closest('.page-content');
+    if (page && marker) {
+      // The marker follows the sticky composer in normal flow, before any saved turns.
+      page.scrollTop += marker.getBoundingClientRect().bottom - page.getBoundingClientRect().top - page.clientTop - page.clientHeight;
+    }
   }, [count, last, awaitingTurn, active]);
   // Grow the field with what is written, as Try a task does.
   useEffect(() => {
@@ -271,18 +275,16 @@ function Navigator({ active, revision, gate, onOpenPage, onOpenAgent, onAgentCre
     </div>
     {failure && <div className="alert alert-failed"><p className="alert-title" role="alert">{failure}</p></div>}
   </form>;
-  const history = <ConversationHistory place={archivePlace} busy={snapshot?.busy} saveFailed={snapshot?.historySaveFailed} />;
   if (tooOld && !place && empty) return <TooOld active={active} onOpenPage={onOpenPage} switchTo={switchTo} archivePlace={archivePlace} />;
-  if (empty) return <section className="home home-start" aria-labelledby="page-title" hidden={!active}>
+  const start = <>
     <Hero active={active} />
     {composer}
     <div className="nav-starters" role="group" aria-label="Or start with">
       <span className="muted">Or start with</span>
       {starters.map(starter => <Button key={starter.label} type="button" kind="secondary" disabled={!!reason || thinking} onClick={() => { void send(starter.message); }}>{starter.label}</Button>)}
     </div>
-    {history}
-  </section>;
-  return <section className="home home-conversation" aria-labelledby="page-title" hidden={!active}>
+  </>;
+  const live = <>
     <h1 id={active ? 'page-title' : undefined} className="sr-only">What do you want done?</h1>
     <ConversationKey.Provider value={conversationKey}><ol className="nav-turns" aria-label="Conversation">
       {turns.map((turn, index) => <Turn key={`${turn.startedAt}-${index}`} turn={turn} newest={index === turns.length - 1 && !awaitingTurn} snapshot={snapshot}
@@ -303,9 +305,12 @@ function Navigator({ active, revision, gate, onOpenPage, onOpenAgent, onAgentCre
         </article>
       </li>}
     </ol></ConversationKey.Provider>
-    <div ref={end} />
     <div className="nav-composer-dock">{composer}</div>
-    {history}
+    <div ref={end} />
+  </>;
+  return <section className={`home ${empty ? 'home-start' : 'home-conversation'}`} aria-labelledby="page-title" hidden={!active}>
+    {empty ? start : live}
+    <ConversationHistory place={archivePlace} busy={snapshot?.busy} revision={historyRevision(snapshot)} saveFailed={snapshot?.historySaveFailed} />
   </section>;
 }
 

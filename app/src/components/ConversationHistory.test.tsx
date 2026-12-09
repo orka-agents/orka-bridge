@@ -1,10 +1,12 @@
 import { clearMocks, mockIPC } from '@tauri-apps/api/mocks';
-import { act, cleanup, render, screen, within } from '@testing-library/react';
+import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import TryTask from '../designer/TryTask';
 import { SAMPLE_DOCUMENT_ID } from '../designer/agent-api';
 import Home from '../home/Home';
+import { NAVIGATOR_ID } from '../home/navigator-api';
+import { resetConversation } from '../home/conversation-store';
 import { ConversationHistory, historyPlace } from './ConversationHistory';
 
 const local = historyPlace({ kind: 'thisComputer' });
@@ -76,6 +78,71 @@ test('a delayed history read cannot carry another place’s text into the curren
   await act(async () => { resolve(saved); });
   expect(screen.queryByRole('button', { name: /^Conversation · / })).toBeNull();
   expect(screen.getByText('No saved turns for this place.')).toBeTruthy();
+});
+
+const idleChat = { state: 'ready', busy: false, canSend: true, error: null, denied: null, keptOnCluster: false, readOnly: false };
+const completed = { message: 'New question', answer: 'New reply', finishedAt: 1_700_000_001_000 };
+const liveTurn = { ...completed, phase: 'Succeeded', tools: [], contextRetained: true, terminationUnconfirmed: false, stopUnconfirmed: false, startedAt: completed.finishedAt - 500 };
+
+test('open Chat history refreshes when an uncertain send is first observed already settled', async () => {
+  resetConversation();
+  let sent = false;
+  const ipc = vi.fn((command: string) => {
+    if (command === 'agents_list') return [];
+    if (command === 'conversation_history_read') return sent ? [...saved, [completed]] : saved;
+    if (command === 'navigator_send') { sent = true; throw Error('reply lost'); }
+    return { chat: { ...idleChat, documentId: NAVIGATOR_ID, versions: sent ? [{ turns: [liveTurn] }] : [] }, thinksWith: null, workspaceTooOld: false };
+  });
+  mockIPC(ipc);
+  const user = userEvent.setup();
+  render(<Home active revision={0} gate={{ kind: 'ready' }} archivePlace={local} {...handlers} />);
+  const summary = screen.getByRole('button', { name: 'Chat history Read-only' });
+  await user.click(summary);
+  await screen.findByRole('button', { name: /^Conversation · / });
+  await user.type(screen.getByRole('textbox', { name: 'Message' }), completed.message);
+  const send = screen.getByRole('button', { name: 'Send' });
+  await waitFor(() => expect(send.matches(':disabled')).toBe(false));
+  await user.click(send);
+  expect(await screen.findByText('New reply')).toBeTruthy();
+  expect(screen.getByRole('button', { name: 'Chat history Read-only' })).toBe(summary);
+  await waitFor(() => expect(screen.getAllByRole('button', { name: /^Conversation · / })).toHaveLength(2));
+  await user.click(screen.getAllByRole('button', { name: /^Conversation · / })[1]);
+  expect(within(summary.closest('details')!).getByText('New reply')).toBeTruthy();
+});
+
+test('Chat keeps a pending clear mounted and follows the live composer, not expanded history', async () => {
+  resetConversation();
+  let rejectClear!: (reason: Error) => void;
+  mockIPC(command => {
+    if (command === 'agents_list') return [];
+    if (command === 'conversation_history_read') return saved;
+    if (command === 'conversation_history_clear') return new Promise((_resolve, reject) => { rejectClear = reject; });
+    return { chat: { ...idleChat, documentId: NAVIGATOR_ID, versions: command === 'navigator_send' ? [{ turns: [liveTurn] }] : [] }, thinksWith: null, workspaceTooOld: false };
+  });
+  const user = userEvent.setup();
+  render(<main className="page-content"><Home active revision={0} gate={{ kind: 'ready' }} archivePlace={local} {...handlers} /></main>);
+  const page = screen.getByRole('main');
+  const summary = screen.getByRole('button', { name: 'Chat history Read-only' });
+  Object.defineProperties(page, { scrollHeight: { value: 2000 }, clientHeight: { value: 400 } });
+  const rect = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+    const liveEnd = this.previousElementSibling?.classList.contains('nav-composer-dock');
+    return new DOMRect(0, liveEnd ? 600 - page.scrollTop : 0, 0, 0);
+  });
+  try {
+    await user.click(summary);
+    await user.click(await screen.findByRole('button', { name: /^Conversation · / }));
+    await user.click(screen.getByRole('button', { name: 'Clear history' }));
+    await user.click(screen.getByRole('button', { name: 'Clear saved turns' }));
+    await user.type(screen.getByRole('textbox', { name: 'Message' }), completed.message);
+    const send = screen.getByRole('button', { name: 'Send' });
+    await waitFor(() => expect(send.matches(':disabled')).toBe(false));
+    await user.click(send);
+    expect(await screen.findByText('New reply')).toBeTruthy();
+    expect(page.scrollTop).toBe(200);
+    expect(within(summary.closest('details')!).getByText('Earlier question')).toBeTruthy();
+    await act(async () => { rejectClear(Error('disk failed')); });
+    expect(screen.getByRole('alert').textContent).toBe('Bridge couldn’t confirm that history was cleared.');
+  } finally { rect.mockRestore(); }
 });
 
 test('the save warning is separate from the read-only disclosure and does not invite a resend', () => {
