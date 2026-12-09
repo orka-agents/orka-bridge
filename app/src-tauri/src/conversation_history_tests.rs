@@ -1,5 +1,53 @@
 use super::*;
 
+// The runtime crate imports workspace_fresh and its tests by path, but does not own the
+// desktop's conversation modules. Test their integration here, on the desktop side.
+#[test]
+fn replacing_and_cleaning_the_workspace_keeps_both_host_conversation_archives() {
+    use crate::{
+        runtime::{credential_store::OsCredentialStore, journal::Journal, types::BackendKind},
+        setup::SetupStore,
+        workspace_fresh::FreshWorkspace,
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    let data = tmp.path().join("roaming");
+    let local = tmp.path().join("local");
+    std::fs::create_dir_all(data.join("setup-v1")).unwrap();
+    std::fs::write(data.join("setup-v1/local-vm"), b"").unwrap();
+    std::fs::create_dir(&local).unwrap();
+    let journal = Journal::create(&local.join("local-vm-v1"), BackendKind::Apple, vec![1]).unwrap();
+    let installation = journal.record().installation_id;
+    drop(journal);
+    let root = Some(local.clone());
+    let scopes = [
+        (Surface::Chat, crate::navigator::CONVERSATION, "Chat"),
+        (Surface::TryTask, DocumentId::SAMPLE, "Try a task"),
+    ];
+    for (surface, document, message) in scopes {
+        ConversationHistory::new(root.clone(), surface)
+            .save(
+                document,
+                Origin::Local(installation),
+                Uuid::new_v4(),
+                turn(message),
+            )
+            .unwrap();
+    }
+    let setup = SetupStore::with_upgrade_root(Some(data.clone()), root.clone());
+    let mut workspace = FreshWorkspace::open(&data, &local).unwrap();
+    // This fixture has no model slot, so the transaction never touches the OS credential store.
+    let settled = workspace.replace(&setup, &OsCredentialStore).unwrap();
+    let retired = local.join(format!("discarded-{}", settled.transaction));
+    assert!(retired.is_dir());
+    assert!(workspace.clean().unwrap().is_empty());
+    assert!(!retired.exists());
+    for (surface, document, message) in scopes {
+        let archive = ConversationHistory::new(root.clone(), surface);
+        let groups = archive.saved(document, &Place::ThisComputer).unwrap();
+        assert_eq!(groups[0][0].message, message);
+    }
+}
+
 fn turn(message: &str) -> SavedTurn {
     SavedTurn {
         message: message.into(),

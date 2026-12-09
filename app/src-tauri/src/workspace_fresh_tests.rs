@@ -935,44 +935,6 @@ fn deletion_leaves_anything_that_is_not_the_recorded_directory() {
 }
 
 #[test]
-fn replacing_and_cleaning_the_workspace_keeps_both_host_conversation_archives() {
-    use crate::{
-        agent_folder::DocumentId,
-        chat::Place,
-        conversation_history::{ConversationHistory, Origin, SavedTurn, Surface},
-    };
-    let scene = Scene::new();
-    let root = Some(scene.local.clone());
-    let scopes = [
-        (Surface::Chat, crate::navigator::CONVERSATION, "Chat"),
-        (Surface::TryTask, DocumentId::SAMPLE, "Try a task"),
-    ];
-    for (surface, document, message) in scopes {
-        ConversationHistory::new(root.clone(), surface)
-            .save(
-                document,
-                Origin::Local(scene.installation),
-                Uuid::new_v4(),
-                SavedTurn {
-                    message: message.into(),
-                    answer: None,
-                    finished_at: 123,
-                },
-            )
-            .unwrap();
-    }
-    let settled = scene.replace(&Store::default(), None).unwrap();
-    assert!(scene.local.join(discarded(settled.transaction)).is_dir());
-    assert!(scene.owner().clean().unwrap().is_empty());
-    assert!(!scene.local.join(discarded(settled.transaction)).exists());
-    for (surface, document, message) in scopes {
-        let archive = ConversationHistory::new(root.clone(), surface);
-        let groups = archive.saved(document, &Place::ThisComputer).unwrap();
-        assert_eq!(groups[0][0].message, message);
-    }
-}
-
-#[test]
 fn a_settled_transaction_never_blocks_launch_whatever_it_left_behind() {
     let scene = Scene::new();
     let settled = scene.replace(&Store::default(), None).unwrap();
