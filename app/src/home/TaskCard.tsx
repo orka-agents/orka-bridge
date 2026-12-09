@@ -272,7 +272,7 @@ function FollowTaskRun(props: Props & { run: TaskRun }) {
   if (turn) reached.current = Math.max(reached.current, stepIndex(turn.phase), turn.tools.length || turn.answer ? 2 : 0);
   const waiting: TaskOutcome = { phase: '', answer: null, tools: [], startedAt: run.requestedAt, finishedAt: null, stopped: false, reached: 0 };
   const outcome: TaskOutcome | undefined = notCreated ? { ...waiting, notCreated: reason ?? '' }
-    : turn ? { phase: turn.phase, answer: turn.answer, tools: toolNames(turn.tools), startedAt: turn.startedAt, finishedAt: turn.finishedAt, stopped: turn.terminationUnconfirmed, reached: Math.max(reached.current, 0), historySaveFailed: released && snapshot?.historySaveFailed }
+    : turn ? { phase: turn.phase, answer: turn.answer, tools: toolNames(turn.tools), startedAt: turn.startedAt, finishedAt: turn.finishedAt, stopped: turn.terminationUnconfirmed, reached: Math.max(reached.current, 0), historySaveFailed: turn.historySaveFailed }
     : replaced ? waiting : undefined;
   // Settled once its Task ended, or once native follows it no more: it ended before its Task existed, native released
   // its turn, a newer send's turn is the newest so this one stays as last seen, or the conversation was replaced.

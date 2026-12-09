@@ -94,6 +94,9 @@ pub struct ChatTurn {
     /// Sent only when true, so replies without it keep their exact shape.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub finished_before_stop: bool,
+    /// The host archive did not confirm saving this settled turn.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub history_save_failed: bool,
 }
 #[derive(Clone, Debug, Default, Serialize)]
 pub struct ChatVersion {
@@ -871,7 +874,12 @@ impl ChatOwner {
             } else {
                 Some(worker.lease)
             };
-            e.view.history_save_failed |= history_save_failed;
+            if history_save_failed {
+                e.view.history_save_failed = true;
+                if let Some(turn) = e.newest_turn() {
+                    turn.history_save_failed = true;
+                }
+            }
             e.finish(worker.safe, result.is_ok() || refused);
             if e.forgotten {
                 let context = e.context.take();

@@ -435,8 +435,14 @@ async fn fresh_workspace_keeps_saved_chat_separate_from_its_new_live_thread() {
 #[tokio::test]
 async fn host_archive_failure_does_not_turn_a_settled_result_into_a_send_failure() {
     let f = Fixture::new().await;
-    let archive = Arc::new(ConversationHistory::new(None, Surface::TryTask));
-    let chat = ChatOwner::with_history(tokio::runtime::Handle::current(), Some(archive));
+    let host = tempfile::tempdir().unwrap();
+    let blocked = host.path().join("try-task-history");
+    std::fs::write(&blocked, b"not a directory").unwrap();
+    let archive = Arc::new(ConversationHistory::new(
+        Some(host.path().into()),
+        Surface::TryTask,
+    ));
+    let chat = ChatOwner::with_history(tokio::runtime::Handle::current(), Some(archive.clone()));
     let id = f.folder.document_id();
     chat.send(
         f.vm.clone(),
@@ -452,6 +458,24 @@ async fn host_archive_failure_does_not_turn_a_settled_result_into_a_send_failure
         Some("A real observed answer.")
     );
     assert_eq!(f.guest.lock().unwrap().posts("tasks").len(), 1);
+
+    // A later, successfully archived task must neither inherit the warning nor hide it
+    // on the earlier turn when the renderer first reads both at once.
+    std::fs::rename(blocked, host.path().join("unrelated-file")).unwrap();
+    chat.new_conversation(id).unwrap();
+    chat.send(f.vm.clone(), f.folder.clone(), "A later task".into())
+        .unwrap();
+    let settled = ready(&chat, id).await;
+    let turns: Vec<_> = settled.versions.iter().flat_map(|v| &v.turns).collect();
+    assert_eq!(turns.len(), 2);
+    assert!(settled.history_save_failed);
+    assert_eq!(
+        serde_json::to_value(turns[0]).unwrap()["historySaveFailed"],
+        true
+    );
+    assert!(!turns[1].history_save_failed);
+    let saved = serde_json::to_value(archive.saved(id, &Place::ThisComputer).unwrap()).unwrap();
+    assert_eq!(saved[0][0]["message"], "A later task");
 }
 
 // Stop retains observed evidence, and continuation requires both deletion and release.

@@ -39,7 +39,7 @@ export function snapshotErrorMessage(snapshot: ChatSnapshot, errors: Record<keyo
   return snapshot.error === 'permission' && snapshot.denied ? deniedMessage(snapshot.denied) : errors[snapshot.error];
 }
 // `finishedBeforeStop`: Stop arrived after this turn's Task had already finished, so nothing was stopped.
-export type ChatTurn = { message: string; answer: string | null; phase: string; tools: { name: string; callId: string; phase: string }[]; contextRetained: boolean; terminationUnconfirmed: boolean; stopUnconfirmed: boolean; startedAt: number; finishedAt: number | null; finishedBeforeStop?: boolean };
+export type ChatTurn = { message: string; answer: string | null; phase: string; tools: { name: string; callId: string; phase: string }[]; contextRetained: boolean; terminationUnconfirmed: boolean; stopUnconfirmed: boolean; startedAt: number; finishedAt: number | null; finishedBeforeStop?: boolean; historySaveFailed?: boolean };
 export type ChatSnapshot = {
   documentId: string; state: typeof chatStates[number]; busy: boolean; canSend: boolean; versions: { turns: ChatTurn[] }[]; error: keyof typeof chatErrors | null;
   // With error `permission` on a cluster: what it refused. `keptOnCluster` latches once a cluster refused to delete a replaced conversation.
@@ -68,6 +68,7 @@ export function isChatSnapshot(value: unknown): value is ChatSnapshot {
       object(turn) && typeof turn.message === 'string' && (turn.answer === null || typeof turn.answer === 'string') && typeof turn.phase === 'string'
       && ['contextRetained', 'terminationUnconfirmed', 'stopUnconfirmed'].every(key => typeof turn[key] === 'boolean')
       && (turn.finishedBeforeStop === undefined || typeof turn.finishedBeforeStop === 'boolean')
+      && (turn.historySaveFailed === undefined || typeof turn.historySaveFailed === 'boolean')
       && millis(turn.startedAt) && (turn.finishedAt === null || millis(turn.finishedAt))
       && Array.isArray(turn.tools) && turn.tools.every(tool => object(tool) && typeof tool.name === 'string' && typeof tool.callId === 'string' && typeof tool.phase === 'string')));
 }
