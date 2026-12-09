@@ -818,11 +818,6 @@ test('New is final for the place: reconnecting it in this run does not bring cle
   expect(screen.getByRole('heading', { level: 1, name: 'What do you want done?' })).toBeTruthy();
 });
 
-test('Home says conversations are kept only while Bridge is open', () => {
-  home();
-  expect(screen.getByText('Conversations are kept only while Bridge is open.')).toBeTruthy();
-});
-
 test('the Navigator\'s Thinking icon turns while it works and stays still with reduced motion', () => {
   const css = readFileSync('src/home/home.css', 'utf8');
   expect(css).toContain('.nav-thinking .status-icon { transform-box: fill-box; transform-origin: center; animation: nav-thinking-turn 1.6s linear infinite; }');

@@ -49,6 +49,7 @@ export type ChatSnapshot = {
   // How many sends reached this conversation, admitted or refused: a send whose reply was lost is answered once it
   // moves. Native always sends it; fixtures from before it may leave it out.
   attempts?: number;
+  historySaveFailed?: boolean;
 };
 // A connected cluster and AI connection, by the opaque ids native already confirmed. Absent means this computer.
 export type ChatPlace = { targetId: string; providerId: string };
@@ -62,6 +63,7 @@ export function isChatSnapshot(value: unknown): value is ChatSnapshot {
     && (value.error === null || typeof value.error === 'string' && Object.hasOwn(chatErrors, value.error))
     && (value.denied === null || typeof value.denied === 'string' && Object.hasOwn(chatPermissions, value.denied)) && typeof value.keptOnCluster === 'boolean' && typeof value.readOnly === 'boolean'
     && (value.attempts === undefined || millis(value.attempts))
+    && (value.historySaveFailed === undefined || typeof value.historySaveFailed === 'boolean')
     && Array.isArray(value.versions) && value.versions.every(version => object(version) && Array.isArray(version.turns) && version.turns.every(turn =>
       object(turn) && typeof turn.message === 'string' && (turn.answer === null || typeof turn.answer === 'string') && typeof turn.phase === 'string'
       && ['contextRetained', 'terminationUnconfirmed', 'stopUnconfirmed'].every(key => typeof turn[key] === 'boolean')

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Button } from '../components/Button';
+import { ConversationHistory, historyPlace } from '../components/ConversationHistory';
 import { StatusIcon, StatusPill } from '../components/DesignSystem';
 import type { ChatSnapshot, ChatTurn } from '../designer/chat-api';
 import { type AgentEntry, listDocuments } from '../designer/documents-api';
@@ -24,6 +25,7 @@ export type NavigatorGate = { kind: 'ready'; place?: TaskPlace } | { kind: 'wait
 export type HomePage = 'Overview' | 'Designer' | 'Clusters';
 type Props = {
   active: boolean; revision: number; gate: NavigatorGate;
+  archivePlace?: ReturnType<typeof historyPlace>;
   onOpenPage: (page: HomePage) => void; onOpenAgent: (documentId: string) => void; onAgentCreated: () => void;
   /** Absent where this computer can't run agents (a build without the local cluster), so it is never offered. */
   onThisComputer?: () => void; blockedFor?: (documentId: string) => string | undefined;
@@ -63,12 +65,11 @@ function Hero({ lede = true, active }: { lede?: boolean; active: boolean }) {
     <div className="art-orca" aria-hidden="true" />
     <h1 id={active ? 'page-title' : undefined}>What do you want done?</h1>
     {lede && <p className="muted">The Navigator explains Orka and sets things up with you. Nothing is created until you confirm a card.</p>}
-    {lede && <p className="muted">Conversations are kept only while Bridge is open.</p>}
   </div>;
 }
 
 // A disabled message box under a card that says why, and what to do.
-function Gated({ active, gate, onOpenPage, onThisComputer, onManageClusters, switchTo }: Props & { gate: Exclude<NavigatorGate, { kind: 'ready' }> }) {
+function Gated({ active, gate, onOpenPage, onThisComputer, onManageClusters, switchTo, archivePlace }: Props & { gate: Exclude<NavigatorGate, { kind: 'ready' }> }) {
   const card = gate.kind === 'noModel' ? {
     title: 'Connect the AI first', line: 'no model connected',
     body: 'The Navigator thinks with the model your Orka is connected to. This computer has none yet. Overview, Designer and Clusters still work.',
@@ -118,12 +119,13 @@ function Gated({ active, gate, onOpenPage, onThisComputer, onManageClusters, swi
       <p className="nav-composer-placeholder">Ask anything, or describe a task</p>
       <div className="nav-composer-foot"><span className="nav-line">Navigator · {card.line}</span><Button type="button" kind="secondary" size="large" disabled>Send</Button></div>
     </section>
+    <ConversationHistory place={archivePlace} />
   </section>;
 }
 
 // This computer's workspace predates the Navigator, and no newer workspace exists to install, so nothing here asks the
 // person to act on the workspace. Nothing is sent to it; the routes that work are listed instead.
-function TooOld({ active, onOpenPage, switchTo }: Pick<Props, 'active' | 'onOpenPage' | 'switchTo'>) {
+function TooOld({ active, onOpenPage, switchTo, archivePlace }: Pick<Props, 'active' | 'onOpenPage' | 'switchTo' | 'archivePlace'>) {
   const reason = 'The workspace on this computer can’t run the Navigator yet.';
   return <section className="home home-start" aria-labelledby="page-title" hidden={!active}>
     <Hero lede={false} active={active} />
@@ -141,6 +143,7 @@ function TooOld({ active, onOpenPage, switchTo }: Pick<Props, 'active' | 'onOpen
       <p className="nav-composer-placeholder">Ask anything, or describe a task</p>
       <div className="nav-composer-foot"><span className="nav-line">Navigator · not available on this computer yet</span><Button type="button" kind="secondary" size="large" disabled title={reason}>Send</Button></div>
     </section>
+    <ConversationHistory place={archivePlace} />
   </section>;
 }
 
@@ -163,7 +166,7 @@ const heldCopy: Partial<Record<ChatSnapshot['state'], [string, string]>> = {
 };
 const accessLostCopy = ['Access to the selected cluster needs reconnecting.', 'Reconnect it in Clusters to see the Navigator’s answer. Nothing was created or changed.'] as const;
 
-function Navigator({ active, revision, gate, onOpenPage, onOpenAgent, onAgentCreated, blockedFor, switchTo, conversationKey }: Props & { conversationKey: string }) {
+function Navigator({ active, revision, gate, onOpenPage, onOpenAgent, onAgentCreated, blockedFor, switchTo, archivePlace, conversationKey }: Props & { conversationKey: string }) {
   const place = gate.kind === 'ready' ? gate.place : undefined;
   const fieldId = useId();
   const field = useRef<HTMLTextAreaElement>(null);
@@ -268,7 +271,8 @@ function Navigator({ active, revision, gate, onOpenPage, onOpenAgent, onAgentCre
     </div>
     {failure && <div className="alert alert-failed"><p className="alert-title" role="alert">{failure}</p></div>}
   </form>;
-  if (tooOld && !place && empty) return <TooOld active={active} onOpenPage={onOpenPage} switchTo={switchTo} />;
+  const history = <ConversationHistory place={archivePlace} busy={snapshot?.busy} saveFailed={snapshot?.historySaveFailed} />;
+  if (tooOld && !place && empty) return <TooOld active={active} onOpenPage={onOpenPage} switchTo={switchTo} archivePlace={archivePlace} />;
   if (empty) return <section className="home home-start" aria-labelledby="page-title" hidden={!active}>
     <Hero active={active} />
     {composer}
@@ -276,6 +280,7 @@ function Navigator({ active, revision, gate, onOpenPage, onOpenAgent, onAgentCre
       <span className="muted">Or start with</span>
       {starters.map(starter => <Button key={starter.label} type="button" kind="secondary" disabled={!!reason || thinking} onClick={() => { void send(starter.message); }}>{starter.label}</Button>)}
     </div>
+    {history}
   </section>;
   return <section className="home home-conversation" aria-labelledby="page-title" hidden={!active}>
     <h1 id={active ? 'page-title' : undefined} className="sr-only">What do you want done?</h1>
@@ -300,6 +305,7 @@ function Navigator({ active, revision, gate, onOpenPage, onOpenAgent, onAgentCre
     </ol></ConversationKey.Provider>
     <div ref={end} />
     <div className="nav-composer-dock">{composer}</div>
+    {history}
   </section>;
 }
 
