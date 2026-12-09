@@ -16,7 +16,6 @@ use std::{
 
 const MAX_BYTES: usize = 2 * 1024 * 1024;
 const MAX_TURNS: usize = 200;
-const MAX_TEXT: usize = 64 * 1024;
 const COMMITTED: &str = "turns-v1.json";
 const STAGED: &str = "turns-v1.new";
 
@@ -49,11 +48,6 @@ pub struct SavedTurn {
     pub(crate) message: String,
     pub(crate) answer: Option<String>,
     pub(crate) finished_at: u64,
-}
-impl SavedTurn {
-    fn valid(&self) -> bool {
-        self.message.len() <= MAX_TEXT && self.answer.as_ref().is_none_or(|a| a.len() <= MAX_TEXT)
-    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -113,7 +107,7 @@ impl ConversationHistory {
             Ok(_) => (),
         }
         let rows: Vec<Row> = serde_json::from_slice(&read(root, COMMITTED, MAX_BYTES)?)?;
-        if rows.len() > MAX_TURNS || rows.iter().any(|r| !r.turn.valid()) {
+        if rows.len() > MAX_TURNS {
             return Err(invalid());
         }
         Ok(rows)
@@ -125,30 +119,38 @@ impl ConversationHistory {
         group: Uuid,
         turn: SavedTurn,
     ) -> io::Result<()> {
-        if !turn.valid() {
+        // Raw text is a lower bound on its serialized size and caps the temporary encoding.
+        if turn
+            .message
+            .len()
+            .saturating_add(turn.answer.as_ref().map_or(0, String::len))
+            > MAX_BYTES
+        {
             return Err(invalid());
         }
-        let _guard = self.gate.lock().unwrap();
-        let root = self.root(true)?.ok_or_else(invalid)?;
-        let mut rows = Self::load(&root)?;
-        rows.push(Row {
+        let bytes = serde_json::to_vec(&Row {
             document,
             origin,
             group,
             turn,
-        });
-        let mut newest = Vec::new();
-        let mut len = 2; // []
-        for row in rows.iter().rev().take(MAX_TURNS) {
+        })?;
+        let mut len = 2 + bytes.len(); // [] and the new turn
+        if len > MAX_BYTES {
+            return Err(invalid());
+        }
+        let _guard = self.gate.lock().unwrap();
+        let root = self.root(true)?.ok_or_else(invalid)?;
+        let rows = Self::load(&root)?;
+        let mut newest = vec![bytes];
+        for row in rows.iter().rev().take(MAX_TURNS - 1) {
             let bytes = serde_json::to_vec(row)?;
-            let extra = bytes.len() + usize::from(!newest.is_empty());
+            let extra = bytes.len() + 1;
             if len + extra > MAX_BYTES {
                 break;
             }
             len += extra;
             newest.push(bytes);
         }
-        // One valid turn always fits even with worst-case JSON escaping.
         let mut bytes = Vec::with_capacity(len);
         bytes.push(b'[');
         for row in newest.into_iter().rev() {

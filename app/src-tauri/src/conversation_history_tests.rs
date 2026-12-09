@@ -160,23 +160,46 @@ fn caps_count_and_serialized_bytes_and_preserves_the_last_copy_on_rejected_save(
     assert_eq!(saved[0].len(), MAX_TURNS);
     assert_eq!(saved[0][0].message, "1");
     // These escape to six JSON bytes each. Count and string lengths alone do not bound the ledger.
-    let large = "\0".repeat(MAX_TEXT);
+    let large = "\0".repeat(64 * 1024);
     for _ in 0..8 {
         archive
             .save(doc, Origin::Local(installation), group, turn(&large))
             .unwrap();
     }
+    let root = archive.root(false).unwrap().unwrap();
+    let committed = read(&root, COMMITTED, MAX_BYTES).unwrap();
+    // This row exceeds the ledger's budget only after escaping. Refusal must not evict data.
     assert!(archive
         .save(
             doc,
             Origin::Local(installation),
             group,
-            turn(&"a".repeat(MAX_TEXT + 1))
+            turn(&"\0".repeat(MAX_BYTES / 6 + 1))
         )
         .is_err());
+    assert_eq!(read(&root, COMMITTED, MAX_BYTES).unwrap(), committed);
+    assert!(root.symlink_metadata(STAGED).is_err());
     let saved = archive.saved(doc, &Place::ThisComputer).unwrap();
     assert_eq!(saved[0].len(), 5);
     assert!(saved[0].iter().all(|t| t.message == large));
-    let root = archive.root(false).unwrap().unwrap();
+    assert!(root.metadata(COMMITTED).unwrap().len() <= MAX_BYTES as u64);
+    let answer = "a".repeat(1024 * 1024);
+    archive
+        .save(
+            doc,
+            Origin::Local(installation),
+            group,
+            SavedTurn {
+                answer: Some(answer.clone()),
+                ..turn("Long answer")
+            },
+        )
+        .unwrap();
+    let reopened = ConversationHistory::new(Some(tmp.path().into()), Surface::TryTask);
+    let saved = reopened.saved(doc, &Place::ThisComputer).unwrap();
+    assert_eq!(
+        saved[0].last().unwrap().answer.as_deref(),
+        Some(answer.as_str())
+    );
     assert!(root.metadata(COMMITTED).unwrap().len() <= MAX_BYTES as u64);
 }
