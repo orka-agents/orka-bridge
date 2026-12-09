@@ -19,5 +19,7 @@ Follow the [setup guide](https://github.com/orka-agents/orka-bridge/blob/main/do
 
 **New in this release**
 
-- Bridge v0.1.6 starts a fresh workspace. Workspaces from v0.1.5 aren't kept.
+- When you first open v0.1.6 with a local workspace from v0.1.5, Bridge says your workspace uses different cluster files. Choose **Start a fresh workspace**, then confirm with **Start a fresh workspace**.
+  Bridge keeps your agent files, test results and Send history. You lose the agents and tasks inside the old workspace, including task answers and conversations from Chat or Try a task. Running your tests again puts your agents back in the workspace.
+  Bridge downloads the new workspace (about 1.3 GB on Mac and 1.1 GB on Windows). When it's ready, choose **Connect the AI** again.
 - **Remove sign-in** now works: it clears the sign-in saved by Bridge without signing you out of GitHub CLI.
