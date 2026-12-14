@@ -57,6 +57,9 @@ pub struct Place {
     pub observed_at: Option<u64>,
     pub checked_at: Option<u64>,
     pub agents: Vec<RemoteAgent>,
+    /// The Orka installation, apart from the context that reaches it: two places with the same
+    /// one are the same Orka through two contexts. Opaque; never a capability.
+    pub installation: String,
     /// `connected`, `denied`, `revoked` or `disconnected`, as Activity and Sessions would see it.
     pub access: &'static str,
     /// The place's connection revision, as Activity and Sessions report it.
@@ -78,6 +81,7 @@ impl Place {
             observed_at: None,
             checked_at,
             agents: Vec::new(),
+            installation: identity.installation(),
             access: "disconnected",
             connection: None,
             identity,
@@ -129,18 +133,26 @@ struct Entry {
     connection: Option<u64>,
 }
 impl Entry {
+    /// A place whose access can no longer authenticate is stale until it is reconnected.
+    fn stale(&self) -> bool {
+        self.view.stale || self.access.as_ref().is_some_and(|a| a.lost())
+    }
     fn lost(&self) -> Option<Lost> {
         match &self.access {
             None if self.revoked => Some(Lost::Revoked),
             None => Some(Lost::Disconnected),
-            Some(_) if self.view.stale && self.denied => Some(Lost::Denied),
-            Some(_) if self.view.stale => Some(Lost::Disconnected),
+            // An access that can no longer authenticate is gone, not merely unreachable: only a
+            // new Use brings it back.
+            Some(access) if access.lost() => Some(Lost::Revoked),
+            Some(_) if self.stale() && self.denied => Some(Lost::Denied),
+            Some(_) if self.stale() => Some(Lost::Disconnected),
             Some(_) => None,
         }
     }
     /// The view with its access state, so a Send poll also reports lost access and new connections.
-    fn place(&self) -> Place {
+    fn current(&self) -> Place {
         let mut view = self.view.clone();
+        view.stale = self.stale();
         view.access = match self.lost() {
             None => "connected",
             Some(Lost::Denied) => "denied",
@@ -239,13 +251,16 @@ impl Inventory {
             .unwrap()
             .entries
             .get(key)
-            .map(Entry::place)
+            .map(Entry::current)
     }
     /// Retained access is selectable only after a successful current-session observation.
     pub(crate) fn connected_access(&self, key: &str) -> Option<Arc<RemoteAccess>> {
         let state = self.state.lock().unwrap();
         let entry = state.entries.get(key)?;
-        (!entry.view.stale).then(|| entry.access.clone()).flatten()
+        (!entry.view.stale)
+            .then(|| entry.access.clone())
+            .flatten()
+            .filter(|access| !access.lost())
     }
     /// Activity's access to a place, or why it has none, with the place's connection revision,
     /// read under one lock. The revision changes only when a new connection is confirmed for
@@ -310,13 +325,35 @@ impl Inventory {
             }
         }
     }
+    /// The binding of every place that holds retained access.
+    pub(crate) fn access_bindings(&self) -> Vec<TargetBinding> {
+        let state = self.state.lock().unwrap();
+        state
+            .entries
+            .values()
+            .filter_map(|entry| entry.access.as_ref().map(|a| a.binding().clone()))
+            .collect()
+    }
+    /// Drops the retained access of every place whose binding `keep` rejects.
+    pub(crate) fn retain_access(&self, keep: impl Fn(&TargetBinding) -> bool) {
+        let mut state = self.state.lock().unwrap();
+        let generation = state.next_generation();
+        for entry in state.entries.values_mut() {
+            if entry.access.as_ref().is_some_and(|a| !keep(a.binding())) {
+                entry.generation = generation;
+                entry.revoked = true;
+                entry.access = None;
+                entry.view.stale = true;
+            }
+        }
+    }
     pub(crate) fn snapshot(&self) -> Vec<Place> {
         self.state
             .lock()
             .unwrap()
             .entries
             .values()
-            .map(Entry::place)
+            .map(Entry::current)
             .collect()
     }
     pub(crate) async fn refresh(&self) -> Vec<Place> {

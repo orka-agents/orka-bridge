@@ -11,14 +11,15 @@ const filters: { id: Filter; label: string }[] = [{ id: 'all', label: 'All' }, {
 const emptyFilter: Record<Filter, string> = { all: 'No runs yet on connected clusters.', failed: 'No failed runs among the latest runs.', active: 'Nothing is running or waiting.' };
 
 /** An expanded run's tool calls, read again whenever its place is read again. */
-function ToolCallList({ placeKey, task, revision }: { placeKey: string; task: string; revision: number | null }) {
+function ToolCallList({ placeKey, task, uid, revision }: { placeKey: string; task: string; uid: string; revision: number | null }) {
   const [calls, setCalls] = useState<ToolCalls>();
   useEffect(() => {
     let cancelled = false;
-    void readToolCalls(placeKey, task).then(value => { if (!cancelled) setCalls(value); });
+    void readToolCalls(placeKey, task, uid).then(value => { if (!cancelled) setCalls(value); });
     return () => { cancelled = true; };
-  }, [placeKey, task, revision]);
+  }, [placeKey, task, uid, revision]);
   if (!calls) return <p className="overview-activity-meta" role="status">Reading tool calls…</p>;
+  if (calls.state === 'replaced') return <p className="overview-activity-meta" role="status">This run was removed, or its name now belongs to another run, so its tool calls aren't shown.</p>;
   if (calls.state === 'denied') return <p className="overview-activity-meta" role="status">This account can't read this run's events.</p>;
   if (calls.state !== 'complete' && calls.state !== 'partial') return <p className="overview-activity-meta" role="status">Couldn't read tool calls just now.</p>;
   if (!calls.calls.length && calls.state === 'complete') return <p className="overview-activity-meta">No tool calls recorded.</p>;
@@ -45,7 +46,7 @@ function Entry({ row, place, agentShown, onShowAgent }: { row: Row; place: strin
       <Disclosure label="Tool calls" open={open} onOpenChange={setOpen} controls={id}>{null}</Disclosure>
     </div>
     {row.message && <p className="overview-activity-message">{row.message}</p>}
-    {open && <div id={id} className="overview-activity-details"><ToolCallList placeKey={row.placeKey} task={row.task} revision={row.readAt} /></div>}
+    {open && <div id={id} className="overview-activity-details"><ToolCallList placeKey={row.placeKey} task={row.task} uid={row.uid} revision={row.readAt} /></div>}
   </li>;
 }
 
@@ -108,7 +109,7 @@ export function RecentActivity({ active, places, revision, onShowAgent, onCheck 
   // "No runs" needs every connected place read, and a read that succeeded or runs Bridge already holds; the connect
   // prompt needs no connection at all. Otherwise the place notes say what failed and the section offers Check runs again.
   const answered = !unsettled && read.some(p => p.entries.length > 0 || p.state === 'complete' || p.state === 'partial');
-  const linked = read.some(p => p.connection !== null);
+  const linked = failed || read.some(p => p.connection !== null);
   const note = (p: PlaceActivity) => {
     const name = labels.get(p.key);
     if (p.state === 'denied') return `Can't list runs on ${name}: this account isn't allowed to read Tasks.`;

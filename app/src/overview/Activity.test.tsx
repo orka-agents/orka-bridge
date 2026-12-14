@@ -91,7 +91,16 @@ test('tool calls load only when a run is expanded, from that place and run', asy
   expect(await within(run).findByText('web_fetch')).toBeTruthy();
   expect(within(run).getByText('shell').closest('li')!.textContent).toContain('failed');
   expect(within(run).getByText("Some of this run's tool calls aren't shown.")).toBeTruthy();
-  expect(calls.filter(c => c[0] === 'overview_tool_calls').map(c => c[1])).toEqual([{ key: 'one', task: 'run-1' }]);
+  expect(calls.filter(c => c[0] === 'overview_tool_calls').map(c => c[1])).toEqual([{ key: 'one', task: 'run-1', uid: 'uid-run-1' }]);
+});
+
+test('an expanded run whose name now belongs to another Task shows none of its tool calls', async () => {
+  ipc({ places: [read('one', [entry('run-1')])] }, () => ({ state: 'replaced', calls: [] }));
+  render(<RecentActivity onShowAgent={noShow} onCheck={noShow} active places={places} revision={rev} />);
+  const [run] = await items();
+  await userEvent.click(within(run).getByRole('button', { name: 'Tool calls' }));
+  expect(await within(run).findByText("This run was removed, or its name now belongs to another run, so its tool calls aren't shown.")).toBeTruthy();
+  expect(isToolCalls({ state: 'replaced', calls: [{ tool: 'web_fetch', failed: false, at: 1 }] })).toBe(false);
 });
 
 test('place failures are explained, and a failed refresh keeps what Bridge last saw', async () => {
@@ -220,6 +229,26 @@ test('without a successful read the section says neither "no runs" nor "connect 
   expect(await screen.findByText('No runs yet on connected clusters.')).toBeTruthy();
 });
 
+test('a failed reread of an empty list claims neither "no runs" nor "connect a cluster"', async () => {
+  let activity: unknown = { places: [read('one', [])] };
+  ipc(undefined);
+  mockIPC(command => command === 'overview_activity' ? activity : null);
+  const view = render(<RecentActivity onShowAgent={noShow} onCheck={noShow} active places={places} revision={next()} />);
+  expect(await screen.findByText('No runs yet on connected clusters.')).toBeTruthy();
+  activity = 'not activity';
+  view.rerender(<RecentActivity onShowAgent={noShow} onCheck={noShow} active places={places} revision={next()} />);
+  expect(await screen.findByText("Couldn't read recent activity just now. Showing what Bridge last saw.")).toBeTruthy();
+  expect(screen.queryByText('No runs yet on connected clusters.')).toBeNull();
+  await userEvent.click(screen.getByRole('button', { name: 'In progress' }));
+  expect(screen.queryByText('Nothing is running or waiting.')).toBeNull();
+  activity = { places: [read('one', [], { state: 'disconnected', observedAt: null, connection: null })] };
+  view.rerender(<RecentActivity onShowAgent={noShow} onCheck={noShow} active places={places} revision={next()} />);
+  expect(await screen.findByText('Connect a cluster to see its runs here.')).toBeTruthy();
+  activity = 'not activity';
+  view.rerender(<RecentActivity onShowAgent={noShow} onCheck={noShow} active places={places} revision={next()} />);
+  await waitFor(() => expect(screen.queryByText('Connect a cluster to see its runs here.')).toBeNull());
+});
+
 test('a refused place, or a failed reread of an empty list, never says there are no runs', async () => {
   let activity: unknown = { places: [read('one', []), read('two', [], { state: 'denied', observedAt: null })] };
   ipc(undefined);
@@ -228,6 +257,8 @@ test('a refused place, or a failed reread of an empty list, never says there are
   expect(await screen.findByText(/Can't list runs on team-two/)).toBeTruthy();
   await userEvent.click(screen.getByRole('button', { name: 'In progress' }));
   expect(screen.queryByText('Nothing is running or waiting.')).toBeNull();
+  await userEvent.click(screen.getByRole('button', { name: 'Failed' }));
+  expect(screen.queryByText('No failed runs among the latest runs.')).toBeNull();
   await userEvent.click(screen.getByRole('button', { name: 'All' }));
   expect(screen.queryByText('No runs yet on connected clusters.')).toBeNull();
   activity = { places: [read('one', []), read('two', [])] };

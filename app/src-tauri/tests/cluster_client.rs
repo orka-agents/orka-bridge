@@ -88,7 +88,7 @@ async fn select_connected_place_preserves_existing_target_and_provider_without_r
     assert!(api_b.calls.lock().unwrap().is_empty());
     assert!(orka.calls.lock().unwrap().is_empty());
     assert_eq!(reads.load(Ordering::SeqCst), 0);
-    // Reconnect replaces the client/TargetId map, even though A's inventory is still fresh.
+    // Rechecking B rereads kubeconfig; A's unchanged context keeps its target and access.
     session.reconnect(&key_b).await.unwrap();
     assert!(
         !session
@@ -99,6 +99,16 @@ async fn select_connected_place_preserves_existing_target_and_provider_without_r
             .unwrap()
             .stale
     );
+    let selected = reply(session.select(&key_a).await.unwrap());
+    assert_eq!(selected["target"], reply(&target_a));
+    // A real change to the context's entry replaces the TargetId map.
+    {
+        let mut changed = fresh.lock().unwrap();
+        for context in &mut changed.contexts {
+            context.context.as_mut().unwrap().namespace = Some("changed".into());
+        }
+    }
+    session.reconnect(&key_b).await.unwrap();
     assert!(session.select(&key_a).await.is_err());
     assert!(session.places().selected_key.is_none());
 }
@@ -108,7 +118,7 @@ async fn select_place_fails_closed_for_invalid_stale_reloaded_and_forgotten_keys
     for revoke in ["invalid", "stale", "reload", "forget"] {
         let api = Arc::new(ApiFixture::default());
         let orka = Arc::new(OrkaFixture::default());
-        let (session, _) = reading_session(
+        let (session, fresh) = reading_session(
             config(&api.start(), json!({"token":"static-fixture"})),
             &orka,
         );
@@ -128,6 +138,7 @@ async fn select_place_fails_closed_for_invalid_stale_reloaded_and_forgotten_keys
                 assert!(session.overview_one(&key).await[0].stale);
             }
             "reload" => {
+                change_contexts(&fresh);
                 session.reload().await.unwrap();
             }
             "forget" => {
@@ -154,7 +165,7 @@ async fn select_place_fails_closed_for_invalid_stale_reloaded_and_forgotten_keys
 async fn places_snapshot_is_passive_and_selection_is_exact_and_revocable() {
     let api = Arc::new(ApiFixture::default());
     let orka = Arc::new(OrkaFixture::default());
-    let (session, _) = reading_session(
+    let (session, fresh) = reading_session(
         config(&api.start(), json!({"token":"static-fixture"})),
         &orka,
     );
@@ -194,9 +205,14 @@ async fn places_snapshot_is_passive_and_selection_is_exact_and_revocable() {
     assert!(places
         .iter()
         .any(|place| place["key"] == both["selectedKey"]));
+    // Browsing and an unchanged reload keep the place in use.
     session.discover(&context).await.unwrap();
-    assert_eq!(reply(session.places())["selectedKey"], Value::Null);
+    assert_eq!(reply(session.places())["selectedKey"], both["selectedKey"]);
     assert_eq!(reply(session.places())["places"], both["places"]);
+    session.reload().await.unwrap();
+    assert_eq!(reply(session.places())["selectedKey"], both["selectedKey"]);
+    assert_eq!(reply(session.places())["accessLost"], false);
+    change_contexts(&fresh);
     session.reload().await.unwrap();
     assert_eq!(reply(session.places())["selectedKey"], Value::Null);
     // Reload keeps every place but withdraws the access each one had.
@@ -271,10 +287,20 @@ async fn overview_expired_access_never_sends_or_refreshes_a_credential() {
     let orka = Arc::new(OrkaFixture::default());
     let mut client = client(&api, &orka, json!({"token":"static-fixture"}));
     let id = target(&mut client).await;
-    let mut access = client.connect(id, None).await.unwrap();
-    access.expiry = Some(k8s_openapi::apimachinery::pkg::apis::meta::v1::Time(
-        "2020-01-01T00:00:00Z".parse().unwrap(),
+    let access = client.connect(id, None).await.unwrap();
+    // Orka rejects the kubeconfig credential, which Bridge cannot renew: the access is lost.
+    orka.rejected.lock().unwrap().push("static-fixture".into());
+    assert!(matches!(
+        access.inventory().await,
+        Err(ClusterError::Denied)
     ));
+    assert!(access.lost());
+    assert!(!api
+        .calls
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|c| c.1.ends_with("/token")));
     api.calls.lock().unwrap().clear();
     orka.calls.lock().unwrap().clear();
     assert!(matches!(
@@ -283,6 +309,37 @@ async fn overview_expired_access_never_sends_or_refreshes_a_credential() {
     ));
     assert!(api.calls.lock().unwrap().is_empty());
     assert!(orka.calls.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn overview_never_lists_bridge_conversation_agents_as_the_persons() {
+    let api = Arc::new(ApiFixture::default());
+    let orka = Arc::new(OrkaFixture::default());
+    let (session, _) = reading_session(
+        config(&api.start(), json!({"token":"static-fixture"})),
+        &orka,
+    );
+    let context = id_of(&session.contexts().await.unwrap()[0]);
+    let target = id_of(&session.discover(&context).await.unwrap()[0]);
+    session.use_target(&target, None).await;
+    let id = "0123456789abcdef0123456789abcdef";
+    *orka.agents.lock().unwrap() = Some(json!({"items":[
+        {"metadata":{"name":"web-reader","namespace":"agents","uid":"one"}},
+        {"metadata":{"name":format!("bridge-chat-agent-{id}"),"namespace":"agents","uid":"two"}},
+        {"metadata":{"name":format!("bridge-nav-agent-{id}"),"namespace":"agents","uid":"three"}},
+        {"metadata":{"name":format!("bridge-run-{id}"),"namespace":"agents","uid":"four"}}
+    ],"metadata":{}}));
+    let places = reply(session.overview().await);
+    let names: Vec<_> = places[0]["agents"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|a| a["name"].as_str().unwrap().to_string())
+        .collect();
+    assert_eq!(
+        names,
+        vec!["web-reader".to_string(), format!("bridge-run-{id}")]
+    );
 }
 
 #[tokio::test]
@@ -332,7 +389,7 @@ async fn overview_pagination_failure_keeps_the_last_complete_inventory() {
 async fn overview_coalesces_refresh_preserves_selectable_access_and_fences_reload() {
     let api = Arc::new(ApiFixture::default());
     let orka = Arc::new(OrkaFixture::default());
-    let (session, _) = reading_session(
+    let (session, fresh) = reading_session(
         config(&api.start(), json!({"token":"static-fixture"})),
         &orka,
     );
@@ -362,6 +419,7 @@ async fn overview_coalesces_refresh_preserves_selectable_access_and_fences_reloa
         "a pending refresh must preserve previously observed selectable access"
     );
     assert!(!session.places().places[0].stale);
+    change_contexts(&fresh);
     session.reload().await.unwrap();
     gate.notify_waiters();
     let first = reply(first.await.unwrap());
@@ -491,7 +549,7 @@ async fn overview_scoped_refresh_fences_reload_and_remove() {
     for remove in [false, true] {
         let api = Arc::new(ApiFixture::default());
         let orka = Arc::new(OrkaFixture::default());
-        let (session, _) = reading_session(
+        let (session, fresh) = reading_session(
             config(&api.start(), json!({"token":"static-fixture"})),
             &orka,
         );
@@ -511,6 +569,7 @@ async fn overview_scoped_refresh_fences_reload_and_remove() {
         if remove {
             session.forget(&key).await.unwrap();
         } else {
+            change_contexts(&fresh);
             session.reload().await.unwrap();
         }
         gate.notify_one();
@@ -529,7 +588,7 @@ async fn overview_inventory_is_get_only_and_keeps_stale_after_reload_without_rec
     let api = Arc::new(ApiFixture::default());
     let orka = Arc::new(OrkaFixture::default());
     let cfg = config(&api.start(), json!({"token":"static-fixture"}));
-    let (session, _) = reading_session(cfg, &orka);
+    let (session, fresh) = reading_session(cfg, &orka);
     let context = id_of(&session.contexts().await.unwrap()[0]);
     let target = id_of(&session.discover(&context).await.unwrap()[0]);
     assert_eq!(
@@ -578,6 +637,7 @@ async fn overview_inventory_is_get_only_and_keeps_stale_after_reload_without_rec
     *orka.fail.lock().unwrap() = None;
     let latest = reply(session.overview().await);
     assert_eq!(latest[0]["stale"], false);
+    change_contexts(&fresh);
     session.reload().await.unwrap();
     let calls = orka.calls.lock().unwrap().len();
     assert_eq!(reply(session.overview().await)[0]["stale"], true);
@@ -625,7 +685,7 @@ async fn overview_places_report_access_and_connection_for_send_polls() {
     let api = Arc::new(ApiFixture::default());
     let orka = Arc::new(OrkaFixture::default());
     let cfg = config(&api.start(), json!({"token":"static-fixture"}));
-    let (session, _) = reading_session(cfg, &orka);
+    let (session, fresh) = reading_session(cfg, &orka);
     let context = id_of(&session.contexts().await.unwrap()[0]);
     let target = id_of(&session.discover(&context).await.unwrap()[0]);
     assert_eq!(
@@ -653,6 +713,10 @@ async fn overview_places_report_access_and_connection_for_send_polls() {
     assert_eq!(offline[0]["access"], "disconnected");
     assert_eq!(offline[0]["connection"], connection);
     *orka.fail.lock().unwrap() = None;
+    assert_eq!(reply(session.overview().await)[0]["access"], "connected");
+    session.reload().await.unwrap();
+    assert_eq!(reply(session.places())["places"][0]["access"], "connected");
+    change_contexts(&fresh);
     session.reload().await.unwrap();
     let reloaded = reply(session.places());
     assert_eq!(reloaded["places"][0]["access"], "revoked");
@@ -754,6 +818,165 @@ async fn command_no_tokenrequest_before_use_and_conditional_account() {
     );
 }
 
+/// A minted ServiceAccount access in use, its token then rejected by Orka as expired.
+async fn minted_then_rejected() -> (
+    Arc<ApiFixture>,
+    Arc<OrkaFixture>,
+    bridge_engine::clusters::commands::ClusterSession,
+) {
+    use bridge_engine::clusters::commands::ClusterSession;
+    let api = Arc::new(ApiFixture::default());
+    let orka = Arc::new(OrkaFixture::default());
+    *orka.identity.lock().unwrap() =
+        json!({"authenticated":true,"authType":"tokenReview","namespace":""});
+    let session = ClusterSession::new(client(&api, &orka, json!({"token":"static-fixture"})));
+    let contexts = session.contexts().await.unwrap();
+    let id = serde_json::to_value(&contexts[0]).unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let found = session.discover(&id).await.unwrap();
+    let target = serde_json::to_value(&found[0]).unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let view = session.use_target(&target, Some("existing".into())).await;
+    assert_eq!(serde_json::to_value(view).unwrap()["status"], "connected");
+    orka.rejected.lock().unwrap().push("issued-fixture".into());
+    *api.override_response.lock().unwrap() = Some((
+        "/token".into(),
+        200,
+        json!({"apiVersion":"authentication.k8s.io/v1","kind":"TokenRequest","spec":{"audiences":[]},"status":{"token":"issued-fixture-2","expirationTimestamp":"2099-01-01T00:00:00Z"}}),
+    ));
+    orka.calls.lock().unwrap().clear();
+    (api, orka, session)
+}
+fn token_requests(api: &ApiFixture) -> Vec<(String, Value)> {
+    api.calls
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|c| c.1.ends_with("/token"))
+        .map(|c| (c.1.clone(), c.3.clone()))
+        .collect()
+}
+
+#[tokio::test]
+async fn a_rejected_minted_token_is_renewed_for_the_same_account_and_the_read_retried_once() {
+    let (api, orka, session) = minted_then_rejected().await;
+    let places = session.overview().await;
+    assert!(!places[0].stale, "the read succeeds after one renewal");
+    let sent: Vec<_> = orka
+        .calls
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|c| (c.0, c.1.clone()))
+        .collect();
+    assert_eq!(
+        sent,
+        vec![
+            (OrkaResource::AgentInventory, "issued-fixture".into()),
+            (OrkaResource::WhoAmI, "issued-fixture-2".into()),
+            (OrkaResource::AgentInventory, "issued-fixture-2".into()),
+        ]
+    );
+    let requests = token_requests(&api);
+    assert_eq!(requests.len(), 2, "one TokenRequest at Use, one renewal");
+    assert!(requests[1]
+        .0
+        .ends_with("/namespaces/agents/serviceaccounts/existing/token"));
+    assert_eq!(requests[1].1["spec"]["expirationSeconds"], 600);
+    assert!(!session.places().access_lost);
+    // Later reads use the renewed token without minting again.
+    assert!(!session.overview().await[0].stale);
+    assert_eq!(token_requests(&api).len(), 2);
+}
+
+#[tokio::test]
+async fn timed_out_account_renewal_keeps_a_valid_token_and_retries() {
+    use std::time::Duration;
+    let api = Arc::new(ApiFixture::default());
+    let orka = Arc::new(OrkaFixture::default());
+    *orka.identity.lock().unwrap() =
+        json!({"authenticated":true,"authType":"tokenReview","namespace":""});
+    let mut client = client(&api, &orka, json!({"token":"static-fixture"}));
+    let target = target(&mut client).await;
+    let token_reply = |token: &str| {
+        let expires = k8s_openapi::jiff::Timestamp::now()
+            .checked_add(Duration::from_secs(120))
+            .unwrap();
+        Some((
+            "/token".into(),
+            200,
+            json!({"apiVersion":"authentication.k8s.io/v1","kind":"TokenRequest","spec":{"audiences":[]},"status":{"token":token,"expirationTimestamp":expires.to_string()}}),
+        ))
+    };
+    *api.override_response.lock().unwrap() = token_reply("issued-fixture");
+    let access = client
+        .connect(target, Some("existing".into()))
+        .await
+        .unwrap();
+    *api.override_response.lock().unwrap() = token_reply("issued-fixture-2");
+    *orka.fail_at.lock().unwrap() = Some((
+        OrkaResource::WhoAmI,
+        failed(Check::OrkaPodSelection, CheckResult::TimedOut),
+    ));
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(65)).await;
+    tokio::time::resume();
+    access
+        .require_builtins(&["web_fetch".into()])
+        .await
+        .unwrap();
+    assert!(!access.lost());
+    assert_eq!(token_requests(&api).len(), 2);
+    assert_eq!(
+        orka.calls.lock().unwrap().last().unwrap().1,
+        "issued-fixture"
+    );
+    *orka.fail_at.lock().unwrap() = None;
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(16)).await;
+    tokio::time::resume();
+    access
+        .require_builtins(&["web_fetch".into()])
+        .await
+        .unwrap();
+    assert_eq!(token_requests(&api).len(), 3);
+    assert_eq!(
+        orka.calls.lock().unwrap().last().unwrap().1,
+        "issued-fixture-2"
+    );
+}
+
+#[tokio::test]
+async fn renewal_never_switches_accounts_and_a_refused_renewal_needs_reconnecting() {
+    let (api, orka, session) = minted_then_rejected().await;
+    // The account was replaced by another of the same name: Orka names a different UID.
+    orka.subjects.lock().unwrap().insert(
+        "issued-fixture-2".into(),
+        json!({"authenticated":true,"authType":"tokenReview","namespace":"agents","username":"system:serviceaccount:agents:existing","uid":"another-uid"}),
+    );
+    assert!(session.overview().await[0].stale);
+    assert!(
+        !orka
+            .calls
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|c| c.0 == OrkaResource::AgentInventory && c.1 == "issued-fixture-2"),
+        "the other account's token is never used"
+    );
+    assert!(session.places().access_lost);
+    assert!(session.places().places[0].stale);
+    // Lost stays lost: no further TokenRequest or Orka read, never a 401 loop.
+    let (requests, reads) = (token_requests(&api).len(), orka.calls.lock().unwrap().len());
+    assert!(session.overview().await[0].stale);
+    assert_eq!(token_requests(&api).len(), requests);
+    assert_eq!(orka.calls.lock().unwrap().len(), reads);
+}
+
 #[tokio::test]
 async fn command_unknown_ids_never_reach_cluster() {
     use bridge_engine::clusters::commands::ClusterSession;
@@ -853,6 +1076,11 @@ async fn remembered_reconnect_is_exact_uid_discovery_not_admission() {
     let key = session.places().places[0].key.clone();
     orka.calls.lock().unwrap().clear();
     api.calls.lock().unwrap().clear();
+    // Rechecking the place in use with unchanged kubeconfig keeps its handle and selection.
+    let reconnected = session.reconnect(&key).await.unwrap();
+    assert_eq!(id_of(&reconnected), target);
+    assert_eq!(reply(session.places())["selectedKey"], json!(key));
+    change_contexts(&fresh);
     let reconnected = session.reconnect(&key).await.unwrap();
     assert_ne!(id_of(&reconnected), target);
     assert_eq!(reconnected.service_name, "orka");
@@ -1005,6 +1233,7 @@ struct ApiFixture {
     impersonation: Mutex<Vec<ImpersonatedRequest>>,
     deny: Mutex<bool>,
     forward_status: Mutex<Option<u16>>,
+    get_latency: Mutex<std::time::Duration>,
     replacement: Mutex<bool>,
     deployment_replacement: Mutex<bool>,
     queries: Mutex<Vec<String>>,
@@ -1067,6 +1296,10 @@ impl ApiFixture {
                             })
                             .collect(),
                     ));
+                    if method == "GET" {
+                        let delay = *fixture.get_latency.lock().unwrap();
+                        std::thread::sleep(delay);
+                    }
                     if path.contains("/portforward") {
                         if let Some(status) = *fixture.forward_status.lock().unwrap() {
                             let body = json!({"kind":"Status","apiVersion":"v1","status":"Failure","reason":"Forbidden","message":"unavailable","code":status}).to_string();
@@ -1132,7 +1365,8 @@ impl ApiFixture {
         address
     }
     fn response(&self, path: &str) -> (u16, Value) {
-        if let Some(gate) = self.step_gate.lock().unwrap().as_ref() {
+        let gate = self.step_gate.lock().unwrap().clone();
+        if let Some(gate) = gate {
             let (release, wait) = std::sync::mpsc::channel();
             if gate.send((path.into(), release)).is_ok() {
                 let _ = wait.recv();
@@ -1196,7 +1430,7 @@ impl ApiFixture {
             } else {
                 "service-uid"
             };
-            let mut list = json!({"apiVersion":"v1","kind":"ServiceList","metadata":{},"items":[{"metadata":{"name":"orka","namespace":"control","uid":uid},"spec":{"selector":{"app":"orka"},"ports":[{"name":"api","port":80,"targetPort":"api"}]}}]});
+            let mut list = json!({"apiVersion":"v1","kind":"ServiceList","metadata":{},"items":[{"metadata":{"name":"orka","namespace":"control","uid":uid,"resourceVersion":"1"},"spec":{"selector":{"app":"orka"},"ports":[{"name":"api","port":80,"targetPort":"api"}]}}]});
             if *self.unrelated_api.lock().unwrap() {
                 list["items"].as_array_mut().unwrap().push(json!({"metadata":{"name":"other","namespace":"control","uid":"other-service"},"spec":{"selector":{"app":"other"},"ports":[{"name":"api","port":80,"targetPort":9000}]}}));
             }
@@ -1210,7 +1444,7 @@ impl ApiFixture {
             } else {
                 json!(["--api-port=8080", "--watch-namespace=agents"])
             };
-            let mut list = json!({"apiVersion":"apps/v1","kind":"DeploymentList","metadata":{},"items":[{"metadata":{"name":"controller","namespace":"control","uid":"deployment-uid"},"spec":{"selector":{"matchLabels":{"app":"orka"}},"template":{"metadata":{"labels":{"app":"orka"}},"spec":{"containers":[{"name":"controller","image":"ghcr.io/orka-agents/orka:v99","args":args,"ports":[{"name":"api","containerPort":8080}]}]}}}}]});
+            let mut list = json!({"apiVersion":"apps/v1","kind":"DeploymentList","metadata":{},"items":[{"metadata":{"name":"controller","namespace":"control","uid":"deployment-uid","resourceVersion":"2"},"spec":{"selector":{"matchLabels":{"app":"orka"}},"template":{"metadata":{"labels":{"app":"orka"}},"spec":{"containers":[{"name":"controller","image":"ghcr.io/orka-agents/orka:v99","args":args,"ports":[{"name":"api","containerPort":8080}]}]}}}}]});
             if *self.deployment_replacement.lock().unwrap() {
                 list["items"][0]["metadata"]["uid"] = json!("replacement-deployment");
             }
@@ -1238,6 +1472,10 @@ struct OrkaFixture {
     inventory_gate: Mutex<Option<Arc<tokio::sync::Notify>>>,
     inventory_gate_context: Mutex<Option<String>>,
     identity: Mutex<Value>,
+    /// Bearers Orka answers with 401, as for an expired token.
+    rejected: Mutex<Vec<String>>,
+    /// Who Orka says a minted token is, by token.
+    subjects: Mutex<std::collections::HashMap<String, Value>>,
     fail: Mutex<Option<AccessOutcome>>,
     fail_at: Mutex<Option<(OrkaResource, AccessOutcome)>>,
     // Endless Provider pages, each slower than a third of the operation budget.
@@ -1252,6 +1490,8 @@ struct OrkaFixture {
     session_pages: Mutex<Vec<Value>>,
     items: Mutex<HashMap<(String, String), Result<Value, AccessOutcome>>>,
     item_calls: Mutex<Vec<(OrkaItem, String)>>,
+    // Task item replies in read order; the Task with UID `uid-<name>` once they run out.
+    task_items: Mutex<std::collections::VecDeque<Result<Value, AccessOutcome>>>,
 }
 impl Default for OrkaFixture {
     fn default() -> Self {
@@ -1265,6 +1505,8 @@ impl Default for OrkaFixture {
             identity: Mutex::new(
                 json!({"authenticated":true,"authType":"tokenReview","namespace":"agents"}),
             ),
+            rejected: Mutex::default(),
+            subjects: Mutex::default(),
             fail: Mutex::new(None),
             fail_at: Mutex::new(None),
             slow_pages: Mutex::new(false),
@@ -1276,6 +1518,7 @@ impl Default for OrkaFixture {
             session_pages: Mutex::default(),
             items: Mutex::default(),
             item_calls: Mutex::default(),
+            task_items: Mutex::default(),
         }
     }
 }
@@ -1298,6 +1541,9 @@ impl OrkaRead for OrkaFixture {
             ));
             if let Some(error) = *self.fail.lock().unwrap() {
                 return Err(error);
+            }
+            if self.rejected.lock().unwrap().iter().any(|b| b == bearer) {
+                return Err(failed(Check::Agents, CheckResult::AuthenticationRejected));
             }
             if let Some((at, error)) = *self.fail_at.lock().unwrap() {
                 if at == resource {
@@ -1337,7 +1583,7 @@ impl OrkaRead for OrkaFixture {
                 }
             }
             Ok(match resource {
-                OrkaResource::WhoAmI if bearer == "issued-fixture" => json!({"authenticated":true,"authType":"tokenReview","namespace":"agents"}),
+                OrkaResource::WhoAmI if bearer.starts_with("issued-fixture") => self.subjects.lock().unwrap().get(bearer).cloned().unwrap_or_else(|| json!({"authenticated":true,"authType":"tokenReview","namespace":"agents","username":"system:serviceaccount:agents:existing","uid":"sa-uid"})),
                 OrkaResource::WhoAmI => self.identity.lock().unwrap().clone(),
                 OrkaResource::Providers => self.providers.lock().unwrap().clone().unwrap_or_else(|| {
                     json!({"items":[{"apiVersion":"core.orka.ai/v1alpha1","kind":"Provider","metadata":{"name":"model","namespace":"agents"},"spec":{"type":"openai","defaultModel":"fixture-model"},"status":{"ready":true}}],"metadata":{}})
@@ -1396,6 +1642,11 @@ impl OrkaRead for OrkaFixture {
                 OrkaItem::Session => "session",
                 OrkaItem::Task => "task",
             };
+            if item == OrkaItem::Task {
+                if let Some(reply) = self.task_items.lock().unwrap().pop_front() {
+                    return reply;
+                }
+            }
             self.items
                 .lock()
                 .unwrap()
@@ -1763,7 +2014,7 @@ async fn exec_certificate_creator_uses_existing_account_without_export_or_tls_re
         .connect(target, Some("existing".into()))
         .await
         .unwrap();
-    assert!(access.expiry.is_some());
+    assert!(access.renewable());
     let calls = api.calls.lock().unwrap();
     let peers = tls.peers.lock().unwrap();
     for (i, call) in calls.iter().enumerate() {
@@ -1859,7 +2110,7 @@ async fn certificate_creator_existing_sa_and_issued_ssar_has_no_creator_tls_cert
         .connect(id, Some("existing.account".into()))
         .await
         .unwrap();
-    assert!(access.expiry.is_some());
+    assert!(access.renewable());
     let calls = api.calls.lock().unwrap();
     let requests: Vec<_> = calls.iter().filter(|c| c.1.ends_with("/token")).collect();
     assert_eq!(requests.len(), 1);
@@ -2092,6 +2343,14 @@ async fn binding_changed_before_access_and_missing_builtin_cannot_pass() {
 }
 
 type Fresh = Arc<Mutex<Option<Kubeconfig>>>;
+/// A real change to every context's own kubeconfig entry, which retires its ids and access.
+/// An unchanged reload keeps them.
+fn change_contexts(fresh: &Fresh) {
+    let mut fresh = fresh.lock().unwrap();
+    for context in &mut fresh.as_mut().unwrap().contexts {
+        context.context.as_mut().unwrap().namespace = Some("changed".into());
+    }
+}
 fn reading_session(
     cfg: Kubeconfig,
     orka: &Arc<OrkaFixture>,
@@ -2263,7 +2522,7 @@ async fn timed_out_reload_does_not_accumulate_blocked_readers() {
 async fn reload_waits_for_discovery_and_use_and_late_replies_are_stale() {
     let api = Arc::new(ApiFixture::default());
     let orka = Arc::new(OrkaFixture::default());
-    let (session, _fresh) = reading_session(
+    let (session, fresh) = reading_session(
         config(&api.start(), json!({"token":"static-fixture"})),
         &orka,
     );
@@ -2279,6 +2538,7 @@ async fn reload_waits_for_discovery_and_use_and_late_replies_are_stale() {
         async move { session.discover(&context).await }
     });
     until(|| services() == 1).await;
+    change_contexts(&fresh);
     let reload = tokio::spawn({
         let session = session.clone();
         async move { session.reload().await }
@@ -2303,6 +2563,12 @@ async fn reload_waits_for_discovery_and_use_and_late_replies_are_stale() {
         async move { reply(session.use_target(&target, None).await) }
     });
     until(|| services() > before).await;
+    {
+        let mut changed = fresh.lock().unwrap();
+        for context in &mut changed.as_mut().unwrap().contexts {
+            context.context.as_mut().unwrap().namespace = Some("changed-again".into());
+        }
+    }
     let reload = tokio::spawn({
         let session = session.clone();
         async move { session.reload().await }
@@ -2416,16 +2682,16 @@ async fn discovery_deadline_keeps_the_compatibility_check_in_progress() {
     *api.step_gate.lock().unwrap() = Some(steps);
     tokio::time::pause();
     let task = tokio::spawn(async move { client.discover(id).await });
-    let mut last_release = None;
+    let mut compatibility = Vec::new();
     let wall_deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-    for stage in 0..4 {
+    while compatibility.len() < 4 {
         let (path, release) = loop {
             if let Ok(step) = received.try_recv() {
                 break step;
             }
             assert!(
                 !task.is_finished(),
-                "discovery ended before gated request {stage}"
+                "discovery ended before all four compatibility requests"
             );
             assert!(
                 std::time::Instant::now() < wall_deadline,
@@ -2433,23 +2699,15 @@ async fn discovery_deadline_keeps_the_compatibility_check_in_progress() {
             );
             tokio::task::yield_now().await;
         };
-        if stage == 3 {
-            assert!(path.contains("/customresourcedefinitions/"));
-        }
-        tokio::time::advance(std::time::Duration::from_secs(if stage == 3 {
-            4
-        } else {
-            9
-        }))
-        .await;
-        if stage == 3 {
-            last_release = Some(release);
+        if path.contains("/customresourcedefinitions/") {
+            compatibility.push(release);
         } else {
             let _ = release.send(());
         }
     }
+    tokio::time::advance(std::time::Duration::from_secs(31)).await;
     let result = task.await.unwrap();
-    let _ = last_release.unwrap().send(());
+    drop(compatibility);
     assert_eq!(
         result.err(),
         Some(failure(Check::Compatibility, CheckResult::Unknown))
@@ -2485,17 +2743,16 @@ async fn use_deadline_during_pod_opening_keeps_the_connection_stage() {
             tokio::task::yield_now().await;
         };
         if path.ends_with("/pods") {
-            tokio::time::advance(std::time::Duration::from_millis(5600)).await;
+            tokio::time::advance(std::time::Duration::from_secs(11)).await;
             break release;
         }
-        tokio::time::advance(std::time::Duration::from_millis(3500)).await;
         let _ = release.send(());
     };
     let result = task.await.unwrap();
     let _ = last_release.send(());
     assert_eq!(
         result,
-        Some(failed(Check::OrkaConnection, CheckResult::Unknown))
+        Some(failed(Check::OrkaPodSelection, CheckResult::TimedOut))
     );
 }
 
@@ -2630,8 +2887,8 @@ fn listed_task(name: &str, created: &str, status: Value) -> Value {
 async fn connected_activity_session(
     api: &Arc<ApiFixture>,
     orka: &Arc<OrkaFixture>,
-) -> bridge_engine::clusters::commands::ClusterSession {
-    let (session, _) = reading_session(
+) -> (bridge_engine::clusters::commands::ClusterSession, Fresh) {
+    let (session, fresh) = reading_session(
         config(&api.start(), json!({"token":"static-fixture"})),
         orka,
     );
@@ -2642,14 +2899,14 @@ async fn connected_activity_session(
         "connected"
     );
     session.overview().await;
-    session
+    (session, fresh)
 }
 
 #[tokio::test]
 async fn activity_reads_every_task_page_and_shows_newest_first() {
     let api = Arc::new(ApiFixture::default());
     let orka = Arc::new(OrkaFixture::default());
-    let session = connected_activity_session(&api, &orka).await;
+    let (session, _) = connected_activity_session(&api, &orka).await;
     let bound = json!({"name":"reader","namespace":"agents","uid":"agent-uid"});
     *orka.task_pages.lock().unwrap() = vec![
         json!({"items":[
@@ -2702,7 +2959,7 @@ async fn activity_reads_every_task_page_and_shows_newest_first() {
 async fn activity_reports_partial_denied_unavailable_and_disconnected_places() {
     let api = Arc::new(ApiFixture::default());
     let orka = Arc::new(OrkaFixture::default());
-    let session = connected_activity_session(&api, &orka).await;
+    let (session, fresh) = connected_activity_session(&api, &orka).await;
     // Endless pages stop at the read limit, keep the newest entries and say the list is partial.
     let pages: Vec<_> = (0..12)
         .map(|page| {
@@ -2805,6 +3062,11 @@ async fn activity_reports_partial_denied_unavailable_and_disconnected_places() {
     let still = reply(bridge_engine::overview_activity::read(&session).await);
     assert_eq!(still["places"][0]["state"], "denied");
     *orka.fail_at.lock().unwrap() = None;
+    // An unchanged reload keeps the access, and with it the refusal.
+    session.reload().await.unwrap();
+    let kept = reply(bridge_engine::overview_activity::read(&session).await);
+    assert_eq!(kept["places"][0]["state"], "denied");
+    change_contexts(&fresh);
     session.reload().await.unwrap();
     let revoked = reply(bridge_engine::overview_activity::read(&session).await);
     assert_eq!(revoked["places"][0]["state"], "revoked");
@@ -2831,7 +3093,11 @@ async fn activity_reports_partial_denied_unavailable_and_disconnected_places() {
 async fn activity_tool_calls_follow_the_filtered_cursor_and_reject_other_streams() {
     let api = Arc::new(ApiFixture::default());
     let orka = Arc::new(OrkaFixture::default());
-    let session = connected_activity_session(&api, &orka).await;
+    let (session, _) = connected_activity_session(&api, &orka).await;
+    orka.items.lock().unwrap().insert(
+        ("task".into(), "run-1".into()),
+        Ok(json!({"metadata":{"name":"run-1","namespace":"agents","uid":"uid-run-1"}})),
+    );
     let key = reply(session.places())["places"][0]["key"]
         .as_str()
         .unwrap()
@@ -2845,7 +3111,9 @@ async fn activity_tool_calls_follow_the_filtered_cursor_and_reject_other_streams
         page(0, 900, full.clone()),
         page(400, 900, vec![event(401, "ToolCallFailed", "shell")]),
     ];
-    let read = reply(bridge_engine::overview_activity::tool_calls(&session, &key, "run-1").await);
+    let read = reply(
+        bridge_engine::overview_activity::tool_calls(&session, &key, "run-1", "uid-run-1").await,
+    );
     // The first page already reaches the 200-call limit, so the list is partial.
     assert_eq!(read["state"], "partial");
     assert_eq!(read["calls"].as_array().unwrap().len(), 200);
@@ -2872,7 +3140,9 @@ async fn activity_tool_calls_follow_the_filtered_cursor_and_reject_other_streams
         page(6, 900, vec![unnamed, event(11, "ToolCallFailed", "shell")]),
         page(11, 900, vec![]),
     ];
-    let read = reply(bridge_engine::overview_activity::tool_calls(&session, &key, "run-1").await);
+    let read = reply(
+        bridge_engine::overview_activity::tool_calls(&session, &key, "run-1", "uid-run-1").await,
+    );
     assert_eq!(read["state"], "partial");
     let tools: Vec<_> = read["calls"]
         .as_array()
@@ -2899,7 +3169,9 @@ async fn activity_tool_calls_follow_the_filtered_cursor_and_reject_other_streams
             event(7, "ToolCallFailed", "shell"),
         ],
     )];
-    let read = reply(bridge_engine::overview_activity::tool_calls(&session, &key, "run-1").await);
+    let read = reply(
+        bridge_engine::overview_activity::tool_calls(&session, &key, "run-1", "uid-run-1").await,
+    );
     assert_eq!(read["state"], "complete");
     assert_eq!(read["calls"][1]["tool"], "shell");
     assert_eq!(read["calls"][1]["failed"], true);
@@ -2918,21 +3190,94 @@ async fn activity_tool_calls_follow_the_filtered_cursor_and_reject_other_streams
         page(0, 4, vec![event(5, "ToolCallCompleted", "a")]),
     ] {
         *orka.tool_pages.lock().unwrap() = vec![bad];
-        let read =
-            reply(bridge_engine::overview_activity::tool_calls(&session, &key, "run-1").await);
+        let read = reply(
+            bridge_engine::overview_activity::tool_calls(&session, &key, "run-1", "uid-run-1")
+                .await,
+        );
         assert_eq!(read["state"], "unavailable");
         assert_eq!(read["calls"], json!([]));
     }
 
     orka.tool_calls.lock().unwrap().clear();
     for name in ["", "../agents", "Run", "a/b", "tasks?x=1"] {
-        let read = reply(bridge_engine::overview_activity::tool_calls(&session, &key, name).await);
+        let read = reply(
+            bridge_engine::overview_activity::tool_calls(&session, &key, name, "uid-run-1").await,
+        );
         assert_eq!(read["state"], "unavailable");
     }
-    let unknown =
-        reply(bridge_engine::overview_activity::tool_calls(&session, "missing", "run-1").await);
+    let unknown = reply(
+        bridge_engine::overview_activity::tool_calls(&session, "missing", "run-1", "uid-run-1")
+            .await,
+    );
     assert_eq!(unknown["state"], "disconnected");
     assert!(orka.tool_calls.lock().unwrap().is_empty());
+
+    // The row's Task was deleted and its name reused before the read: no events are read.
+    *orka.tool_pages.lock().unwrap() =
+        vec![page(0, 3, vec![event(3, "ToolCallCompleted", "web_fetch")])];
+    let task = |uid: &str| Ok(json!({"metadata":{"name":"run-1","namespace":"agents","uid":uid}}));
+    *orka.task_items.lock().unwrap() = [task("uid-replacement")].into();
+    let read = reply(
+        bridge_engine::overview_activity::tool_calls(&session, &key, "run-1", "uid-run-1").await,
+    );
+    assert_eq!(read, json!({"state":"replaced","calls":[]}));
+    assert!(orka.tool_calls.lock().unwrap().is_empty());
+    // Replaced while its events were read: the events read are not reported as this run's.
+    *orka.task_items.lock().unwrap() = [task("uid-run-1"), task("uid-replacement")].into();
+    let read = reply(
+        bridge_engine::overview_activity::tool_calls(&session, &key, "run-1", "uid-run-1").await,
+    );
+    assert_eq!(read, json!({"state":"replaced","calls":[]}));
+    assert_eq!(*orka.tool_calls.lock().unwrap(), [("run-1".to_string(), 0)]);
+    // Unchanged before and after: the calls stand.
+    let read = reply(
+        bridge_engine::overview_activity::tool_calls(&session, &key, "run-1", "uid-run-1").await,
+    );
+    assert_eq!(read["state"], "complete");
+    assert_eq!(read["calls"][0]["tool"], "web_fetch");
+    let read =
+        reply(bridge_engine::overview_activity::tool_calls(&session, &key, "run-1", "").await);
+    assert_eq!(read["state"], "unavailable");
+    // A Task deleted before or during the read, with its name unused, is no longer this run.
+    for items in [
+        vec![Ok(Value::Null)],
+        vec![task("uid-run-1"), Ok(Value::Null)],
+    ] {
+        *orka.task_items.lock().unwrap() = items.into();
+        let read = reply(
+            bridge_engine::overview_activity::tool_calls(&session, &key, "run-1", "uid-run-1")
+                .await,
+        );
+        assert_eq!(read, json!({"state":"replaced","calls":[]}));
+    }
+    // Another Task's reply, a reply that echoes the bearer, and a refusal never confirm the run.
+    for (item, state) in [
+        (
+            Ok(json!({"metadata":{"name":"run-2","namespace":"agents","uid":"uid-run-1"}})),
+            "unavailable",
+        ),
+        (
+            Ok(json!({"metadata":{"name":"run-1","namespace":"other","uid":"uid-run-1"}})),
+            "unavailable",
+        ),
+        (
+            Ok(
+                json!({"metadata":{"name":"run-1","namespace":"agents","uid":"uid-run-1"},"note":"static-fixture"}),
+            ),
+            "unavailable",
+        ),
+        (
+            Err(failed(Check::Agents, CheckResult::PermissionDenied)),
+            "denied",
+        ),
+    ] {
+        *orka.task_items.lock().unwrap() = [item].into();
+        let read = reply(
+            bridge_engine::overview_activity::tool_calls(&session, &key, "run-1", "uid-run-1")
+                .await,
+        );
+        assert_eq!(read, json!({"state":state,"calls":[]}));
+    }
 }
 
 fn listed_session(name: &str, updated: &str, active: &str) -> Value {
@@ -2944,7 +3289,7 @@ fn listed_session(name: &str, updated: &str, active: &str) -> Value {
 async fn sessions_read_every_page_skip_gateway_and_name_running_agents() {
     let api = Arc::new(ApiFixture::default());
     let orka = Arc::new(OrkaFixture::default());
-    let session = connected_activity_session(&api, &orka).await;
+    let (session, _) = connected_activity_session(&api, &orka).await;
     let mut gateway = listed_session("telegram-1", "2026-01-05T00:00:00Z", "");
     gateway["sessionType"] = json!("gateway");
     *orka.session_pages.lock().unwrap() = vec![
@@ -3002,7 +3347,7 @@ async fn sessions_read_every_page_skip_gateway_and_name_running_agents() {
 async fn sessions_read_at_most_ten_running_tasks_and_drop_finished_ones() {
     let api = Arc::new(ApiFixture::default());
     let orka = Arc::new(OrkaFixture::default());
-    let session = connected_activity_session(&api, &orka).await;
+    let (session, _) = connected_activity_session(&api, &orka).await;
     let items: Vec<_> = (0..12)
         .map(|i| {
             listed_session(
@@ -3040,7 +3385,7 @@ async fn sessions_read_at_most_ten_running_tasks_and_drop_finished_ones() {
 async fn sessions_report_partial_denied_unavailable_and_disconnected_places() {
     let api = Arc::new(ApiFixture::default());
     let orka = Arc::new(OrkaFixture::default());
-    let session = connected_activity_session(&api, &orka).await;
+    let (session, fresh) = connected_activity_session(&api, &orka).await;
     let pages: Vec<_> = (0..8)
         .map(|page| {
             let items: Vec<_> = (0..20)
@@ -3138,6 +3483,7 @@ async fn sessions_report_partial_denied_unavailable_and_disconnected_places() {
     let refused = reply(bridge_engine::overview_sessions::read(&session).await);
     assert_eq!(refused["places"][0]["state"], "denied");
     *orka.fail_at.lock().unwrap() = None;
+    change_contexts(&fresh);
     session.reload().await.unwrap();
     let revoked = reply(bridge_engine::overview_sessions::read(&session).await);
     assert_eq!(revoked["places"][0]["state"], "revoked");
@@ -3148,7 +3494,7 @@ async fn sessions_report_partial_denied_unavailable_and_disconnected_places() {
 async fn transcript_reads_only_the_named_session_on_a_connected_place() {
     let api = Arc::new(ApiFixture::default());
     let orka = Arc::new(OrkaFixture::default());
-    let session = connected_activity_session(&api, &orka).await;
+    let (session, _) = connected_activity_session(&api, &orka).await;
     let key = reply(session.places())["places"][0]["key"]
         .as_str()
         .unwrap()
