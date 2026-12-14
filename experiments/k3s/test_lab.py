@@ -1,17 +1,19 @@
 import hashlib
 import io
 import json
+import struct
 import sys
 from pathlib import Path
 import subprocess
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from compression import zstd
 
 import cold_boot
 import prepare
+import snapshot
 import sparse
 
 
@@ -120,8 +122,10 @@ class LabTests(unittest.TestCase):
             self.assertTrue(Path(volume['local']['path']).is_dir())
         run.assert_called_once()
 
-    def test_renderer_only_changes_controller_readiness(self):
+    def test_renderer_orders_the_publisher_and_preserves_health_endpoints(self):
         payload = """# Source: orka/templates/deployment.yaml
+      containers:
+        - name: controller
           readinessProbe:
             httpGet:
               path: /readyz
@@ -130,8 +134,17 @@ class LabTests(unittest.TestCase):
           livenessProbe:
             periodSeconds: 10
 ---
+# Source: orka/templates/publisher-deployment.yaml
           readinessProbe:
-            periodSeconds: 10
+            httpGet: {path: /v1/health, port: http}
+          livenessProbe:
+            httpGet: {path: /v1/health, port: http}
+---
+# Source: orka/templates/scm-egress-proxy-deployment.yaml
+          readinessProbe:
+            httpGet: {path: /readyz, port: http-proxy}
+          livenessProbe:
+            httpGet: {path: /healthz, port: http-proxy}
 """
         with patch.object(cold_boot, 'DATA', self.root):
             renderer = cold_boot.faster_checks()[-1]
@@ -139,10 +152,85 @@ class LabTests(unittest.TestCase):
             return subprocess.run([sys.executable, renderer], input=content, text=True, capture_output=True)
         result = render(payload)
         self.assertEqual(result.returncode, 0)
-        self.assertEqual(result.stdout, payload.replace('Seconds: 5', 'Seconds: 1', 1)
-                         .replace('Seconds: 10', 'Seconds: 1', 1))
-        for value in ('/readyz', 'initialDelaySeconds: 5', 'periodSeconds: 10', 'deployment.yaml'):
+        self.assertIn('initialDelaySeconds: 1\n', result.stdout)
+        self.assertIn('initContainers:', result.stdout)
+        self.assertIn('imagePullPolicy: Never', result.stdout)
+        self.assertEqual(result.stdout.count('periodSeconds: 1\n'), 3)
+        self.assertIn('livenessProbe:\n            periodSeconds: 10', result.stdout)
+        for line in payload.splitlines():
+            if 'path: ' in line:
+                self.assertIn(line, result.stdout)
+        for value in ('/readyz', 'initialDelaySeconds: 5', 'periodSeconds: 10', 'deployment.yaml',
+                      '/v1/health', 'scm-egress-proxy-deployment', '      containers:'):
             self.assertNotEqual(render(payload.replace(value, 'changed', 1)).returncode, 0)
+
+    def test_virtio_builder_requires_offline_mount(self):
+        script = Path(__file__).with_name('virtio.sh')
+        for root in [self.root, '/']:
+            self.assertNotEqual(subprocess.run(['sh', script, root]).returncode, 0)
+        self.assertEqual(list(self.root.iterdir()), [])
+
+    def test_snapshot_refuses_unexpected_native_source(self):
+        with self.assertRaises(RuntimeError):
+            snapshot.replace_once('one two', 'missing', 'three')
+        with self.assertRaises(RuntimeError):
+            snapshot.replace_once('one one', 'one', 'three')
+
+    def test_snapshot_rejects_stale_reply_and_clock(self):
+        channel = Mock()
+        with patch.object(snapshot.time, 'time', return_value=10):
+            channel.recv.return_value = bytes(32)
+            with self.assertRaises(RuntimeError):
+                snapshot.check_live(channel)
+            channel.recv.side_effect = lambda *_: channel.sendall.call_args.args[0] + struct.pack('>d', 7)
+            with self.assertRaises(RuntimeError):
+                snapshot.check_live(channel)
+            channel.recv.side_effect = lambda *_: channel.sendall.call_args.args[0] + struct.pack('>d', 10)
+            snapshot.check_live(channel)
+
+    def test_snapshot_uses_fresh_guest_checks_before_reply(self):
+        channel = Mock()
+        data = struct.pack('>d', 10) + bytes(16)
+        channel.read.side_effect = [data[:3], data[3:]]
+        channel.write.return_value = 32
+        with patch.object(cold_boot.time, 'time', return_value=10), patch.object(cold_boot, 'verify_restart') as verify:
+            cold_boot.answer_challenge(channel, ['images'])
+            verify.assert_called_once_with(['images'])
+            channel.write.assert_called_once_with(data + struct.pack('>d', 10))
+            channel.reset_mock()
+            channel.read.side_effect = [data]
+            verify.side_effect = ValueError
+            with self.assertRaises(ValueError):
+                cold_boot.answer_challenge(channel, [])
+            channel.write.assert_not_called()
+
+    def test_guest_rejects_invalid_snapshot_clock(self):
+        channel = Mock()
+        for value in (float('nan'), 0, 320):
+            channel.read.return_value = struct.pack('>d', value) + bytes(16)
+            with patch.object(cold_boot.time, 'time', return_value=10), patch.object(cold_boot, 'verify_restart') as verify:
+                with self.assertRaises(ValueError):
+                    cold_boot.answer_challenge(channel, [])
+                verify.assert_not_called()
+                channel.write.assert_not_called()
+
+    def test_only_exclusive_snapshot_files_may_be_used(self):
+        supervisor = Mock()
+        proc = Mock()
+        proc.wait.return_value = 0
+        disk = self.root / 'paused.vz'
+        disk.write_bytes(b'stale')
+        with self.assertRaises(FileExistsError):
+            snapshot.save(self.root, supervisor, proc)
+        supervisor.sendall.assert_not_called()
+        disk.unlink()
+        def receipt(*args):
+            disk.write_bytes(b'invalid')
+            disk.chmod(0o644)
+            return b'K' + supervisor.sendall.call_args.args[0][1:]
+        supervisor.recv.side_effect = receipt
+        with self.assertRaises(RuntimeError):
+            snapshot.save(self.root, supervisor, proc)
 
     def test_assembly_requires_disposable_mount(self):
         script = Path(__file__).with_name('assemble.sh')

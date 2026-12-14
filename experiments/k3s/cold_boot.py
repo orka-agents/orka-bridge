@@ -1,10 +1,13 @@
 """Throwaway ARM64 guest benchmark. No Bridge readiness journal or model operations."""
+import errno
 import hashlib
 import json
 import os
 from pathlib import Path
 import shutil
+import struct
 import subprocess
+import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
 
@@ -176,7 +179,41 @@ for field, old in [('initialDelaySeconds', 5), ('periodSeconds', 10)]:
     probe, count = re.subn(r'(?m)^( +%s: )%d$' % (field, old), r'\g<1>1', probe)
     if count != 1:
         sys.exit(2)
-sys.stdout.write(head + source + before + flag + probe + rest + end + tail)
+init = """      initContainers:
+        - name: publisher-ready
+          image: docker.io/rancher/mirrored-library-busybox:1.38.0
+          imagePullPolicy: Never
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities: {drop: ["ALL"]}
+            readOnlyRootFilesystem: true
+            runAsNonRoot: true
+            runAsUser: 65532
+            seccompProfile: {type: RuntimeDefault}
+          command: ["sh", "-ec"]
+          args:
+            - |
+              for i in $(seq 1 40); do
+                wget -T 1 -q -O /dev/null http://orka-api-workspace-publisher:8080/v1/health && exit 0
+                sleep 0.25
+              done
+              exit 1
+"""
+if before.count('      containers:\n') != 1 or 'initContainers:' in before:
+    sys.exit(2)
+before = before.replace('      containers:\n', init + '      containers:\n')
+adjusted = head + source + before + flag + probe + rest + end + tail
+for name, health in [('publisher', '/v1/health'), ('scm-egress-proxy', '/readyz')]:
+    prefix, section, remains = adjusted.partition('# Source: orka/templates/' + name + '-deployment.yaml')
+    doc, end, tail = remains.partition('\n---')
+    start, flag, rest = doc.partition('readinessProbe:\n')
+    readiness, live, _ = rest.partition('livenessProbe:')
+    if not live or 'periodSeconds:' in readiness:
+        sys.exit(2)
+    if not section or not flag or not rest.startswith('            httpGet: {path: ' + health + ','):
+        sys.exit(2)
+    adjusted = prefix + section + start + flag + '            periodSeconds: 1\n' + rest + end + tail
+sys.stdout.write(adjusted)
 ''')
     renderer.chmod(0o700)
     return ['--set', 'store.persistence.storageClass=lab-local,publisher.persistence.storageClass=lab-local',
@@ -205,11 +242,57 @@ def verify_restart(rows):
     current = Path('/proc/sys/kernel/random/boot_id').read_bytes().strip()
     wait('node-ready', lambda: nodes_ready() and
          kube('get', 'node', 'bridge-lab', '-o', 'jsonpath={.status.nodeInfo.bootID}').strip() == current, 55)
-    for row in rows:
-        check_image(row)
-    wait('live-pods', current_workloads, 90)
-    verify()
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        checks = [pool.submit(check_image, row) for row in rows]
+        checks.append(pool.submit(wait, 'live-pods', current_workloads, 90))
+        verify()
+        for check in checks:
+            check.result()
     mark('all-images-and-orka-ready')
+
+
+LAB_PORT = Path('/dev/virtio-ports/ai.orka.bridge.lab')
+
+
+def answer_challenge(channel, rows):
+    challenge = bytearray()
+    while len(challenge) < 24:
+        data = channel.read(24 - len(challenge))
+        if not data:
+            raise ConnectionError('console disconnected')
+        challenge.extend(data)
+    now, = struct.unpack('>d', challenge[:8])
+    delta = now - time.time()
+    if not -2 <= delta <= 300:
+        raise ValueError('clock difference outside lab window')
+    if delta > 0:
+        time.clock_settime(time.CLOCK_REALTIME, now)
+    verify_restart(rows)
+    response = bytes(challenge) + struct.pack('>d', time.time())
+    if channel.write(response) != len(response):
+        raise ValueError('short lab response')
+
+
+def serve_health():
+    if not (DATA / 'lab-installed').is_file() or not LAB_PORT.is_char_device():
+        raise ValueError('requires an installed disposable lab')
+    rows = json.loads((ROOT / 'images.json').read_bytes())
+    reconnect = False
+    for _ in range(40):
+        try:
+            with LAB_PORT.open('r+b', buffering=0) as channel:
+                if reconnect:
+                    run('systemctl', 'restart', 'bridge-guest.service')
+                if channel.write(b'V') != 1:
+                    raise ConnectionError('short lab greeting')
+                reconnect = True
+                while True:
+                    answer_challenge(channel, rows)
+        except OSError as exc:
+            if not isinstance(exc, ConnectionError) and exc.errno not in (errno.ENODEV, errno.EIO, errno.ENOENT):
+                raise
+            time.sleep(0.05)
+    raise TimeoutError('too many lab reconnections')
 
 
 def main():
@@ -255,14 +338,19 @@ def main():
             return
         if prebind:
             prepare_storage()
-        wait('node-ready', nodes_ready, 60)
-        for j in jobs:
-            j.result()
+        else:
+            wait('node-ready', nodes_ready, 60)
+            for job in jobs:
+                job.result()
         mark('install-start')
         overrides = faster_checks() if prebind else []
         run('helm', 'install', 'orka', str(ROOT / 'chart.tgz'), '--create-namespace', '-n', NS,
             '--kubeconfig', CONFIG, '-f', str(ROOT / 'values.json'), *overrides, timeout=100)
         mark('installed')
+        if prebind:
+            wait('node-ready', nodes_ready, 60)
+            for job in jobs:
+                job.result()
         jobs = []
         if full:
             jobs = [pool.submit(import_one, item) for item in fetch(rows, 'worker')]
@@ -271,12 +359,18 @@ def main():
             j.result()
         if prebind:
             prepared.write_bytes(b'prebind-v1')
+            if LAB_PORT.is_char_device():
+                run('systemd-run', '--unit=bridge-lab-check', '--property=StandardOutput=null',
+                    '--property=StandardError=null', '/usr/bin/python3', str(Path(__file__).resolve()), 'check-lab')
         mark('all-images-and-orka-ready' if full else 'service-only')
 
 
 if __name__ == '__main__':
     try:
-        main()
+        if sys.argv[1:] == ['check-lab']:
+            serve_health()
+        else:
+            main()
     except Exception as e:
         mark(type(e).__name__)
         raise SystemExit(1)
