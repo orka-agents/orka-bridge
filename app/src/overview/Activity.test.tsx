@@ -103,6 +103,17 @@ test('an expanded run whose name now belongs to another Task shows none of its t
   expect(isToolCalls({ state: 'replaced', calls: [{ tool: 'web_fetch', failed: false, at: 1 }] })).toBe(false);
 });
 
+test('a tool-call read that finds access revoked asks to connect again and rereads places once', async () => {
+  ipc({ places: [read('one', [entry('run-1')])] }, () => ({ state: 'revoked', calls: [] }));
+  const check = vi.fn();
+  render(<RecentActivity onShowAgent={noShow} onCheck={check} active places={places} revision={rev} />);
+  const [run] = await items();
+  await userEvent.click(within(run).getByRole('button', { name: 'Tool calls' }));
+  expect(await within(run).findByText("Connect to this cluster again to read this run's tool calls.")).toBeTruthy();
+  await new Promise(resolve => setTimeout(resolve, 20));
+  expect(check).toHaveBeenCalledTimes(1);
+});
+
 test('place failures are explained, and a failed refresh keeps what Bridge last saw', async () => {
   let activity: unknown = { places: [read('one', [entry('kept')]), read('two', [], { state: 'partial' })] };
   ipc(undefined);
