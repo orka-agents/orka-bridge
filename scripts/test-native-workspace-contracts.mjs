@@ -372,13 +372,46 @@ assert.ok(savedConnectionCopy, 'read actual saved-connection copy from the rende
 assert.ok(mac.includes(`waitForNativeText(["${savedConnectionCopy}"])`), 'eligible-credential must wait for actual saved-connection copy');
 assert.ok(mac.includes(`!nativeTextExists("${savedConnectionCopy}")`), 'eligible-absent must reject saved-connection copy');
 assert.ok(fixtureSource.includes('match upgrade_refresh_bytes(key, refresh, &mut ack.1)'), 'Mac IPC must use the executable producer');
-// A new scene's reload must wait for a held refresh's reply, or Tauri resends the
-// cancelled refresh into that scene. The handler must hold, release and consult the gate.
-assert.ok(fixtureSource.includes('upgrade_reload_allowed(*upgrade_held.lock().unwrap(), std::time::Instant::now())'), 'scene reload must consult the held-refresh gate');
-assert.ok(fixtureSource.includes('*upgrade_held.lock().unwrap() = Some(None);'), 'holding a refresh must close the gate');
-assert.ok(/resolver\.resolve\(status\);\s*\*held\.lock\(\)\.unwrap\(\) = Some\(Some\(std::time::Instant::now\(\)\)\);/.test(fixtureSource), 'the held reply must record when it resolved');
-const reloadGate = fixtureSource.match(/fn upgrade_reload_allowed\([\s\S]*?\n\}/)?.[0];
-assert.ok(reloadGate, 'Mac fixture needs an executable reload gate');
+// A new scene's reload must wait until the renderer has received every refresh reply,
+// or Tauri resends the cancelled refresh into that scene. Run the real init script.
+assert.ok(fixtureSource.includes(`.eval(format!("window.__bridgeFixtureSceneReload('{intent}');"))`), 'scene reload must go through the renderer receipt gate');
+assert.ok(!fixtureSource.includes("location.reload();\"))\n                                    .expect(\"fixture upgrade renderer reload\")"), 'scene reload must not bypass the gate');
+const upgradeInitialize = fixtureSource.match(/const UPGRADE_INITIALIZE: &str = r#"([\s\S]*?)"#;/)?.[1];
+assert.ok(upgradeInitialize, 'Mac fixture needs its renderer init script');
+{
+  const fetches = []; const timers = []; const reloads = []; const session = new Map();
+  const fetch = (input, init) => new Promise((resolve, reject) => fetches.push({ input, init, resolve, reject }));
+  const window = { fetch };
+  vm.runInNewContext(upgradeInitialize, {
+    window, setTimeout: callback => timers.push(callback), Promise,
+    sessionStorage: { getItem: key => session.get(key) ?? null, setItem: (key, value) => session.set(key, value), removeItem: key => session.delete(key) },
+    localStorage: { setItem() {} }, location: { reload: () => reloads.push(session.get('bridge.fixture.upgradeIntent')) },
+  });
+  const settle = async () => { for (let i = 0; i < 20; i++) { await Promise.resolve(); for (let n = timers.length; n > 0; n--) timers.shift()(); } };
+  let bodyReceived;
+  const body = new Promise(resolve => { bodyReceived = () => resolve(new ArrayBuffer(0)); });
+  const reply = { clone: () => ({ arrayBuffer: () => body }) };
+  const status = 'ipc://localhost/workspace_upgrade_status';
+  window.fetch(status, { method: 'POST', body: '{}' });
+  window.fetch('ipc://localhost/setup_status', { method: 'POST', body: '{"refresh":true}' });
+  window.__bridgeFixtureSceneReload('pending');
+  await settle();
+  assert.deepEqual(reloads, ['pending'], 'only a refresh reply may hold the scene reload');
+  window.fetch(status, { method: 'POST', body: '{"refresh":true}' });
+  window.fetch(status, { method: 'POST', body: '{"refresh":true}' });
+  window.__bridgeFixtureSceneReload('attempted');
+  await settle();
+  assert.deepEqual(reloads, ['pending'], 'a scene reload must wait for an outstanding refresh reply');
+  fetches[3].reject(new Error('aborted'));
+  await settle();
+  assert.deepEqual(reloads, ['pending'], 'a scene reload must wait for every outstanding refresh reply');
+  fetches[2].resolve(reply);
+  await settle();
+  assert.deepEqual(reloads, ['pending'], 'a scene reload must wait for the whole refresh reply, not its headers');
+  bodyReceived();
+  await settle();
+  assert.deepEqual(reloads, ['pending', 'attempted'], 'a scene reload must follow once every refresh reply has been received or failed');
+}
 // Compile and execute the real dependency-free Mac fixture metadata producer.
 // This is not a native renderer/SDK run: it checks rejection/read ordering only.
 const witnessProducer = fixtureSource.match(/fn upgrade_refresh_bytes\([\s\S]*?\n\}/)?.[0];
@@ -390,7 +423,7 @@ const { join } = await import('node:path');
 const scratch = await mkdtemp(join(tmpdir(), 'bridge-witness-'));
 const executable = join(scratch, process.platform === 'win32' ? 'witness.exe' : 'witness');
 try {
-  const main = `${witnessProducer}\n${reloadGate}\nfn main() {
+  const main = `${witnessProducer}\nfn main() {
     for (key, error) in [("refresh-busy", "refreshBusy"), ("refresh-io", "Synthetic owner I/O failure")] {
       let mut failed = false;
       let before = upgrade_refresh_bytes(key, false, &mut failed).unwrap();
@@ -403,13 +436,6 @@ try {
     let mut failed = false;
     assert_eq!(upgrade_refresh_bytes("refresh-pending", true, &mut failed), Ok(1200000000));
     assert!(!failed);
-    let resolved = std::time::Instant::now();
-    let after = |ms| resolved + std::time::Duration::from_millis(ms);
-    assert!(upgrade_reload_allowed(None, resolved));
-    assert!(!upgrade_reload_allowed(Some(None), after(10_000)));
-    assert!(!upgrade_reload_allowed(Some(Some(resolved)), resolved));
-    assert!(!upgrade_reload_allowed(Some(Some(resolved)), after(499)));
-    assert!(upgrade_reload_allowed(Some(Some(resolved)), after(500)));
   }`;
   await writeFile(`${scratch}/main.rs`, main);
   execFileSync('rustc', ['--edition=2021', `${scratch}/main.rs`, '-o', executable]);

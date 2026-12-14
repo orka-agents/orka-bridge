@@ -249,21 +249,6 @@ fn upgrade_refresh_bytes(key: &str, refresh: bool, failed: &mut bool) -> Result<
         1200000000
     })
 }
-#[cfg(all(target_os = "macos", feature = "custom-protocol"))]
-// Whether a new upgrade scene may reload the renderer: never while a held refresh is
-// unanswered (Some(None)), nor within 500 ms of its reply (Some(Some(resolved))).
-fn upgrade_reload_allowed(
-    held: Option<Option<std::time::Instant>>,
-    now: std::time::Instant,
-) -> bool {
-    match held {
-        Some(None) => false,
-        Some(Some(resolved)) => {
-            now.duration_since(resolved) >= std::time::Duration::from_millis(500)
-        }
-        None => true,
-    }
-}
 
 #[cfg(all(target_os = "macos", feature = "custom-protocol"))]
 fn upgrade_status(key: &str) -> serde_json::Value {
@@ -406,6 +391,10 @@ fn upgrade_status(key: &str) -> serde_json::Value {
 }
 
 // Restore fixture-only presentation intent after old-page callbacks have gone away.
+// A reload cancels an in-flight IPC fetch and Tauri resends it by postMessage, so a
+// refresh still in flight at the next scene's reload would run as that scene's refresh.
+// The renderer therefore reloads for a new scene only after it has received the whole
+// reply to every refresh it sent.
 #[cfg(all(target_os = "macos", feature = "custom-protocol"))]
 const UPGRADE_INITIALIZE: &str = r#"
 const upgradeIntent = sessionStorage.getItem('bridge.fixture.upgradeIntent');
@@ -413,6 +402,33 @@ if (upgradeIntent === 'pending' || upgradeIntent === 'attempted') {
     localStorage.setItem('bridge.firstTest.v1', upgradeIntent);
     sessionStorage.removeItem('bridge.fixture.upgradeIntent');
 }
+const upgradeRefreshes = new Set();
+const upgradeFetch = window.fetch;
+window.fetch = function (input, init) {
+    const reply = upgradeFetch.call(window, input, init);
+    let refresh = false;
+    try {
+        const url = String(typeof input === 'string' ? input : input && input.url);
+        refresh = url.endsWith('/workspace_upgrade_status') && typeof init?.body === 'string' && JSON.parse(init.body)?.refresh === true;
+    } catch {}
+    if (refresh) {
+        const received = reply.then(response => response.clone().arrayBuffer()).then(() => {}, () => {});
+        upgradeRefreshes.add(received);
+        received.then(() => upgradeRefreshes.delete(received));
+    }
+    return reply;
+};
+window.__bridgeFixtureSceneReload = intent => {
+    const reloadWhenReceived = () => {
+        if (upgradeRefreshes.size) { Promise.all(upgradeRefreshes).then(reloadWhenReceived); return; }
+        setTimeout(() => {
+            if (upgradeRefreshes.size) { reloadWhenReceived(); return; }
+            sessionStorage.setItem('bridge.fixture.upgradeIntent', intent);
+            location.reload();
+        }, 0);
+    };
+    reloadWhenReceived();
+};
 "#;
 
 #[cfg(all(target_os = "macos", feature = "custom-protocol"))]
@@ -452,12 +468,6 @@ fn main() {
     let first_test_pending = std::sync::atomic::AtomicBool::new(false);
     let upgrade_scene = std::sync::atomic::AtomicU8::new(0);
     let upgrade_ack = std::sync::Mutex::new((String::new(), false));
-    // A reload cancels an in-flight IPC fetch and Tauri resends it by postMessage, so a
-    // held refresh still unanswered at the next scene's reload would run as that scene's
-    // refresh. Some(None) is a held refresh; Some(Some(t)) is one resolved at t. The next
-    // scene reloads only once the held reply has resolved and had 500 ms to reach the page.
-    let upgrade_held: std::sync::Arc<std::sync::Mutex<Option<Option<std::time::Instant>>>> =
-        Default::default();
     let cluster_selected = std::sync::atomic::AtomicBool::new(false);
     let target = json!({"id":"42345678-1234-4234-8234-123456789abc",
         "context_id":"52345678-1234-4234-8234-123456789abc", "context_name":"team-dev",
@@ -741,15 +751,14 @@ fn main() {
                                 Some("incomplete-forced") => 11,
                                 _ => if manage { 2 } else { 1 },
                             };
-                            let reload_allowed = upgrade_reload_allowed(*upgrade_held.lock().unwrap(), std::time::Instant::now());
-                            if reload_allowed && upgrade_scene.swap(group, std::sync::atomic::Ordering::SeqCst) != group {
+                            if upgrade_scene.swap(group, std::sync::atomic::Ordering::SeqCst) != group {
                                 workspace.lock().unwrap().returning = manage;
                                 first_test_pending.store(true, std::sync::atomic::Ordering::SeqCst);
                                 running.store(false, std::sync::atomic::Ordering::SeqCst);
                                 connected.store(false, std::sync::atomic::Ordering::SeqCst);
                                 let intent = if manage { "attempted" } else { "pending" };
                                 invoke.message.webview()
-                                    .eval(format!("sessionStorage.setItem('bridge.fixture.upgradeIntent', '{intent}'); location.reload();"))
+                                    .eval(format!("window.__bridgeFixtureSceneReload('{intent}');"))
                                     .expect("fixture upgrade renderer reload");
                             }
                         }
@@ -1075,14 +1084,11 @@ fn main() {
                                 let selector = setup_progress.clone();
                                 let resolver = invoke.resolver;
                                 let selected_phase = phase.to_owned();
-                                *upgrade_held.lock().unwrap() = Some(None);
-                                let held = upgrade_held.clone();
                                 tauri::async_runtime::spawn(async move {
                                     while selector.as_ref().and_then(|path| std::fs::read_to_string(path).ok()).as_deref() == Some(selected_phase.as_str()) {
                                         tokio::time::sleep(std::time::Duration::from_millis(20)).await;
                                     }
                                     resolver.resolve(status);
-                                    *held.lock().unwrap() = Some(Some(std::time::Instant::now()));
                                 });
                                 return true;
                             }
