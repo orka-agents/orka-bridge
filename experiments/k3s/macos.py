@@ -8,6 +8,7 @@ import shutil
 import socket
 import struct
 import subprocess
+import sys
 import tempfile
 import time
 import uuid
@@ -18,6 +19,7 @@ from delivery import Pipeline, artifact
 from sparse import restore
 
 REPO = Path(__file__).resolve().parents[2]
+BASE = '5d555d5fec52f54f4611e2979224a5b873daa9d9701966cb5a2798e06f434467'
 SERVICE = '38f7802da725daac8676d0896d459c764ec34eb8a1b8e3780d49812113239066'
 WORKER = '79a276e2122b0a52fdc99e5b5c5ad48efc521d1f5dd2593a340a8401ca453282'
 
@@ -146,6 +148,7 @@ def session(exe, root, ident, config, first, saved=None, save_next=False, pipeli
                 require(send(i, 'boot', boot if i == 1 else dict(boot, stateCreation='existing'))['op'] == 'ready')
             if pipeline:
                 pipeline.transfer(verify)
+                verify.settimeout(40)
             while time.monotonic() - started < 1200:
                 i += 1
                 result = send(i, 'readiness')
@@ -185,6 +188,11 @@ def session(exe, root, ident, config, first, saved=None, save_next=False, pipeli
                     proc.wait()
 
 
+def default_run(root):
+    return [str(root / 'base.spz'), str(root / 'service.raw'), '--worker', str(root / 'worker.raw'),
+            '--sha256', BASE, '--stream', '--resident', '1']
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('base', type=Path)
@@ -199,13 +207,15 @@ def main():
     parser.add_argument('--snapshots', type=int, choices=range(0, 11), default=0)
     parser.add_argument('--pause-seconds', type=int, default=5)
     parser.add_argument('--memory-gib', type=int, choices=range(2, 7), default=2)
-    args = parser.parse_args()
+    args = parser.parse_args(sys.argv[1:] or default_run(REPO))
     if args.lazy and (not args.stream or not args.worker):
         parser.error('--lazy requires --stream and --worker')
     if args.rate_mbps is not None and not 5 <= args.rate_mbps <= 10000:
         parser.error('--rate-mbps must be between 5 and 10000')
-    if (args.resident or args.snapshots or args.restarts) and (args.stream or not args.worker):
-        parser.error('resume and restart require a complete local stage disk')
+    if (args.snapshots or args.restarts) and (args.stream or not args.worker):
+        parser.error('disk restore and restart require a complete local stage disk')
+    if args.resident and (args.lazy or not args.worker):
+        parser.error('resident checks require a complete cluster')
     if sum(bool(n) for n in (args.resident, args.snapshots, args.restarts)) > 1:
         parser.error('choose one of --snapshots, --resident or --restarts')
     if not 1 <= args.pause_seconds <= 180:

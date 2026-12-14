@@ -4,7 +4,13 @@ This experiment boots a fresh, local, single-node k3s cluster under Apple Virtua
 
 **Lab only.** No installed VM, host directories, model credentials or real tasks are used. The Bridge bootstrap journal stays absent. The lab bypasses kmx, ownership checks and desktop readiness. Only the release helper's temporary copy changes. There is no release signature, Windows support, signed update chain or recovery path. Do not distribute initialized disks, saved memory or the symbols as part of an install.
 
-## Run on Apple silicon
+## Default experience
+
+Place the matching unbooted `base.spz`, `service.raw` and `worker.raw` alongside the checkout's top-level files. Run `python3.14 -B experiments/k3s/macos.py` with no settings. The packaged lab's launcher does this automatically. It verifies the pinned base, starts the VM while staging the packs, checks the entire cluster and demonstrates one idle pause and live wake in the same process. Only this disposable idle trial uses a timer to simulate inactivity.
+
+In Bridge, keep these decisions automatic. Begin acquisition during setup, prioritize the service, stage workers in the background and let admitted jobs finish. Closing a window alone cannot establish idleness. Retain a healthy VM while the app is open, gate pause on no ongoing work and revalidate on demand. Full quit releases memory. The production app still needs its normal credential, ownership, task and recovery contracts implemented for this backend.
+
+## Diagnostic comparisons on Apple silicon
 
 Use Python 3.14 with `compression.zstd`, the macOS Swift toolchain and virtualization support. Use trusted, unbooted lab artifacts and a separately verified base digest. The helper builds and signs locally. All trials create a private temporary installation with four CPUs, 2 GiB of RAM by default, a 2 GiB logical root and a separate 32 GiB sparse state disk. The lab uses a dummy interface inside the guest. Each invocation discards the temporary installation.
 
@@ -33,7 +39,7 @@ lab --worker worker.raw --restarts 1
 | `--resident N` | Pauses the VM in RAM inside the same helper. The process stays alive and retains memory |
 | `--restarts N` | Clean shutdown followed by booting the same installation |
 
-The three reuse modes are mutually exclusive and require both local packs on a static stage disk. Each accepts 1–10 trials. Pause intervals are 1–180 seconds. The lab accepts 2–6 GiB RAM. Measure task capacity separately.
+The three reuse modes are mutually exclusive and require both packs. Resident wake works with streamed or static staging. Disk restore and clean restart require static staging. Each accepts 1–10 trials. Pause intervals are 1–180 seconds. The lab accepts 2–6 GiB RAM. Measure task capacity separately.
 
 ## What gets timed
 
@@ -62,7 +68,7 @@ Build only from a trusted copy. The Debian builder runs the pinned Bridge guest 
 4. On that disposable copy only, bind the Linux builder's dev, proc and sys filesystems into the chroot for package maintenance. Create an empty `$ROOT/.bridge-disposable-lab` marker. Run `sh experiments/k3s/assemble.sh "$ROOT" "$OUT/base.tar" experiments/k3s/cold_boot.py`. This **removes packages and replaces the guest startup path**. For this direct-boot guest, recreate the blank marker on this same disposable mount and run `sh experiments/k3s/virtio.sh "$ROOT"` while the bindings are still present. This required step targets the pinned ARM64 kernel. It removes selected physical-device drivers, rebuilds module indexes and rebuilds the initramfs with the virtual disk, network and ext4 modules. Requalify this image after kernel or virtual hardware changes. Unmount the bindings. Sync, cleanly remount the root, discard free space using `fstrim` with discard enabled and unmount. Do not boot this master copy or attach a real state disk.
 5. On a build host with Python 3.14 and LLVM objcopy for AArch64, extract `images.json` and `values.json` from `base.tar` beside the original packs. Run `python3.14 experiments/k3s/slim.py "$OUT" "$SLIM" --objcopy "$OBJCOPY"` with a new output directory. The test used the LLVM objcopy packaged as rust-objcopy with Rust 1.98.0 for Apple silicon. Use matching tools. Compare both pack hashes against `macos.py` and both JSON hashes against `appliance.py`. Tool versions can change the bytes. Review any mismatch before repinning the complete set, including range hashes in `delivery.py`.
 6. Use a separate disposable Linux ARM64 builder running the prepared kernel. Use a copy of the prepared filesystem with the VirtIO step completed. Keep Bridge infrastructure disabled in this builder, or use an offline chroot with the same kernel and mounted dev, proc and sys. Make the two slim JSON files and lab sources available. As root run `python3 experiments/k3s/appliance.py /scratch/appliance.raw "$SLIM" experiments/k3s/cold_boot.py`. The output must be a new regular file, with scratch space for a temporary root. This step requires Python 3.11 or later, ldd, kmod and e2fsprogs. Only the newly assembled image is used. Keep the trusted builder and its initramfs private.
-7. On the host run `python3.14 experiments/k3s/sparse.py pack appliance.raw base.spz`. Record the emitted SHA-256 independently. Restore to a new file with `python3.14 experiments/k3s/sparse.py restore base.spz check.raw --sha256 "$BASE_SHA256"` and compare with `cmp appliance.raw check.raw`. Check the empty machine ID, state and log directories before using the base. Filesystem metadata can change the base hash across builds.
+7. On the host run `python3.14 experiments/k3s/sparse.py pack appliance.raw base.spz`. Record the emitted SHA-256 independently. The no-argument entry point pins this lab build. Use an explicit digest for an independently rebuilt base. Restore to a new file with `python3.14 experiments/k3s/sparse.py restore base.spz check.raw --sha256 "$BASE_SHA256"` and compare with `cmp appliance.raw check.raw`. Check the empty machine ID, state and log directories before using the base. Filesystem metadata can change the base hash across builds.
 8. Run the tests and the trials above using the new base, `$SLIM/service.raw` and `$SLIM/worker.raw`. Keep `$SLIM/symbols` outside the install. Only source is stored on the fork.
 
 ## Integration boundary

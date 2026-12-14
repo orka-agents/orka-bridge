@@ -323,6 +323,15 @@ class LabTests(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             snapshot.save(self.root, supervisor, proc)
 
+    def test_default_run_uses_all_verified_packs_and_resident_resume(self):
+        flags = macos.default_run(self.root)
+        self.assertEqual(flags[:2], [str(self.root / 'base.spz'), str(self.root / 'service.raw')])
+        self.assertEqual(flags[flags.index('--worker') + 1], str(self.root / 'worker.raw'))
+        self.assertEqual(flags[flags.index('--sha256') + 1], macos.BASE)
+        self.assertIn('--stream', flags)
+        self.assertEqual(flags[flags.index('--resident') + 1], '1')
+        self.assertNotIn('--lazy', flags)
+
     def test_resident_checks_challenge_every_resume_and_advance_sequence(self):
         supervisor = Mock()
         verify = Mock()

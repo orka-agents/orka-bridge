@@ -387,6 +387,8 @@ def main():
         mark('installed')
 
     transfer = Path('/dev/virtio-ports/ai.orka.bridge.transfer')
+    if streaming and mode == 'full' and LAB_PORT.is_char_device():
+        transfer = LAB_PORT
     with ThreadPoolExecutor(max_workers=4) as pool, (
             transfer.open('r+b', buffering=0) if streaming else nullcontext()) as channel:
         runtime = pool.submit(wait, 'runtime', ready, 20)
@@ -410,7 +412,9 @@ def main():
             for job in imports(pool, channel, rows, 'worker', streaming, runtime):
                 job.result()
         verify()
-        if mode == 'full' and not streaming:
+        if mode == 'full' and (not streaming or transfer == LAB_PORT):
+            if streaming:
+                channel.close()
             prepared.write_bytes(b'prebind-v1')
             if LAB_PORT.is_char_device():
                 run('systemd-run', '--unit=bridge-lab-check', '--property=StandardOutput=null',
