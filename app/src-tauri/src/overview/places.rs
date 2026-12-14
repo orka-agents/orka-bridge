@@ -57,6 +57,9 @@ pub struct Place {
     pub observed_at: Option<u64>,
     pub checked_at: Option<u64>,
     pub agents: Vec<RemoteAgent>,
+    /// The Orka installation, apart from the context that reaches it: two places with the same
+    /// one are the same Orka through two contexts. Opaque; never a capability.
+    pub installation: String,
     #[serde(skip)]
     identity: Identity,
 }
@@ -74,6 +77,7 @@ impl Place {
             observed_at: None,
             checked_at,
             agents: Vec::new(),
+            installation: identity.installation(),
             identity,
         }
     }
@@ -131,6 +135,14 @@ pub(crate) enum Lost {
     Revoked,
     /// Not read successfully in this session, or the last read failed.
     Disconnected,
+}
+impl Entry {
+    /// A place whose access can no longer authenticate is stale until it is reconnected.
+    fn current(&self) -> Place {
+        let mut view = self.view.clone();
+        view.stale |= self.access.as_ref().is_some_and(|a| a.lost());
+        view
+    }
 }
 #[derive(Default)]
 struct State {
@@ -210,13 +222,16 @@ impl Inventory {
             .unwrap()
             .entries
             .get(key)
-            .map(|e| e.view.clone())
+            .map(Entry::current)
     }
     /// Retained access is selectable only after a successful current-session observation.
     pub(crate) fn connected_access(&self, key: &str) -> Option<Arc<RemoteAccess>> {
         let state = self.state.lock().unwrap();
         let entry = state.entries.get(key)?;
-        (!entry.view.stale).then(|| entry.access.clone()).flatten()
+        (!entry.view.stale)
+            .then(|| entry.access.clone())
+            .flatten()
+            .filter(|access| !access.lost())
     }
     /// Activity's access to a place, or why it has none, with the place's connection revision,
     /// read under one lock. The revision changes only when a new connection is confirmed for
@@ -284,13 +299,34 @@ impl Inventory {
             }
         }
     }
+    /// The binding of every place that holds retained access.
+    pub(crate) fn access_bindings(&self) -> Vec<TargetBinding> {
+        let state = self.state.lock().unwrap();
+        state
+            .entries
+            .values()
+            .filter_map(|entry| entry.access.as_ref().map(|a| a.binding().clone()))
+            .collect()
+    }
+    /// Drops the retained access of every place whose binding `keep` rejects.
+    pub(crate) fn retain_access(&self, keep: impl Fn(&TargetBinding) -> bool) {
+        let mut state = self.state.lock().unwrap();
+        let generation = state.next_generation();
+        for entry in state.entries.values_mut() {
+            if entry.access.as_ref().is_some_and(|a| !keep(a.binding())) {
+                entry.generation = generation;
+                entry.access = None;
+                entry.view.stale = true;
+            }
+        }
+    }
     pub(crate) fn snapshot(&self) -> Vec<Place> {
         self.state
             .lock()
             .unwrap()
             .entries
             .values()
-            .map(|e| e.view.clone())
+            .map(Entry::current)
             .collect()
     }
     pub(crate) async fn refresh(&self) -> Vec<Place> {
