@@ -564,10 +564,14 @@ impl RemoteAccess {
         .await
         .unwrap_or(Err(ClusterError::Unavailable))
     }
-    /// Overview Activity: completed and failed tool calls for one Task, oldest first.
+    /// Overview Activity: completed and failed tool calls for the Task named `name` whose UID is
+    /// `uid`, oldest first. Orka keys a Task's events by name, so the Task is read before and
+    /// after its events: if the name now belongs to another Task, or did during the read, the
+    /// calls are not reported as this run's.
     pub async fn tool_calls(
         &self,
         name: &str,
+        uid: &str,
     ) -> Result<crate::overview_activity::ToolCalls, ClusterError> {
         use crate::overview_activity::{tool_page, ToolCalls, MAX_TOOL_CALLS};
         let stream = EventStream::task_tool_calls(name).ok_or(ClusterError::Unavailable)?;
@@ -580,56 +584,113 @@ impl RemoteAccess {
             .token()
             .await
             .map_err(|_| ClusterError::Denied)?;
+        let replaced = ToolCalls {
+            replaced: true,
+            ..ToolCalls::default()
+        };
         tokio::time::timeout(OPERATION_LIMIT, async {
-            let mut calls = Vec::new();
-            let mut complete = true;
-            let mut after = 0;
-            let mut pages = 0;
-            loop {
-                pages += 1;
-                let page = tokio::time::timeout(
-                    REQUEST_TIMEOUT,
-                    self.orka.events(
-                        &self.creator,
-                        &self.binding,
-                        &bearer,
-                        namespace,
-                        stream,
-                        after,
-                    ),
-                )
-                .await
-                .map_err(|_| ClusterError::Unavailable)?
-                .map_err(cluster_error)?;
-                if serde_json::to_vec(&page).map_or(true, |v| v.len() > 1024 * 1024)
-                    || self.bearer.echo_guard().iter().any(|t| echoed(&page, t))
-                    || echoed(&page, &self.creator_bearer)
-                {
-                    return Err(ClusterError::Unavailable);
-                }
-                let read = tool_page(&page, namespace, name, after, super::forward::EVENT_PAGE)?;
-                complete &= !read.dropped;
-                calls.extend(read.calls);
-                if calls.len() >= MAX_TOOL_CALLS {
-                    complete &= calls.len() == MAX_TOOL_CALLS && read.next.is_none();
-                    calls.truncate(MAX_TOOL_CALLS);
-                    return Ok(ToolCalls { calls, complete });
-                }
-                match read.next {
-                    // Sequence numbers only increase, but bound the reads all the same.
-                    Some(_) if pages >= 16 => {
+            if self.incarnation(stream, &bearer).await? != uid {
+                return Ok(replaced.clone());
+            }
+            let read = async {
+                let mut calls = Vec::new();
+                let mut complete = true;
+                let mut after = 0;
+                let mut pages = 0;
+                loop {
+                    pages += 1;
+                    let page = tokio::time::timeout(
+                        REQUEST_TIMEOUT,
+                        self.orka.events(
+                            &self.creator,
+                            &self.binding,
+                            &bearer,
+                            namespace,
+                            stream,
+                            after,
+                        ),
+                    )
+                    .await
+                    .map_err(|_| ClusterError::Unavailable)?
+                    .map_err(cluster_error)?;
+                    if serde_json::to_vec(&page).map_or(true, |v| v.len() > 1024 * 1024)
+                        || self.bearer.echo_guard().iter().any(|t| echoed(&page, t))
+                        || echoed(&page, &self.creator_bearer)
+                    {
+                        return Err(ClusterError::Unavailable);
+                    }
+                    let read =
+                        tool_page(&page, namespace, name, after, super::forward::EVENT_PAGE)?;
+                    complete &= !read.dropped;
+                    calls.extend(read.calls);
+                    if calls.len() >= MAX_TOOL_CALLS {
+                        complete &= calls.len() == MAX_TOOL_CALLS && read.next.is_none();
+                        calls.truncate(MAX_TOOL_CALLS);
                         return Ok(ToolCalls {
                             calls,
-                            complete: false,
-                        })
+                            complete,
+                            ..ToolCalls::default()
+                        });
                     }
-                    Some(next) => after = next,
-                    None => return Ok(ToolCalls { calls, complete }),
+                    match read.next {
+                        // Sequence numbers only increase, but bound the reads all the same.
+                        Some(_) if pages >= 16 => {
+                            return Ok(ToolCalls {
+                                calls,
+                                ..ToolCalls::default()
+                            })
+                        }
+                        Some(next) => after = next,
+                        None => {
+                            return Ok(ToolCalls {
+                                calls,
+                                complete,
+                                ..ToolCalls::default()
+                            })
+                        }
+                    }
                 }
             }
+            .await?;
+            if self.incarnation(stream, &bearer).await? != uid {
+                return Ok(replaced.clone());
+            }
+            Ok(read)
         })
         .await
         .unwrap_or(Err(ClusterError::Unavailable))
+    }
+    /// The UID of the Task `stream` belongs to, as Orka has it now.
+    async fn incarnation(
+        &self,
+        stream: EventStream<'_>,
+        bearer: &str,
+    ) -> Result<String, ClusterError> {
+        let namespace = &self.binding.watched_namespace;
+        let task = tokio::time::timeout(
+            REQUEST_TIMEOUT,
+            self.orka
+                .task(&self.creator, &self.binding, bearer, namespace, stream),
+        )
+        .await
+        .map_err(|_| ClusterError::Unavailable)?
+        .map_err(cluster_error)?;
+        if self.bearer.echo_guard().iter().any(|t| echoed(&task, t))
+            || echoed(&task, &self.creator_bearer)
+        {
+            return Err(ClusterError::Unavailable);
+        }
+        let metadata = &task["metadata"];
+        if metadata["name"].as_str() != Some(stream.name())
+            || metadata["namespace"].as_str() != Some(namespace.as_str())
+        {
+            return Err(ClusterError::Unavailable);
+        }
+        metadata["uid"]
+            .as_str()
+            .filter(|uid| !uid.is_empty() && uid.len() <= 128)
+            .map(str::to_owned)
+            .ok_or(ClusterError::Unavailable)
     }
     pub fn binding(&self) -> &TargetBinding {
         &self.binding

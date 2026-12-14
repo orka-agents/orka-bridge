@@ -262,6 +262,18 @@ pub trait OrkaRead: Send + Sync {
     ) -> Pin<Box<dyn Future<Output = Result<Value, AccessOutcome>> + Send + 'a>> {
         Box::pin(async { Err(AccessOutcome::Unavailable) })
     }
+    /// The Task `stream` belongs to, as Orka has it now, so a reader can tell which
+    /// incarnation of a reused name it read. Readers without a Task route report it unavailable.
+    fn task<'a>(
+        &'a self,
+        _creator: &'a kube::Client,
+        _binding: &'a TargetBinding,
+        _bearer: &'a str,
+        _namespace: &'a str,
+        _stream: EventStream<'a>,
+    ) -> Pin<Box<dyn Future<Output = Result<Value, AccessOutcome>> + Send + 'a>> {
+        Box::pin(async { Err(AccessOutcome::Unavailable) })
+    }
 }
 /// An Orka execution event stream that `OrkaRead::events` pages through. It is built only
 /// from a valid Kubernetes object name, and its kind fixes the request path and event filter.
@@ -300,6 +312,12 @@ impl<'a> EventStream<'a> {
     pub(crate) fn path(self) -> String {
         match self.kind {
             EventKind::TaskToolCalls => format!("tasks/{}/events", self.name),
+        }
+    }
+    /// The object the stream belongs to.
+    pub(crate) fn owner_path(self) -> String {
+        match self.kind {
+            EventKind::TaskToolCalls => format!("tasks/{}", self.name),
         }
     }
 }

@@ -126,6 +126,37 @@ impl OrkaRead for PodOrkaRead {
             result.map_err(|e| orka_error(Check::Agents, e))
         })
     }
+    fn task<'a>(
+        &'a self,
+        creator: &'a Client,
+        binding: &'a TargetBinding,
+        bearer: &'a str,
+        namespace: &'a str,
+        stream: EventStream<'a>,
+    ) -> Pin<Box<dyn Future<Output = Result<Value, AccessOutcome>> + Send + 'a>> {
+        Box::pin(async move {
+            let deadline = Instant::now() + REQUEST_TIMEOUT;
+            Check::OrkaConnection.begin();
+            let connection = Connection::open(creator, binding, deadline)
+                .await
+                .map_err(|(check, error)| open_error(check, error))?;
+            Check::Agents.begin();
+            let result = connection
+                .request(
+                    &stream.owner_path(),
+                    namespace,
+                    bearer,
+                    &[bearer],
+                    None,
+                    None,
+                    deadline,
+                    Query::Plain,
+                )
+                .await;
+            connection.close().await;
+            result.map_err(|e| orka_error(Check::Agents, e))
+        })
+    }
 }
 
 // This lease lives only through Use. Dropping it aborts its drivers, including

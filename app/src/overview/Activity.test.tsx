@@ -91,7 +91,16 @@ test('tool calls load only when a run is expanded, from that place and run', asy
   expect(await within(run).findByText('web_fetch')).toBeTruthy();
   expect(within(run).getByText('shell').closest('li')!.textContent).toContain('failed');
   expect(within(run).getByText("Some of this run's tool calls aren't shown.")).toBeTruthy();
-  expect(calls.filter(c => c[0] === 'overview_tool_calls').map(c => c[1])).toEqual([{ key: 'one', task: 'run-1' }]);
+  expect(calls.filter(c => c[0] === 'overview_tool_calls').map(c => c[1])).toEqual([{ key: 'one', task: 'run-1', uid: 'uid-run-1' }]);
+});
+
+test('an expanded run whose name now belongs to another Task shows none of its tool calls', async () => {
+  ipc({ places: [read('one', [entry('run-1')])] }, () => ({ state: 'replaced', calls: [] }));
+  render(<RecentActivity onShowAgent={noShow} onCheck={noShow} active places={places} revision={rev} />);
+  const [run] = await items();
+  await userEvent.click(within(run).getByRole('button', { name: 'Tool calls' }));
+  expect(await within(run).findByText("This run's name now belongs to another run, so its tool calls aren't shown.")).toBeTruthy();
+  expect(isToolCalls({ state: 'replaced', calls: [{ tool: 'web_fetch', failed: false, at: 1 }] })).toBe(false);
 });
 
 test('place failures are explained, and a failed refresh keeps what Bridge last saw', async () => {

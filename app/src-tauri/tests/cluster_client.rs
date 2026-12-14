@@ -1481,6 +1481,8 @@ struct OrkaFixture {
     task_pages: Mutex<Vec<Value>>,
     tool_pages: Mutex<Vec<Value>>,
     tool_calls: Mutex<Vec<(String, u64)>>,
+    // The UIDs Orka reports for a Task in read order; `uid-<name>` once they run out.
+    task_uids: Mutex<std::collections::VecDeque<String>>,
 }
 impl Default for OrkaFixture {
     fn default() -> Self {
@@ -1504,6 +1506,7 @@ impl Default for OrkaFixture {
             task_pages: Mutex::default(),
             tool_pages: Mutex::default(),
             tool_calls: Mutex::default(),
+            task_uids: Mutex::default(),
         }
     }
 }
@@ -1605,6 +1608,24 @@ impl OrkaRead for OrkaFixture {
             calls.push((stream.name().into(), after));
             let pages = self.tool_pages.lock().unwrap();
             Ok(pages[(calls.len() - 1).min(pages.len() - 1)].clone())
+        })
+    }
+    fn task<'a>(
+        &'a self,
+        _: &'a kube::Client,
+        _: &'a TargetBinding,
+        _: &'a str,
+        namespace: &'a str,
+        stream: EventStream<'a>,
+    ) -> Pin<Box<dyn Future<Output = Result<Value, AccessOutcome>> + Send + 'a>> {
+        Box::pin(async move {
+            let uid = self
+                .task_uids
+                .lock()
+                .unwrap()
+                .pop_front()
+                .unwrap_or_else(|| format!("uid-{}", stream.name()));
+            Ok(json!({"metadata":{"name":stream.name(),"namespace":namespace,"uid":uid}}))
         })
     }
 }
@@ -3054,7 +3075,9 @@ async fn activity_tool_calls_follow_the_filtered_cursor_and_reject_other_streams
         page(0, 900, full.clone()),
         page(400, 900, vec![event(401, "ToolCallFailed", "shell")]),
     ];
-    let read = reply(bridge_engine::overview_activity::tool_calls(&session, &key, "run-1").await);
+    let read = reply(
+        bridge_engine::overview_activity::tool_calls(&session, &key, "run-1", "uid-run-1").await,
+    );
     // The first page already reaches the 200-call limit, so the list is partial.
     assert_eq!(read["state"], "partial");
     assert_eq!(read["calls"].as_array().unwrap().len(), 200);
@@ -3081,7 +3104,9 @@ async fn activity_tool_calls_follow_the_filtered_cursor_and_reject_other_streams
         page(6, 900, vec![unnamed, event(11, "ToolCallFailed", "shell")]),
         page(11, 900, vec![]),
     ];
-    let read = reply(bridge_engine::overview_activity::tool_calls(&session, &key, "run-1").await);
+    let read = reply(
+        bridge_engine::overview_activity::tool_calls(&session, &key, "run-1", "uid-run-1").await,
+    );
     assert_eq!(read["state"], "partial");
     let tools: Vec<_> = read["calls"]
         .as_array()
@@ -3108,7 +3133,9 @@ async fn activity_tool_calls_follow_the_filtered_cursor_and_reject_other_streams
             event(7, "ToolCallFailed", "shell"),
         ],
     )];
-    let read = reply(bridge_engine::overview_activity::tool_calls(&session, &key, "run-1").await);
+    let read = reply(
+        bridge_engine::overview_activity::tool_calls(&session, &key, "run-1", "uid-run-1").await,
+    );
     assert_eq!(read["state"], "complete");
     assert_eq!(read["calls"][1]["tool"], "shell");
     assert_eq!(read["calls"][1]["failed"], true);
@@ -3127,19 +3154,52 @@ async fn activity_tool_calls_follow_the_filtered_cursor_and_reject_other_streams
         page(0, 4, vec![event(5, "ToolCallCompleted", "a")]),
     ] {
         *orka.tool_pages.lock().unwrap() = vec![bad];
-        let read =
-            reply(bridge_engine::overview_activity::tool_calls(&session, &key, "run-1").await);
+        let read = reply(
+            bridge_engine::overview_activity::tool_calls(&session, &key, "run-1", "uid-run-1")
+                .await,
+        );
         assert_eq!(read["state"], "unavailable");
         assert_eq!(read["calls"], json!([]));
     }
 
     orka.tool_calls.lock().unwrap().clear();
     for name in ["", "../agents", "Run", "a/b", "tasks?x=1"] {
-        let read = reply(bridge_engine::overview_activity::tool_calls(&session, &key, name).await);
+        let read = reply(
+            bridge_engine::overview_activity::tool_calls(&session, &key, name, "uid-run-1").await,
+        );
         assert_eq!(read["state"], "unavailable");
     }
-    let unknown =
-        reply(bridge_engine::overview_activity::tool_calls(&session, "missing", "run-1").await);
+    let unknown = reply(
+        bridge_engine::overview_activity::tool_calls(&session, "missing", "run-1", "uid-run-1")
+            .await,
+    );
     assert_eq!(unknown["state"], "disconnected");
     assert!(orka.tool_calls.lock().unwrap().is_empty());
+
+    // The row's Task was deleted and its name reused before the read: no events are read.
+    *orka.tool_pages.lock().unwrap() =
+        vec![page(0, 3, vec![event(3, "ToolCallCompleted", "web_fetch")])];
+    *orka.task_uids.lock().unwrap() = ["uid-replacement".to_string()].into();
+    let read = reply(
+        bridge_engine::overview_activity::tool_calls(&session, &key, "run-1", "uid-run-1").await,
+    );
+    assert_eq!(read, json!({"state":"replaced","calls":[]}));
+    assert!(orka.tool_calls.lock().unwrap().is_empty());
+    // Replaced while its events were read: the events read are not reported as this run's.
+    *orka.task_uids.lock().unwrap() =
+        ["uid-run-1".to_string(), "uid-replacement".to_string()].into();
+    let read = reply(
+        bridge_engine::overview_activity::tool_calls(&session, &key, "run-1", "uid-run-1").await,
+    );
+    assert_eq!(read, json!({"state":"replaced","calls":[]}));
+    assert_eq!(*orka.tool_calls.lock().unwrap(), [("run-1".to_string(), 0)]);
+    // Unchanged before and after: the calls stand.
+    let read = reply(
+        bridge_engine::overview_activity::tool_calls(&session, &key, "run-1", "uid-run-1").await,
+    );
+    assert_eq!(read["state"], "complete");
+    assert_eq!(read["calls"][0]["tool"], "web_fetch");
+    let read =
+        reply(bridge_engine::overview_activity::tool_calls(&session, &key, "run-1", "").await);
+    assert_eq!(read["state"], "unavailable");
 }

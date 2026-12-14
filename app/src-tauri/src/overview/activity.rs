@@ -91,10 +91,12 @@ pub struct ToolCall {
     pub failed: bool,
     pub at: u64,
 }
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
 pub struct ToolCalls {
     pub calls: Vec<ToolCall>,
     pub complete: bool,
+    /// The Task's name belonged to another Task before or after the read.
+    pub replaced: bool,
 }
 fn text(value: &Value, max: usize) -> Option<String> {
     value
@@ -418,25 +420,32 @@ pub async fn read(session: &ClusterSession) -> Activity {
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TaskToolCalls {
-    /// `complete`, `partial`, `denied`, `unavailable`, `revoked` or `disconnected`.
+    /// `complete`, `partial`, `denied`, `unavailable`, `revoked`, `disconnected`, or `replaced`
+    /// (the run's name now belongs to another Task, so its tool calls are not shown).
     pub state: &'static str,
     pub calls: Vec<ToolCall>,
 }
-pub async fn tool_calls(session: &ClusterSession, key: &str, task: &str) -> TaskToolCalls {
+pub async fn tool_calls(
+    session: &ClusterSession,
+    key: &str,
+    task: &str,
+    uid: &str,
+) -> TaskToolCalls {
     let mut view = TaskToolCalls {
         state: "disconnected",
         calls: Vec::new(),
     };
-    if !valid_task(task) {
+    if !valid_task(task) || uid.is_empty() || uid.len() > 128 {
         view.state = "unavailable";
         return view;
     }
-    let task = task.to_owned();
+    let (task, uid) = (task.to_owned(), uid.to_owned());
     match with_access(session, key, |access| async move {
-        access.tool_calls(&task).await
+        access.tool_calls(&task, &uid).await
     })
     .await
     {
+        Ok(calls) if calls.replaced => view.state = "replaced",
         Ok(calls) => {
             view.state = if calls.complete {
                 "complete"

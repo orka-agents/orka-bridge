@@ -10,7 +10,8 @@ export type PlaceState = 'complete' | 'partial' | 'denied' | 'unavailable' | 're
 export type PlaceActivity = { key: string; state: PlaceState; observedAt: number | null; entries: ActivityEntry[]; connection: number | null };
 export type Activity = { places: PlaceActivity[] };
 export type ToolCall = { tool: string; failed: boolean; at: number };
-export type ToolCalls = { state: PlaceState; calls: ToolCall[] };
+/** `replaced`: the run's name now belongs to another Task, so its tool calls are not shown. */
+export type ToolCalls = { state: PlaceState | 'replaced'; calls: ToolCall[] };
 
 const phases: Phase[] = ['pending', 'scheduled', 'running', 'finalizing', 'succeeded', 'failed', 'cancelled', 'unknown'];
 const states: PlaceState[] = ['complete', 'partial', 'denied', 'unavailable', 'revoked', 'disconnected'];
@@ -39,15 +40,16 @@ export function isActivity(v: unknown): v is Activity {
   });
 }
 export function isToolCalls(v: unknown): v is ToolCalls {
-  return object(v) && states.includes(v.state as PlaceState) && Array.isArray(v.calls) && v.calls.length <= 200
+  return object(v) && (states.includes(v.state as PlaceState) || v.state === 'replaced') && Array.isArray(v.calls) && v.calls.length <= 200
     && (v.state === 'complete' || v.state === 'partial' || v.calls.length === 0)
     && v.calls.every(c => object(c) && text(c.tool, 256) && typeof c.failed === 'boolean' && time(c.at));
 }
 export async function readActivity(): Promise<Activity | undefined> {
   if (isTauri()) { try { const v: unknown = await invoke('overview_activity'); if (isActivity(v)) return v; } catch { /* No native diagnostics reach Overview. */ } }
 }
-export async function readToolCalls(key: string, task: string): Promise<ToolCalls> {
-  if (isTauri()) { try { const v: unknown = await invoke('overview_tool_calls', { key, task }); if (isToolCalls(v)) return v; } catch { /* No native diagnostics reach Overview. */ } }
+/** The tool calls of the run `task` whose Task UID is `uid`: never another Task that later took its name. */
+export async function readToolCalls(key: string, task: string, uid: string): Promise<ToolCalls> {
+  if (isTauri()) { try { const v: unknown = await invoke('overview_tool_calls', { key, task, uid }); if (isToolCalls(v)) return v; } catch { /* No native diagnostics reach Overview. */ } }
   return { state: 'unavailable', calls: [] };
 }
 

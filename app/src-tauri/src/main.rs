@@ -217,8 +217,9 @@ async fn overview_tool_calls(
     session: tauri::State<'_, bridge_engine::clusters::commands::ClusterSession>,
     key: String,
     task: String,
+    uid: String,
 ) -> Result<bridge_engine::overview_activity::TaskToolCalls, &'static str> {
-    Ok(bridge_engine::overview_activity::tool_calls(&session, &key, &task).await)
+    Ok(bridge_engine::overview_activity::tool_calls(&session, &key, &task, &uid).await)
 }
 #[tauri::command]
 async fn overview_places(
