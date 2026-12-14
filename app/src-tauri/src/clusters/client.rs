@@ -584,9 +584,10 @@ impl RemoteAccess {
             ..ToolCalls::default()
         };
         tokio::time::timeout(OPERATION_LIMIT, async {
-            if self.incarnation(name).await?.as_deref() != Some(uid) {
-                return Ok(replaced.clone());
-            }
+            let since = match self.incarnation(name).await? {
+                Some((now, created)) if now == uid => created,
+                _ => return Ok(replaced.clone()),
+            };
             let read = async {
                 let mut calls = Vec::new();
                 let mut complete = true;
@@ -614,8 +615,14 @@ impl RemoteAccess {
                     {
                         return Err(ClusterError::Unavailable);
                     }
-                    let read =
-                        tool_page(&page, namespace, name, after, super::forward::EVENT_PAGE)?;
+                    let read = tool_page(
+                        &page,
+                        namespace,
+                        name,
+                        after,
+                        super::forward::EVENT_PAGE,
+                        since,
+                    )?;
                     complete &= !read.dropped;
                     calls.extend(read.calls);
                     if calls.len() >= MAX_TOOL_CALLS {
@@ -647,7 +654,7 @@ impl RemoteAccess {
                 }
             }
             .await?;
-            if self.incarnation(name).await?.as_deref() != Some(uid) {
+            if !matches!(self.incarnation(name).await?, Some((now, _)) if now == uid) {
                 return Ok(replaced.clone());
             }
             Ok(read)
@@ -713,8 +720,9 @@ impl RemoteAccess {
         }
         Ok(value)
     }
-    /// The UID of the Task named `name`, as Orka has it now, or `None` when no Task has the name.
-    async fn incarnation(&self, name: &str) -> Result<Option<String>, ClusterError> {
+    /// The UID and creation time of the Task named `name`, as Orka has it now, or `None` when no
+    /// Task has the name.
+    async fn incarnation(&self, name: &str) -> Result<Option<(String, u64)>, ClusterError> {
         let task = self.item(OrkaItem::Task, name).await?;
         if task.is_null() {
             return Ok(None);
@@ -725,11 +733,13 @@ impl RemoteAccess {
         {
             return Err(ClusterError::Unavailable);
         }
-        metadata["uid"]
+        let uid = metadata["uid"]
             .as_str()
             .filter(|uid| !uid.is_empty() && uid.len() <= 128)
-            .map(|uid| Some(uid.to_owned()))
-            .ok_or(ClusterError::Unavailable)
+            .ok_or(ClusterError::Unavailable)?;
+        let created = crate::overview_activity::millis(&metadata["creationTimestamp"])
+            .ok_or(ClusterError::Unavailable)?;
+        Ok(Some((uid.to_owned(), created)))
     }
     pub fn binding(&self) -> &TargetBinding {
         &self.binding

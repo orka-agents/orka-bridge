@@ -96,7 +96,7 @@ fn events_the_type_filter_missed_are_skipped_but_advance_the_cursor() {
     let page = json!({"namespace":"agents","streamType":"task","streamID":"run","afterSeq":0,
         "latestSeq":9,"events":[event(1, "ToolCallCompleted"), event(2, "TaskStarted"),
         event(3, "ToolCallFailed"), event(4, "MessageDelta")]});
-    let read = tool_page(&page, "agents", "run", 0, 200).unwrap();
+    let read = tool_page(&page, "agents", "run", 0, 200, 0).unwrap();
     let failed: Vec<_> = read.calls.iter().map(|c| c.failed).collect();
     assert_eq!(failed, [false, true]);
     assert_eq!(read.next, Some(4));
@@ -113,9 +113,25 @@ fn events_follow_the_stream_id_not_stale_task_name_metadata() {
         json!({"namespace":"agents","streamType":"task","streamID":"run","afterSeq":0,
             "latestSeq":1,"events":[event(stream)]})
     };
-    let read = tool_page(&page("run"), "agents", "run", 0, 200).unwrap();
+    let read = tool_page(&page("run"), "agents", "run", 0, 200, 0).unwrap();
     assert_eq!(read.calls.len(), 1);
-    assert!(tool_page(&page("other"), "agents", "run", 0, 200).is_err());
+    assert!(tool_page(&page("other"), "agents", "run", 0, 200, 0).is_err());
+}
+
+#[test]
+fn events_recorded_before_the_task_was_created_are_an_earlier_tasks() {
+    let event = |seq: u64, at: &str| {
+        json!({"namespace":"agents","streamID":"run","seq":seq,"type":"ToolCallCompleted",
+            "toolName":"shell","createdAt":at})
+    };
+    let page = json!({"namespace":"agents","streamType":"task","streamID":"run","afterSeq":0,
+        "latestSeq":2,"events":[event(1, "2026-01-01T00:00:00Z"), event(2, "2026-01-02T00:00:00Z")]});
+    let created = 1767312000000;
+    let read = tool_page(&page, "agents", "run", 0, 200, created).unwrap();
+    assert_eq!(read.calls.len(), 1);
+    assert_eq!(read.calls[0].at, created);
+    assert!(!read.dropped);
+    assert_eq!(read.next, None);
 }
 
 #[test]
