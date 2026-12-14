@@ -336,20 +336,24 @@ quality remain separate work. Every build and boot keeps `publicationReady: fals
 ## CI reference boot
 
 `.github/workflows/guest-boot.yml` runs the base case on a GitHub-hosted
-`ubuntu-24.04` runner when guest or endpoint sources change. A networked step
-fetches the files pinned in `ci/sources.json` and checks each file's size and
-SHA-256: the dated Debian cloud image from cloud.debian.org, the package closure
-from snapshot.debian.org, kind from its GitHub release and kmx's install fixture
-at the pinned commit, which retains the exact profile chart. The endpoint and its
-provenance are built from the commit under test, not taken from another run's
-artifact. Downloads are cached under the hash of `ci/sources.json` and checked
-again after restore. A newly built builder image is cached under the hash of
-`ci/Dockerfile` only after a passing run; a restored one is trusted as this
-repository's cache content, not checked against a pin, and is rebuilt if it fails
-to load. A restored entry is never overwritten. A download that fails its check
-is fetched again and reported as `replaced`, and a builder that fails to load is
-rebuilt with a warning naming its cache key, on every run until that cache entry
-is deleted.
+`ubuntu-24.04` runner when guest or endpoint sources change. Pull requests check
+out GitHub's merge of the head into the base branch, so the job tests the result
+that would be merged. A networked step fetches the files pinned in
+`ci/sources.json` and checks each file's size and SHA-256: the dated Debian
+cloud image from cloud.debian.org, the package closure from snapshot.debian.org,
+kind from its GitHub release and kmx's install fixture at the pinned commit,
+which retains the exact profile chart. The endpoint and its provenance are built
+from the commit under test, not taken from another run's artifact. Pull requests
+use neither cache: they fetch every input and build the builder image on each
+run, so one revision cannot leave files or an executable image for a later
+revision to use. Other runs cache downloads under the hash of `ci/sources.json`
+and check them again after restore, and cache a newly built builder under the
+hash of `ci/Dockerfile` only after a passing run; a restored one is trusted as
+this repository's cache content, not checked against a pin, and is rebuilt if it
+fails to load. A restored entry is never overwritten. A download that fails its
+check is fetched again and reported as `replaced`, and a builder that fails to
+load is rebuilt with a warning naming its cache key, on every run until that
+cache entry is deleted.
 
 Locking, assembly and the boot run in the `ci/Dockerfile` builder with
 `docker run --network none`, adding `--device /dev/kvm` for assembly and the

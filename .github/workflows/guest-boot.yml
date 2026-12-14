@@ -38,7 +38,6 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
       - name: Prepare the runner for KVM guests
         run: |
           echo "WORK=$RUNNER_TEMP/guest-boot" >> "$GITHUB_ENV"
@@ -72,18 +71,20 @@ jobs:
           cp runtime/target/x86_64-unknown-linux-musl/release/bridge-guest "$WORK/runtime/bridge-guest"
           python3 runtime/artifact.py --target x86_64-unknown-linux-musl --binary "$WORK/runtime/bridge-guest" --out "$WORK/runtime/provenance.json"
       - id: inputs
+        if: github.event_name != 'pull_request'
         uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: ${{ env.WORK }}/downloads
           key: guest-boot-inputs-${{ hashFiles('images/guest/ci/sources.json') }}
       - name: Fetch and verify pinned inputs
         run: python3 images/guest/ci_inputs.py fetch --out "$WORK/downloads"
-      - if: steps.inputs.outputs.cache-hit != 'true'
+      - if: github.event_name != 'pull_request' && steps.inputs.outputs.cache-hit != 'true'
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: ${{ env.WORK }}/downloads
           key: ${{ steps.inputs.outputs.cache-primary-key }}
       - id: builder
+        if: github.event_name != 'pull_request'
         uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: ${{ env.WORK }}/builder.tar
@@ -91,21 +92,26 @@ jobs:
       - name: Prepare the builder image
         env:
           BUILDER_KEY: ${{ steps.builder.outputs.cache-primary-key }}
+          EVENT_NAME: ${{ github.event_name }}
         run: |
-          # A restored builder is trusted as this repository's cache content. One
+          # Pull requests use no cache, so one revision cannot leave an executable
+          # image or files for a later revision to run, and always build the
+          # builder. Other runs restore a builder saved by a passing non-PR run. One
           # that fails to load is rebuilt for this run only: the save step below
           # runs only on a cache miss, so the warning names the entry to delete.
           # Building without BuildKit's cache avoids reusing layers that a failed
           # load left incomplete.
-          if [ -f "$WORK/builder.tar" ] && docker load --input "$WORK/builder.tar"; then
+          if [ "$EVENT_NAME" != pull_request ] && [ -f "$WORK/builder.tar" ] && docker load --input "$WORK/builder.tar"; then
             rm "$WORK/builder.tar"
           else
-            if [ -f "$WORK/builder.tar" ]; then
+            if [ "$EVENT_NAME" != pull_request ] && [ -f "$WORK/builder.tar" ]; then
               echo "::warning::The cached builder image failed to load and was rebuilt. Delete the $BUILDER_KEY cache entry to replace it."
             fi
             rm -f "$WORK/builder.tar"
             docker build --no-cache --tag bridge-guest-builder:ci images/guest/ci
-            docker save --output "$WORK/builder.tar" bridge-guest-builder:ci
+            if [ "$EVENT_NAME" != pull_request ]; then
+              docker save --output "$WORK/builder.tar" bridge-guest-builder:ci
+            fi
           fi
           # Retain the builder's identity and package set with the receipts.
           docker image inspect --format '{{.Id}}' bridge-guest-builder:ci > "$WORK/builder-image.txt"
@@ -124,7 +130,7 @@ jobs:
           mkdir -p "$WORK/runs"
           docker run --rm --network none --device /dev/kvm --volume "$PWD:/src:ro" --volume "$WORK:/work" bridge-guest-builder:ci \
             python3 /src/images/guest/boot_test.py --case base --image /work/build/os.qcow2 --lock /work/inputs/inputs.json --out /work/runs/base
-      - if: steps.builder.outputs.cache-hit != 'true'
+      - if: github.event_name != 'pull_request' && steps.builder.outputs.cache-hit != 'true'
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: ${{ env.WORK }}/builder.tar
