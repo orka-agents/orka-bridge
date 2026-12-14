@@ -339,6 +339,10 @@ pub(crate) async fn within<F: Future>(
                 None => break,
             }
         }
+        // Done only once nothing runs and nothing is left to start.
+        if running.is_empty() {
+            return Poll::Ready(());
+        }
         let before = running.len();
         running.retain_mut(|(i, future)| match future.as_mut().poll(cx) {
             Poll::Ready(output) => {
@@ -347,9 +351,6 @@ pub(crate) async fn within<F: Future>(
             }
             Poll::Pending => true,
         });
-        if running.is_empty() {
-            return Poll::Ready(());
-        }
         if running.len() == before {
             return Poll::Pending;
         }

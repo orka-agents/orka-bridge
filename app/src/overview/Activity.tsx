@@ -10,15 +10,24 @@ import { placeLabels, settle, withAccess } from './model';
 const filters: { id: Filter; label: string }[] = [{ id: 'all', label: 'All' }, { id: 'failed', label: 'Failed' }, { id: 'active', label: 'In progress' }];
 const emptyFilter: Record<Filter, string> = { all: 'No runs yet on connected clusters.', failed: 'No failed runs among the latest runs.', active: 'Nothing is running or waiting.' };
 
-/** An expanded run's tool calls, read again whenever its place is read again. */
-function ToolCallList({ placeKey, task, uid, revision }: { placeKey: string; task: string; uid: string; revision: number | null }) {
+/** An expanded run's tool calls, read again whenever its place is read again. A read that finds the place's access
+ * revoked calls `onRevoked`, so the section reads its places again and drops that cluster's runs. */
+function ToolCallList({ placeKey, task, uid, revision, onRevoked }: { placeKey: string; task: string; uid: string; revision: number | null; onRevoked: () => void }) {
   const [calls, setCalls] = useState<ToolCalls>();
+  // Overview's callbacks change identity on every render; only a new read may call this one.
+  const revoked = useRef(onRevoked);
+  revoked.current = onRevoked;
   useEffect(() => {
     let cancelled = false;
-    void readToolCalls(placeKey, task, uid).then(value => { if (!cancelled) setCalls(value); });
+    void readToolCalls(placeKey, task, uid).then(value => {
+      if (cancelled) return;
+      setCalls(value);
+      if (value.state === 'revoked') revoked.current();
+    });
     return () => { cancelled = true; };
   }, [placeKey, task, uid, revision]);
   if (!calls) return <p className="overview-activity-meta" role="status">Reading tool calls…</p>;
+  if (calls.state === 'revoked') return <p className="overview-activity-meta" role="status">Connect to this cluster again to read this run's tool calls.</p>;
   if (calls.state === 'replaced') return <p className="overview-activity-meta" role="status">This run was removed, or its name now belongs to another run, so its tool calls aren't shown.</p>;
   if (calls.state === 'denied') return <p className="overview-activity-meta" role="status">This account can't read this run's events.</p>;
   if (calls.state !== 'complete' && calls.state !== 'partial') return <p className="overview-activity-meta" role="status">Couldn't read tool calls just now.</p>;
@@ -29,7 +38,7 @@ function ToolCallList({ placeKey, task, uid, revision }: { placeKey: string; tas
   </>;
 }
 
-function Entry({ row, place, agentShown, onShowAgent }: { row: Row; place: string; agentShown: boolean; onShowAgent: (key: string) => void }) {
+function Entry({ row, place, agentShown, onShowAgent, onRevoked }: { row: Row; place: string; agentShown: boolean; onShowAgent: (key: string) => void; onRevoked: () => void }) {
   const [open, setOpen] = useState(false);
   const id = useId();
   const view = phaseView[row.phase];
@@ -42,11 +51,11 @@ function Entry({ row, place, agentShown, onShowAgent }: { row: Row; place: strin
       </div>
       <StatusPill state={view.status}>{view.pill}</StatusPill>
       <span className="overview-time"><RelativeTime value={latest(row)} /></span>
-      {agentShown && row.agentUid && <Button size="small" aria-label={`Show ${subject} on ${place}`} onClick={() => onShowAgent(`${row.placeKey}/${row.agentUid}`)}>Show agent</Button>}
+      {agentShown && row.agentUid && <Button size="small" aria-label={`Show agent ${subject} on ${place}`} onClick={() => onShowAgent(`${row.placeKey}/${row.agentUid}`)}>Show agent</Button>}
       <Disclosure label="Tool calls" open={open} onOpenChange={setOpen} controls={id}>{null}</Disclosure>
     </div>
     {row.message && <p className="overview-activity-message">{row.message}</p>}
-    {open && <div id={id} className="overview-activity-details"><ToolCallList placeKey={row.placeKey} task={row.task} uid={row.uid} revision={row.readAt} /></div>}
+    {open && <div id={id} className="overview-activity-details"><ToolCallList placeKey={row.placeKey} task={row.task} uid={row.uid} revision={row.readAt} onRevoked={onRevoked} /></div>}
   </li>;
 }
 
@@ -133,7 +142,7 @@ export function RecentActivity({ active, places, revision, onShowAgent, onCheck 
     {notes.map(([key, text]) => <p key={key} className="overview-note" role="status">{text}</p>)}
     {retry && <div className="overview-note"><Button kind="quiet" onClick={onCheck}>Check runs again</Button></div>}
     {!activity ? places && !failed && <p className="overview-note" role="status">Reading recent runs…</p>
-      : rows.length ? <ol className="overview-activity-list">{rows.map(row => <Entry key={`${row.placeKey}/${row.connection}/${row.uid}`} row={row} place={labels.get(row.placeKey)!} agentShown={known.has(`${row.placeKey}/${row.agentUid}`)} onShowAgent={onShowAgent} />)}</ol>
+      : rows.length ? <ol className="overview-activity-list">{rows.map(row => <Entry key={`${row.placeKey}/${row.connection}/${row.uid}`} row={row} place={labels.get(row.placeKey)!} agentShown={known.has(`${row.placeKey}/${row.agentUid}`)} onShowAgent={onShowAgent} onRevoked={onCheck} />)}</ol>
       : answered ? <p className="overview-note">{emptyFilter[filter]}</p>
       : !linked && <p className="overview-note">Connect a cluster to see its runs here.</p>}
   </section>;

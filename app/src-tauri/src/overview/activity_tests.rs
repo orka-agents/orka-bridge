@@ -148,6 +148,23 @@ fn event_streams_are_built_only_from_object_names() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn places_that_answer_at_once_never_keep_later_places_from_being_read() {
+    // More immediately-ready reads than run at once, then one that waits.
+    let mut reads: Vec<std::pin::Pin<Box<dyn std::future::Future<Output = usize> + Send>>> = (0
+        ..PLACES_AT_ONCE * 2 + 1)
+        .map(|i| Box::pin(async move { i }) as _)
+        .collect();
+    reads.push(Box::pin(async {
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        99
+    }));
+    let read = within(PLACES_AT_ONCE, Instant::now() + READ_LIMIT, reads).await;
+    let mut expected: Vec<_> = (0..PLACES_AT_ONCE * 2 + 1).map(Some).collect();
+    expected.push(Some(99));
+    assert_eq!(read, expected);
+}
+
+#[tokio::test(start_paused = true)]
 async fn places_are_read_a_few_at_a_time_and_the_whole_read_is_bounded() {
     use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
     let pending = Arc::new(AtomicUsize::new(0));
