@@ -141,6 +141,9 @@ impl Entry {
         match &self.access {
             None if self.revoked => Some(Lost::Revoked),
             None => Some(Lost::Disconnected),
+            // An access that can no longer authenticate is gone, not merely unreachable: only a
+            // new Use brings it back.
+            Some(access) if access.lost() => Some(Lost::Revoked),
             Some(_) if self.stale() && self.denied => Some(Lost::Denied),
             Some(_) if self.stale() => Some(Lost::Disconnected),
             Some(_) => None,
