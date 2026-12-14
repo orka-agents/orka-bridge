@@ -255,7 +255,7 @@ impl Wire {
                     );
                     (201, object)
                 } else if route.ends_with("/auth/whoami") {
-                    if mode == "fallback" && headers.contains("creator-fixture") {
+                    if mode.starts_with("fallback") && headers.contains("creator-fixture") {
                         (
                             200,
                             json!({"authenticated":true,"authType":"tokenReview","namespace":""}),
@@ -263,7 +263,7 @@ impl Wire {
                     } else {
                         (
                             200,
-                            json!({"authenticated":true,"authType":if mode == "token-review" { "tokenReview" } else { "oidc" },"namespace":"agents"}),
+                            json!({"authenticated":true,"authType":if matches!(mode, "token-review" | "fallback-token-review") { "tokenReview" } else { "oidc" },"namespace":"agents"}),
                         )
                     }
                 } else if route.ends_with("/providers") && mode == "paged" {
@@ -542,7 +542,7 @@ async fn pod_reads_keep_kubernetes_and_orka_status_origins() {
             "{mode}"
         );
     }
-    // Opening the Pod stream is the Orka connection check, with Kubernetes' own status.
+    // Selecting a Pod reports Kubernetes' own status, not Orka's.
     for (code, result) in [
         (401, CheckResult::AuthenticationRejected),
         (403, CheckResult::PermissionDenied),
@@ -560,7 +560,7 @@ async fn pod_reads_keep_kubernetes_and_orka_status_origins() {
         ));
         assert_eq!(
             client.connect(id, None).await.err(),
-            Some(failed(Check::OrkaConnection, result))
+            Some(failed(Check::OrkaPodSelection, result))
         );
         assert_eq!(api.wire.posts(), 0);
     }
