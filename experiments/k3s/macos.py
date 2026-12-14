@@ -95,7 +95,7 @@ def resident_checks(supervisor, verify, count, delay):
     return sequence
 
 
-def session(exe, root, ident, config, first, saved=None, save_next=False, pipeline=None, resident=0, delay=5):
+def session(exe, root, ident, config, first, saved=None, save_next=False, pipeline=None, resident=0, delay=5, hold=None):
     resuming = saved is not None and not first
     (root / 'config').write_text(json.dumps(dict(config, createEFI=first)))
     supervisor, child_s = socket.socketpair()
@@ -172,6 +172,8 @@ def session(exe, root, ident, config, first, saved=None, save_next=False, pipeli
                     return verified
                 elapsed = verified
             sequence = resident_checks(supervisor, verify, resident, delay) if state == 'ready' else 1
+            if state == 'ready' and hold:
+                sequence = hold(supervisor, verify)
             supervisor_call(supervisor, b'G', sequence)
             require(send(i + 1, 'shutdown')['op'] == 'ready')
             require(proc.wait(timeout=150) == 0)

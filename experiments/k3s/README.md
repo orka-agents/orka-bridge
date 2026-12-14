@@ -4,7 +4,11 @@ This experiment boots a fresh, local, single-node k3s cluster under Apple Virtua
 
 **Lab only.** No installed VM, host directories, model credentials or real tasks are used. The Bridge bootstrap journal stays absent. The lab bypasses kmx, ownership checks and desktop readiness. Only the release helper's temporary copy changes. There is no release signature, Windows support, signed update chain or recovery path. Do not distribute initialized disks, saved memory or the symbols as part of an install.
 
-## Default experience
+## Choose the correct artifact
+
+The [desktop build](DESKTOP.md) opens Bridge and keeps the guest running. The [measurement history](results/README.md) explains the changes and their limits. The terminal benchmark below starts a disposable VM, measures it and exits.
+
+## Terminal benchmark
 
 Place the matching unbooted `base.spz`, `service.raw` and `worker.raw` alongside the checkout's top-level files. Run `python3.14 -B experiments/k3s/macos.py` with no settings. The packaged lab's launcher does this automatically. It verifies the pinned base, starts the VM while staging the packs, checks the entire cluster and demonstrates one idle pause and live wake in the same process. Only this disposable idle trial uses a timer to simulate inactivity.
 

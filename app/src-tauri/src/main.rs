@@ -14,7 +14,16 @@ use bridge_engine::shutdown::TerminalShutdown;
 use std::sync::Arc;
 use tauri::Manager;
 
+mod bridge_lab;
 mod dashboard_window;
+
+#[tauri::command]
+fn bridge_lab_status(
+    action: String,
+    lab: tauri::State<'_, bridge_lab::Lab>,
+) -> Result<bridge_lab::Status, ()> {
+    lab.lock().map_err(|_| ())?.request(&action)
+}
 include!("../app_commands.rs");
 
 macro_rules! app_handler {
@@ -1227,6 +1236,7 @@ fn startup_marker(event: impl std::fmt::Display) {
 }
 
 fn main() {
+    let origin = std::time::Instant::now();
     // Distinguish a native WebView startup stall from a frontend/navigation failure in debug walks.
     #[cfg(debug_assertions)]
     startup_marker("main");
@@ -1325,6 +1335,10 @@ fn main() {
             }
             #[cfg(debug_assertions)]
             startup_marker("local VM configured");
+            let lab = app.config().identifier == "ai.orka.bridge.k3slab";
+            if lab {
+                app.manage(bridge_lab::start(&app.path().resource_dir()?, origin));
+            }
             app.manage(if vm.status() == LocalVmStatus::NotIntegrated {
                 EngineState::configured()
             } else {
@@ -1388,7 +1402,7 @@ fn main() {
             lifecycle::install(
                 app.handle(),
                 shutdown.clone(),
-                vm.status() != LocalVmStatus::NotIntegrated,
+                !lab && vm.status() != LocalVmStatus::NotIntegrated,
             )?;
             #[cfg(debug_assertions)]
             startup_marker("ready");

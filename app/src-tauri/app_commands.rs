@@ -1,6 +1,7 @@
 macro_rules! with_app_commands {
     ($callback:ident) => {
         $callback! {
+            bridge_lab_status,
             engine_call,
             setup_status,
             first_job_begin,

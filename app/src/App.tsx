@@ -1,3 +1,4 @@
+import { BridgeLab, desktopLab, useBridgeLab } from './BridgeLab';
 import { type ComponentProps, useCallback, useEffect, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import mark from './assets/orka-mark.svg';
@@ -65,7 +66,8 @@ function ComingButton({ label, reason }: { label: string; reason: string }) {
 
 export default function App() {
   const [page, setPageState] = useState<Page>('Clusters');
-  const [guided, setGuided] = useState(guidedFirstRun);
+  const lab = useBridgeLab();
+  const [guided, setGuided] = useState(() => !desktopLab && guidedFirstRun());
   const guidedLeft = useRef(false);
   const leaveGuided = useCallback(() => { guidedLeft.current = true; finishGuidedFirstRun(); setGuided(false); }, []);
   // Set up later, offered only where setup has stopped, ends guidance on the same page; focus stays on its heading.
@@ -415,7 +417,7 @@ export default function App() {
     Overview: welcome ? '' : overviewCounts,
     Designer: creatingAgent ? 'No agent open' : agentName ? `${agentName}, ${agentStatus}` : !exampleOpen ? exampleReadOnly ? 'Ready after setup' : 'No agent open'
       : exampleState === 'failed' ? 'Example unavailable' : exampleState === 'loaded' ? 'Agent file' : 'Opening example…',
-    Clusters: remote ? place.target ? `${place.target.context_name}, ${accessLost ? 'needs reconnecting' : 'connected'}`
+    Clusters: desktopLab ? lab.title : remote ? place.target ? `${place.target.context_name}, ${accessLost ? 'needs reconnecting' : 'connected'}`
       : place.pending ? `${place.pending.name}, ${place.pending.unreachable ? 'can’t reach' : place.pending.key ? 'needs reconnecting' : 'not connected'}` : 'Choose a cluster' : welcome ? 'Start here' : returningWorkspace ? view.line : view.tabLine,
   };
   const tabTone = exampleReadOnly ? 'not-started' : stale || (run?.sourceCurrent === false && !!run.report) ? 'stale' : run?.state === 'running' ? 'running' : run?.cancellation === 'unconfirmed' ? 'needs-you' : run?.report?.verdict === 'failed' ? 'failed' : run?.report?.verdict === 'passed' ? 'passed' : 'not-started';
@@ -558,8 +560,8 @@ export default function App() {
           </div>}
         </div>}
         <div hidden={page !== 'Clusters'}>
-          <Setup ref={localCluster} onView={setClustersView} place={place} accessLost={accessLost} onPlace={choosePlace} placeChoice={placeChoice} onLocalView={setLocalSetupView} onWorkspaceMode={setReturningWorkspace} onWorkspaceAction={observeWorkspaceAction} active={page === 'Clusters'} firstPass={firstPass} modelUnavailable={sample?.error === 'model'} firstCheck={firstCheck} firstTestResult={firstTestResult} initialAutomatic={initialAutomatic} onCheckFirstTest={checkFirstTest} onStarting={() => setSetupReadOnly(true)} onStatus={observeSetup} onModelState={observeModel} onWelcome={setWelcome} onLaunch={observeLaunch} guided={guided} onSetUpLater={guided ? setUpLater : undefined} onJobDone={guided ? continueToBridge : undefined} onJobKept={id => { if (guided) leaveGuided(); setAgentsRevision(value => value + 1); openDesigner(id); }} onJobResult={setJobResult}
-            onOpenExample={() => openDesigner(SAMPLE_DOCUMENT_ID)} onOpenAgent={() => openDesigner()} />
+          {desktopLab ? <BridgeLab {...lab} /> : <Setup ref={localCluster} onView={setClustersView} place={place} accessLost={accessLost} onPlace={choosePlace} placeChoice={placeChoice} onLocalView={setLocalSetupView} onWorkspaceMode={setReturningWorkspace} onWorkspaceAction={observeWorkspaceAction} active={page === 'Clusters'} firstPass={firstPass} modelUnavailable={sample?.error === 'model'} firstCheck={firstCheck} firstTestResult={firstTestResult} initialAutomatic={initialAutomatic} onCheckFirstTest={checkFirstTest} onStarting={() => setSetupReadOnly(true)} onStatus={observeSetup} onModelState={observeModel} onWelcome={setWelcome} onLaunch={observeLaunch} guided={guided} onSetUpLater={guided ? setUpLater : undefined} onJobDone={guided ? continueToBridge : undefined} onJobKept={id => { if (guided) leaveGuided(); setAgentsRevision(value => value + 1); openDesigner(id); }} onJobResult={setJobResult}
+            onOpenExample={() => openDesigner(SAMPLE_DOCUMENT_ID)} onOpenAgent={() => openDesigner()} />}
         </div>
         {/* Mounted while hidden, as the other pages are: a draft or a message on its way survives leaving Home. */}
         <Home active={page === 'Home'} revision={agentsRevision}
@@ -585,7 +587,7 @@ export default function App() {
         {page === 'Designer' && !exampleOpen && <p role="status">Opening your agent…</p>}
       </main>
       <footer className="status-bar">
-        <OrkaSwitcher title={remote ? placeName : hostDetail} place={place} accessLost={accessLost} computerLine={savedAgents ? `${localLine} · ${savedAgents} ${savedAgents === 1 ? 'saved agent' : 'saved agents'}` : localLine} computerTone={hostTone} onPlace={choosePlace} placeChoice={placeChoice}
+        {desktopLab ? <span className="status-lines">Bridge Lab · {lab.title}</span> : <OrkaSwitcher title={remote ? placeName : hostDetail} place={place} accessLost={accessLost} computerLine={savedAgents ? `${localLine} · ${savedAgents} ${savedAgents === 1 ? 'saved agent' : 'saved agents'}` : localLine} computerTone={hostTone} onPlace={choosePlace} placeChoice={placeChoice}
           onClusters={item => {
             // A remembered place can be selected for its saved history before Use confirms access.
             if (item) choosePlace({ kind: 'cluster', pending: { key: item.key, name: item.context } });
@@ -593,9 +595,9 @@ export default function App() {
           }} onManage={() => { setPage('Clusters'); localCluster.current?.showPlaces(); }}
           onQuit={customTitleBar() ? () => invoke('quit_bridge') : undefined}>
           <span className={`live-dot ${remote ? place.target ? accessLost ? 'needs-you' : 'ready' : 'wait' : hostTone}`} aria-hidden="true" /><span className="host-label">{placeName}</span>{remote && place.target && <span className="chip">In use</span>}<span className="sr-only">: {remote ? place.target ? accessLost ? 'Needs reconnecting' : 'Access confirmed' : 'Not connected' : hostDetail}</span>
-        </OrkaSwitcher>
-        <span className="status-lines">{footer.map((part, index) => <span key={index}>{index > 0 && <span aria-hidden="true"> · </span>}<span aria-live={index > 0 ? 'polite' : undefined}>{part}</span></span>)}
-</span>
+        </OrkaSwitcher>}
+        {!desktopLab && <span className="status-lines">{footer.map((part, index) => <span key={index}>{index > 0 && <span aria-hidden="true"> · </span>}<span aria-live={index > 0 ? 'polite' : undefined}>{part}</span></span>)}
+</span>}
         {checks && <span className="checks-status">{checks}</span>}
         <span className="sr-only" role="status" aria-atomic="true">{[
           page !== 'Clusters' || !localSetupView ? `Workspace: ${setupDetail === setupLine ? setupLine : `${setupLine} · ${setupDetail}`}` : undefined,
