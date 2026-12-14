@@ -338,6 +338,7 @@ impl Inventory {
         for entry in state.entries.values_mut() {
             if entry.access.as_ref().is_some_and(|a| !keep(a.binding())) {
                 entry.generation = generation;
+                entry.revoked = true;
                 entry.access = None;
                 entry.view.stale = true;
             }

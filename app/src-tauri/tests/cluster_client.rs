@@ -684,7 +684,7 @@ async fn overview_places_report_access_and_connection_for_send_polls() {
     let api = Arc::new(ApiFixture::default());
     let orka = Arc::new(OrkaFixture::default());
     let cfg = config(&api.start(), json!({"token":"static-fixture"}));
-    let (session, _) = reading_session(cfg, &orka);
+    let (session, fresh) = reading_session(cfg, &orka);
     let context = id_of(&session.contexts().await.unwrap()[0]);
     let target = id_of(&session.discover(&context).await.unwrap()[0]);
     assert_eq!(
@@ -712,6 +712,10 @@ async fn overview_places_report_access_and_connection_for_send_polls() {
     assert_eq!(offline[0]["access"], "disconnected");
     assert_eq!(offline[0]["connection"], connection);
     *orka.fail.lock().unwrap() = None;
+    assert_eq!(reply(session.overview().await)[0]["access"], "connected");
+    session.reload().await.unwrap();
+    assert_eq!(reply(session.places())["places"][0]["access"], "connected");
+    change_contexts(&fresh);
     session.reload().await.unwrap();
     let reloaded = reply(session.places());
     assert_eq!(reloaded["places"][0]["access"], "revoked");
@@ -2860,8 +2864,8 @@ fn listed_task(name: &str, created: &str, status: Value) -> Value {
 async fn connected_activity_session(
     api: &Arc<ApiFixture>,
     orka: &Arc<OrkaFixture>,
-) -> bridge_engine::clusters::commands::ClusterSession {
-    let (session, _) = reading_session(
+) -> (bridge_engine::clusters::commands::ClusterSession, Fresh) {
+    let (session, fresh) = reading_session(
         config(&api.start(), json!({"token":"static-fixture"})),
         orka,
     );
@@ -2872,14 +2876,14 @@ async fn connected_activity_session(
         "connected"
     );
     session.overview().await;
-    session
+    (session, fresh)
 }
 
 #[tokio::test]
 async fn activity_reads_every_task_page_and_shows_newest_first() {
     let api = Arc::new(ApiFixture::default());
     let orka = Arc::new(OrkaFixture::default());
-    let session = connected_activity_session(&api, &orka).await;
+    let (session, _) = connected_activity_session(&api, &orka).await;
     let bound = json!({"name":"reader","namespace":"agents","uid":"agent-uid"});
     *orka.task_pages.lock().unwrap() = vec![
         json!({"items":[
@@ -2932,7 +2936,7 @@ async fn activity_reads_every_task_page_and_shows_newest_first() {
 async fn activity_reports_partial_denied_unavailable_and_disconnected_places() {
     let api = Arc::new(ApiFixture::default());
     let orka = Arc::new(OrkaFixture::default());
-    let session = connected_activity_session(&api, &orka).await;
+    let (session, fresh) = connected_activity_session(&api, &orka).await;
     // Endless pages stop at the read limit, keep the newest entries and say the list is partial.
     let pages: Vec<_> = (0..12)
         .map(|page| {
@@ -3035,6 +3039,11 @@ async fn activity_reports_partial_denied_unavailable_and_disconnected_places() {
     let still = reply(bridge_engine::overview_activity::read(&session).await);
     assert_eq!(still["places"][0]["state"], "denied");
     *orka.fail_at.lock().unwrap() = None;
+    // An unchanged reload keeps the access, and with it the refusal.
+    session.reload().await.unwrap();
+    let kept = reply(bridge_engine::overview_activity::read(&session).await);
+    assert_eq!(kept["places"][0]["state"], "denied");
+    change_contexts(&fresh);
     session.reload().await.unwrap();
     let revoked = reply(bridge_engine::overview_activity::read(&session).await);
     assert_eq!(revoked["places"][0]["state"], "revoked");
@@ -3061,7 +3070,7 @@ async fn activity_reports_partial_denied_unavailable_and_disconnected_places() {
 async fn activity_tool_calls_follow_the_filtered_cursor_and_reject_other_streams() {
     let api = Arc::new(ApiFixture::default());
     let orka = Arc::new(OrkaFixture::default());
-    let session = connected_activity_session(&api, &orka).await;
+    let (session, _) = connected_activity_session(&api, &orka).await;
     let key = reply(session.places())["places"][0]["key"]
         .as_str()
         .unwrap()
