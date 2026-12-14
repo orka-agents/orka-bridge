@@ -44,27 +44,29 @@ def require(condition):
         raise RuntimeError('lab VM protocol error')
 
 
-def session(exe, root):
-    ident = str(uuid.uuid4())
+def setup(exe, root):
     with (root / 'state.raw').open('xb') as disk:
         disk.truncate(32 << 30)
-    config = dict(version=1, memoryBytes=6 << 30, installationPath=str(root),
-                  osDiskPath=str(root / 'os.raw'), stateDiskPath=str(root / 'state.raw'),
-                  machineId=list(subprocess.check_output([exe, '--machine-identifier'])),
-                  mac=[2, *os.urandom(5)], createEFI=True)
-    (root / 'config').write_text(json.dumps(config))
+    return dict(version=1, memoryBytes=6 << 30, installationPath=str(root),
+                osDiskPath=str(root / 'os.raw'), stateDiskPath=str(root / 'state.raw'),
+                machineId=list(subprocess.check_output([exe, '--machine-identifier'])),
+                mac=[2, *os.urandom(5)])
+
+
+def session(exe, root, ident, config, first):
+    (root / 'config').write_text(json.dumps(dict(config, createEFI=first)))
     supervisor, child_s = socket.socketpair()
     guest, child_g = socket.socketpair()
     with supervisor, guest, guest.makefile('rb') as reader:
         supervisor.settimeout(120)
         guest.settimeout(120)
-        with child_s, child_g, (root / 'config').open('rb') as cfg, (root / 'owner').open('xb+') as owner:
+        with child_s, child_g, (root / 'config').open('rb') as cfg, (root / 'owner').open('ab+') as owner:
             channels = dict(config=cfg, supervisor=child_s, guest=child_g, ownership=owner)
             flags = [x for name, f in channels.items() for x in ('--' + name + '-fd', str(f.fileno()))]
             started = time.monotonic()
             proc = subprocess.Popen([exe, *flags], pass_fds=[f.fileno() for f in channels.values()],
                                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        boot = dict(installationId=ident, generation=1, bootNonce=str(uuid.uuid4()), stateCreation='new',
+        boot = dict(installationId=ident, generation=1, bootNonce=str(uuid.uuid4()), stateCreation='new' if first else 'existing',
                     stateFsUuid=ident, stateBytes=32 << 30, hostUtc=int(time.time()))
 
         def receive(kind):
@@ -121,7 +123,13 @@ def main():
     parser.add_argument('service', type=Path)
     parser.add_argument('--worker', type=Path)
     parser.add_argument('--sha256', required=True)
+    parser.add_argument('--prebind', action='store_true', help='use prebound local storage and faster probe checks')
+    parser.add_argument('--restarts', type=int, choices=range(0, 11), default=0)
     args = parser.parse_args()
+    if args.prebind and not args.worker:
+        parser.error('--prebind requires --worker')
+    if args.restarts and not args.prebind:
+        parser.error('--restarts requires --prebind')
     os.umask(0o077)
     with tempfile.TemporaryDirectory(prefix='bridge-k3s-') as folder:
         root = Path(folder).resolve()
@@ -131,11 +139,17 @@ def main():
                 if path:
                     with checked(path, digest).open('rb') as src:
                         shutil.copyfileobj(src, stage)
+            if args.prebind:
+                stage.write(b'bridge-lab-prebind-v1'.ljust(512, b'\0'))
         started = time.monotonic()
         restore(args.base, root / 'os.raw', args.sha256)
         print('restore seconds', round(time.monotonic() - started, 3), flush=True)
-        elapsed = session(exe, root)
-        print('lab seconds', round(elapsed, 3), 'full' if args.worker else 'service-only')
+        config = setup(exe, root)
+        ident = str(uuid.uuid4())
+        mode = 'prebound' if args.prebind else 'full' if args.worker else 'service-only'
+        for trial in range(args.restarts + 1):
+            elapsed = session(exe, root, ident, config, trial == 0)
+            print('lab seconds', round(elapsed, 3), mode, 'restart' if trial else 'cold', flush=True)
 
 
 if __name__ == '__main__':

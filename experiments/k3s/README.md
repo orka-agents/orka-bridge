@@ -1,8 +1,8 @@
 # Bridge ARM64 cold-start experiment
 
-The experiment boots real single-node k3s and installs the Orka chart from the Bridge preview bundle. It has two endpoints for measurement. The service run proves Kubernetes and Orka can serve without any worker pack. The full run also imports and verifies the five remaining images. Both runs start with fresh state. The disposable VM shuts down after the measurement.
+The experiment boots real single-node k3s and installs the Orka chart from the Bridge preview bundle. It has two endpoints for measurement. The service run proves Kubernetes and Orka can serve without any worker pack. The full run also imports and verifies the five remaining images. Each invocation starts with fresh state. The disposable VM shuts down after every measurement. An optional mode measures clean restarts of the same installation.
 
-**Keep this out of release builds.** The guest deliberately leaves Bridge's bootstrap journal absent. The lab uses Helm directly with pinned offline values, bypassing the normal kmx installer and its target and ownership checks. It has no sign-in, credentials from the host, task execution, resume, upgrade or recovery path. The desktop readiness gate remains unchanged. The runner never selects an installed Bridge VM.
+**Keep this out of release builds.** The guest deliberately leaves Bridge's bootstrap journal absent. The lab uses Helm directly with pinned offline values, bypassing the normal kmx installer and its target and ownership checks. It has no sign-in, credentials from the host, task execution, production resume, upgrade or recovery path. The desktop readiness gate remains unchanged. The runner never selects an installed Bridge VM.
 
 ## Run on Apple silicon
 
@@ -16,6 +16,20 @@ python3.14 experiments/k3s/macos.py base.spz service.raw --worker worker.raw --s
 The runner copies the native helper sources into a temporary directory and adds a read-only third disk there. It compiles and signs that copy locally. The first timing covers compressed digest verification, sparse restore and disk sync. The second runs from native helper launch through the H1 guest service's successful completion. Compilation, staging the packs, acquisition and shutdown are outside those times. The VM uses four CPUs, 6 GiB of memory, a 16 GiB logical OS disk and an empty 32 GiB logical state disk. The lab uses a guest-local dummy interface for Kubernetes. The diagnostic guest never receives a host directory or model credential.
 
 The verified stage disk supplies the controller and publisher on the first pass. With both packs attached, the lab also imports and checks AI worker, general worker, session loader, Vekil and model launcher while the workloads start. The service check requires one Ready node, Kubernetes `/readyz`, bound Orka PVCs, successful CoreDNS and three Orka deployment rollouts and JSON status `ok` from Orka's proxied `/readyz`. Each included image must pass both archive hashing and exact CRI reference/config checks.
+
+## Prebind storage and measure a reboot
+
+Rebuild the unbooted base with the matching guest script first. Use the same service and worker files as the original full run.
+
+```sh
+python3.14 experiments/k3s/macos.py base.spz service.raw --worker worker.raw --sha256 "$BASE_SHA256" --prebind --restarts 3
+```
+
+`--prebind` enables a full cold run with two empty local volumes and claims created as soon as the Kubernetes API responds. The guest asks the persistent volume controller to reconcile once a second. It checks controller startup and readiness every second, preserving the startup time budget and health endpoint. The Helm post-renderer requires the pinned controller template and rejects an unexpected probe layout. These settings are specific to this single-node experiment. Check the extra steady-state work before considering this for a desktop release.
+
+The host appends one marker sector to the disposable staging disk. The packs stay unchanged. Omitting both flags runs the original cold mode. Each invocation starts with new disks, a new machine identity and new cluster state. The optional restart count (0–10) repeats a normal VM boot after each clean shutdown, reusing only that invocation's disks. Restarts require the guest to have finished the first full install. They check that Kubernetes reports the current kernel boot ID and that Ready pod container IDs are running in the local runtime, then verify storage, rollouts, service health and all seven images.
+
+Do not distribute the initialized disks. They contain a unique cluster's private state. A restart here measures a new boot of the same installation. There is no saved-memory snapshot, user workspace, model connection or production resume support. Only the unbooted base and verified packs are suitable inputs to another local trial.
 
 ## Prepare the lab artifacts
 
