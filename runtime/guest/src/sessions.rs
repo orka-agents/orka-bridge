@@ -64,17 +64,31 @@ pub(super) fn list_body(page: &Value) -> io::Result<Value> {
         Some(Value::String(s)) if valid_session_cursor(s) => json!(s),
         // Orka's cursor carries the page's last Session ID, so a long ID makes a cursor too long
         // to pass on. The rows are still good: they are returned, marked cut, with no next page.
-        Some(Value::String(s)) if s.len() > MAX_SESSION_CURSOR => {
+        // A cursor with characters Orka never sends fails the page at any length.
+        Some(Value::String(s)) if s.len() > MAX_SESSION_CURSOR && session_cursor_text(s) => {
             return Ok(json!({"items":out,"metadata":{"continue":null,"cut":true}}));
         }
         _ => return Err(failed()),
     };
     Ok(json!({"items":out,"metadata":{"continue":next}}))
 }
-/// One JSONL message reduced to role, bounded content, tool names and time; None when the
-/// line is not a JSON object.
-fn message(line: &str) -> Option<String> {
-    let value: Value = serde_json::from_str(line).ok()?;
+/// Whether any decoded string or key in `value` contains one of `secrets`.
+fn carries(value: &Value, secrets: &[String]) -> bool {
+    let has = |text: &str| {
+        secrets
+            .iter()
+            .any(|s| !s.is_empty() && text.contains(s.as_str()))
+    };
+    match value {
+        Value::String(s) => has(s),
+        Value::Array(items) => items.iter().any(|v| carries(v, secrets)),
+        Value::Object(map) => map.iter().any(|(k, v)| has(k) || carries(v, secrets)),
+        _ => false,
+    }
+}
+/// One decoded JSONL message reduced to role, bounded content, tool names and time; None when
+/// it is not a JSON object.
+fn message(value: &Value) -> Option<String> {
     let value = value.as_object()?;
     let mut kept = Map::new();
     if let Some(role) = value.get("role").and_then(short) {
@@ -116,7 +130,10 @@ fn message(line: &str) -> Option<String> {
     }
     serde_json::to_string(&Value::Object(kept)).ok()
 }
-pub(super) fn read_body(session: &Value, name: &str) -> io::Result<Value> {
+/// The latest transcript lines that fit a reply. Each line is decoded and checked whole against
+/// `secrets` before any of it is cut: a bearer across the text limit would otherwise survive as
+/// a prefix that no check of the cut reply matches.
+pub(super) fn read_body(session: &Value, name: &str, secrets: &[String]) -> io::Result<Value> {
     let namespace = session["namespace"].as_str().ok_or_else(failed)?;
     if session["name"].as_str() != Some(name) || namespace.len() > 253 {
         return Err(failed());
@@ -134,15 +151,24 @@ pub(super) fn read_body(session: &Value, name: &str) -> io::Result<Value> {
             cut = true;
             break;
         }
-        match message(line) {
+        let Ok(value) = serde_json::from_str::<Value>(line) else {
+            cut = true;
+            continue;
+        };
+        if carries(&value, secrets) {
+            return Err(failed());
+        }
+        match message(&value) {
             Some(kept) => lines.push(kept),
             None => cut = true,
         }
     }
     lines.reverse();
     // A line costs its escaped length; its two quotes stand in for the escaped newline.
+    // The host binds the transcript to the Session it listed by this creation time.
+    let created = short(&session["createdAt"]).map(str::to_owned);
     let mut total = serde_json::to_vec(
-        &json!({"name":name,"namespace":namespace,"transcript":"","transcriptCut":true}),
+        &json!({"name":name,"namespace":namespace,"createdAt":created,"transcript":"","transcriptCut":true}),
     )?
     .len();
     let sizes: Vec<usize> = lines
@@ -159,7 +185,11 @@ pub(super) fn read_body(session: &Value, name: &str) -> io::Result<Value> {
         lines.drain(..dropped);
         cut = true;
     }
-    Ok(json!({"name":name,"namespace":namespace,"transcript":lines.join("\n"),"transcriptCut":cut}))
+    let mut body = json!({"name":name,"namespace":namespace,"transcript":lines.join("\n"),"transcriptCut":cut});
+    if let Some(created) = created {
+        body["createdAt"] = json!(created);
+    }
+    Ok(body)
 }
 impl Orka {
     /// One page of Sessions after Orka's cursor, without transcripts.
@@ -179,7 +209,7 @@ impl Orka {
         if let Some(after) = after {
             query.push(("continue", after));
         }
-        self.session_get("sessions", &query, deadline, list_body)
+        self.session_get("sessions", &query, deadline, |v, _| list_body(v))
     }
     /// One Session's latest transcript lines.
     pub fn session_read(&mut self, name: &str) -> io::Result<EngineResult> {
@@ -187,16 +217,18 @@ impl Orka {
             return Err(failed());
         }
         let path = format!("sessions/{name}");
-        self.session_get(&path, &[], Instant::now() + REQUEST_BUDGET, |v| {
-            read_body(v, name)
+        self.session_get(&path, &[], Instant::now() + REQUEST_BUDGET, |v, secrets| {
+            read_body(v, name, secrets)
         })
     }
+    /// One GET whose 200 body is projected. `project` also gets the bearers the reply must not
+    /// echo, read after the request, so a bearer minted or renewed for it is among them.
     fn session_get(
         &mut self,
         path: &str,
         query: &[(&str, &str)],
         deadline: Instant,
-        project: impl FnOnce(&Value) -> io::Result<Value>,
+        project: impl FnOnce(&Value, &[String]) -> io::Result<Value>,
     ) -> io::Result<EngineResult> {
         let (status, raw) = self.send(
             reqwest::Method::GET,
@@ -208,7 +240,17 @@ impl Orka {
             deadline,
         )?;
         let body = if status == 200 {
-            project(&serde_json::from_slice(&raw).map_err(|_| failed())?)?
+            let secrets: Vec<String> = self
+                .token
+                .as_ref()
+                .map(|t| t.value.clone())
+                .into_iter()
+                .chain(self.previous_token.clone())
+                .collect();
+            project(
+                &serde_json::from_slice(&raw).map_err(|_| failed())?,
+                &secrets,
+            )?
         } else {
             Value::Null
         };
@@ -237,8 +279,13 @@ mod tests {
         let body = list_body(&page).unwrap();
         assert_eq!(body["items"][0]["name"], "kept");
         assert_eq!(body["metadata"], json!({"continue":null,"cut":true}));
-        // A cursor with characters Orka never sends still fails the page.
+        // A cursor with characters Orka never sends still fails the page, at any length.
         assert!(list_body(&json!({"items":[],"metadata":{"continue":"a b"}})).is_err());
+        let long_bad = format!(
+            "{} b",
+            "a".repeat(bridge_runtime_protocol::MAX_SESSION_CURSOR)
+        );
+        assert!(list_body(&json!({"items":[],"metadata":{"continue":long_bad}})).is_err());
     }
 
     #[test]
@@ -254,9 +301,8 @@ mod tests {
 
     #[test]
     fn content_bridge_does_not_show_marks_the_message_cut() {
-        let kept = |line: Value| -> Value {
-            serde_json::from_str(&message(&line.to_string()).unwrap()).unwrap()
-        };
+        let kept =
+            |line: Value| -> Value { serde_json::from_str(&message(&line).unwrap()).unwrap() };
         let parts = kept(json!({"role":"user","content":[{"type":"image"}]}));
         assert_eq!(parts["cut"], true);
         assert!(parts.get("content").is_none());

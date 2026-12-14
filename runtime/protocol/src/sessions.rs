@@ -33,8 +33,11 @@ pub fn valid_session_name(name: &str) -> bool {
 
 /// An opaque Orka list cursor: printable, URL-safe-ish ASCII, bounded.
 pub fn valid_session_cursor(cursor: &str) -> bool {
+    cursor.len() <= MAX_SESSION_CURSOR && session_cursor_text(cursor)
+}
+/// A non-empty cursor of only the characters `valid_session_cursor` allows, at any length.
+pub fn session_cursor_text(cursor: &str) -> bool {
     !cursor.is_empty()
-        && cursor.len() <= MAX_SESSION_CURSOR
         && cursor.bytes().all(|b| {
             b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'=' | b'+' | b'/' | b':')
         })

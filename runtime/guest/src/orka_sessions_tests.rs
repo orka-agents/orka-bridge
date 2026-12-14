@@ -11,7 +11,7 @@ fn ok(body: &Value) -> Option<Vec<u8>> {
 }
 fn session_with(transcript: Value) -> Value {
     json!({"name":OVERVIEW_SESSION,"namespace":"orka-system","sessionType":"chat",
-        "messageCount":3,"transcript":transcript,"inputTokens":9})
+        "messageCount":3,"transcript":transcript,"inputTokens":9,"createdAt":"2026-01-01T00:00:00Z"})
 }
 fn lines(values: &[Value]) -> Value {
     json!(values
@@ -218,6 +218,36 @@ fn session_bearer_echo_is_refused_raw_or_escaped() {
 }
 
 #[test]
+fn a_bearer_across_the_text_limit_is_refused_before_the_message_is_cut() {
+    let across = format!(
+        r#"{{"role":"user","content":"{}\u0073ynthetic-bearer-1"}}"#,
+        "a".repeat(SESSION_MESSAGE_TEXT - 10)
+    );
+    assert!(!across.contains("synthetic-bearer-1"));
+    let s = server(vec![ok(&session_with(json!(across)))]);
+    let (_dir, mut sessions) = sessions_kube(s.port);
+    assert!(sessions.session_read(OVERVIEW_SESSION).is_err());
+}
+
+#[test]
+fn a_renewed_bearer_echoed_across_the_text_limit_is_refused() {
+    let across = format!(
+        r#"{{"role":"user","content":"{}\u0073ynthetic-bearer-2"}}"#,
+        "a".repeat(SESSION_MESSAGE_TEXT - 10)
+    );
+    let s = server(vec![
+        ok(&session_with(lines(&[json!({"role":"user","content":"hi"})]))),
+        ok(&session_with(json!(across))),
+    ]);
+    let (_dir, mut sessions) = sessions_kube(s.port);
+    assert!(sessions.session_read(OVERVIEW_SESSION).is_ok());
+    // The next read renews the bearer, and the reply echoes the new one.
+    sessions.token.as_mut().unwrap().issued -= RENEW_AFTER;
+    assert!(sessions.session_read(OVERVIEW_SESSION).is_err());
+    assert_eq!(s.seen.lock().unwrap().len(), 2);
+}
+
+#[test]
 fn session_read_keeps_latest_bounded_messages_and_tool_names_only() {
     let mut messages: Vec<Value> = (0..SESSION_MESSAGES + 50)
         .map(|i| json!({"role":"user","content":format!("m{i}"),"ts":"2026-01-01T00:00:00Z","extra":"private"}))
@@ -240,7 +270,7 @@ fn session_read_keeps_latest_bounded_messages_and_tool_names_only() {
     let body = reply(result.clone()).body;
     assert_eq!(
         body.as_object().unwrap().keys().collect::<Vec<_>>(),
-        ["name", "namespace", "transcript", "transcriptCut"]
+        ["createdAt", "name", "namespace", "transcript", "transcriptCut"]
     );
     assert_eq!(body["name"], OVERVIEW_SESSION);
     assert_eq!(body["namespace"], "orka-system");
@@ -268,7 +298,7 @@ fn session_read_keeps_latest_bounded_messages_and_tool_names_only() {
     for _ in 0..2 {
         assert_eq!(
             reply(sessions.session_read(OVERVIEW_SESSION).unwrap()).body,
-            json!({"name":OVERVIEW_SESSION,"namespace":"orka-system","transcript":"","transcriptCut":false})
+            json!({"name":OVERVIEW_SESSION,"namespace":"orka-system","createdAt":"2026-01-01T00:00:00Z","transcript":"","transcriptCut":false})
         );
     }
     let seen = s.seen.lock().unwrap().clone();
