@@ -96,8 +96,8 @@ def resident_checks(supervisor, verify, count, delay):
 
 
 def session(exe, root, ident, config, first, saved=None, save_next=False, pipeline=None, resident=0, delay=5, hold=None,
-            progress=None):
-    resuming = saved is not None and not first
+            progress=None, restart=False):
+    resuming = saved is not None and not first and not restart
     (root / 'config').write_text(json.dumps(dict(config, createEFI=first)))
     supervisor, child_s = socket.socketpair()
     guest, child_g = socket.socketpair()
@@ -170,7 +170,7 @@ def session(exe, root, ident, config, first, saved=None, save_next=False, pipeli
             if progress and state == 'ready':
                 progress('verifying')
             if state == 'ready' and saved is not None:
-                if first:
+                if not resuming:
                     require(verify.recv(1) == b'V')
                 snapshot.check_live(verify)
                 verified = time.monotonic() - started

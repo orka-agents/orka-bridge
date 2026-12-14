@@ -56,7 +56,10 @@ def passed(record):
     checks = receipt.get('checks', [])
     if 'error' in receipt or 'first_s' not in record or len(checks) != 1 or not record.get('healthy_after'):
         return False
-    item = checks[0]
+    return verified_item(checks[0])
+
+
+def verified_item(item):
     try:
         uids = {uuid.UUID(item[key]) for key in ('task', 'job', 'pod')}
         return (len(uids) == 3 and item['task_owner_verified'] is True and item['job_owner_verified'] is True

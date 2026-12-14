@@ -1,5 +1,7 @@
 # Bridge startup measurements · 14 December 2026
 
+[Bridge Agent desktop results](../AGENT.md) cover the current persistent build, the local model and all six app launches. The measurements and build instructions below describe the earlier lab.
+
 [Newer 230 MB guest trials](../PROGRESS.md) compare worker contents, controller startup and staged delivery against the saved Task guest. The earlier measurements below retain their original scope.
 
 [Offline Orka Task results](../TASKS.md) cover six measured fresh boots, the transfer replay and the evidence for each Task. The original desktop and guest measurements below retain their earlier scope.

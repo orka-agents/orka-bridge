@@ -1,6 +1,6 @@
 {
-  "productName": "Bridge Lab",
-  "identifier": "ai.orka.bridge.k3slab",
+  "productName": "Bridge Agent",
+  "identifier": "ai.orka.bridge.k3sagent",
   "bundle": {
     "macOS": { "signingIdentity": "-" }
   }

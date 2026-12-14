@@ -1,5 +1,7 @@
 # Run the Bridge desktop experiment
 
+[Bridge Agent desktop results](AGENT.md) cover the current persistent build, the local model and all six app launches. The measurements and build instructions below describe the earlier lab.
+
 The macOS lab opens the real Tauri and React application with a dedicated app identifier, `ai.orka.bridge.k3slab`. Clusters starts a disposable local Kubernetes guest automatically. The window stays open after the live checks and offers **Check health**, **Test wake** and **Quit lab**. Testing wake pauses the isolated VM for one second. Quitting releases the connection and the launcher shuts down the VM and discards the trial. Reopening creates a new guest. No initialized cluster state is shared.
 
 This is an experimental integration with the Bridge window. The isolated Clusters page replaces the normal setup wizard and keeps the guest separate from the production workspace. Sign-in, task execution, the Bridge readiness journal, upgrades, crash recovery and the Windows backend remain unqualified. Other pages still use the regular workspace contracts. They cannot run jobs against this guest.

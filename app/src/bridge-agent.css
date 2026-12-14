@@ -1,0 +1,17 @@
+.bridge-agent .art-orca { width: clamp(70px, 10vh, 110px); }
+.bridge-agent h1 { font-size: clamp(28px, 4.5vh, 42px); }
+.bridge-agent .bridge-disclosure { max-width: 65ch; font: var(--type-caption); }
+.bridge-agent .bridge-answer {
+  display: grid;
+  gap: var(--space-2);
+  text-align: left;
+  width: 100%;
+  box-sizing: border-box;
+  padding: var(--space-3) var(--space-4);
+  background: var(--color-card);
+  border: var(--border-control) solid var(--color-border-strong);
+  border-radius: var(--radius-card);
+  overflow-wrap: anywhere;
+}
+.bridge-answer p { margin: 0; white-space: pre-wrap; }
+.bridge-agent select { max-width: 54%; color: var(--color-text); font: var(--type-body); background: var(--color-card); }

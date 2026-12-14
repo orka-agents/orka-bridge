@@ -18,11 +18,20 @@ mod bridge_lab;
 mod dashboard_window;
 
 #[tauri::command]
-fn bridge_lab_status(
+async fn bridge_lab_status(
     action: String,
+    prompt: Option<String>,
+    model: Option<String>,
     lab: tauri::State<'_, bridge_lab::Lab>,
 ) -> Result<bridge_lab::Status, ()> {
-    lab.lock().map_err(|_| ())?.request(&action)
+    if action == "connect" {
+        return bridge_lab::connect(lab.inner().clone()).await;
+    }
+    let mut state = lab.lock().map_err(|_| ())?;
+    if action == "run" {
+        return state.run(prompt.ok_or(())?, model.ok_or(())?);
+    }
+    state.request(&action)
 }
 include!("../app_commands.rs");
 
@@ -1335,9 +1344,13 @@ fn main() {
             }
             #[cfg(debug_assertions)]
             startup_marker("local VM configured");
-            let lab = app.config().identifier == "ai.orka.bridge.k3slab";
+            let lab = app.config().identifier == "ai.orka.bridge.k3sagent";
             if lab {
-                app.manage(bridge_lab::start(&app.path().resource_dir()?, origin));
+                app.manage(bridge_lab::start(
+                    &app.path().resource_dir()?,
+                    &app.path().app_local_data_dir()?,
+                    origin,
+                ));
             }
             app.manage(if vm.status() == LocalVmStatus::NotIntegrated {
                 EngineState::configured()

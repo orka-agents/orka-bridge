@@ -55,11 +55,11 @@ def stream_lifecycle(source, parts):
 
 
 class Disk:
-    def __init__(self, src, binary, root):
+    def __init__(self, src, binary, root, pin=PROOF):
         self.debugfs = binary.resolve()
         self.root = root
         self.raw = root / 'os.raw'
-        sparse.restore(src, self.raw, PROOF)
+        sparse.restore(src, self.raw, pin)
 
     def edit(self, request):
         return subprocess.run([self.debugfs, '-w', '-R', request, 'os.raw'], check=True,

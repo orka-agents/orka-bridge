@@ -28,7 +28,7 @@ pub const PREFERRED_MODELS: [&str; 5] = [
 /// different Copilot API host (an enterprise one); the relay still asks this host, so
 /// the preflight asks it too and never follows or calls another.
 pub const MODELS_URL: &str = "https://api.githubcopilot.com/models";
-const HEADERS: [(&str, &str); 5] = [
+pub const HEADERS: [(&str, &str); 5] = [
     ("copilot-integration-id", "copilot-developer-cli"),
     ("editor-version", "vscode/1.95.0"),
     ("editor-plugin-version", "copilot-chat/0.26.7"),

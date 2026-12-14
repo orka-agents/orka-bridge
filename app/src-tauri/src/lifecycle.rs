@@ -103,8 +103,15 @@ pub fn stop(app: &tauri::AppHandle) {
         .state::<bridge_engine::clusters::commands::ClusterSession>()
         .inner()
         .clone();
+    let guest = app
+        .try_state::<crate::bridge_lab::Lab>()
+        .map(|s| s.inner().clone());
     let handle = app.clone();
     tauri::async_runtime::spawn(async move {
+        if let Some(guest) = guest {
+            let _ =
+                tauri::async_runtime::spawn_blocking(move || crate::bridge_lab::stop(&guest)).await;
+        }
         shutdown.finish(&clusters, &send, &vm).await;
         shutdown.exit_unless_native(|clean| handle.exit(if clean { 0 } else { 1 }));
     });
