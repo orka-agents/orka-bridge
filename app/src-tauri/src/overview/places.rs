@@ -60,6 +60,10 @@ pub struct Place {
     /// The Orka installation, apart from the context that reaches it: two places with the same
     /// one are the same Orka through two contexts. Opaque; never a capability.
     pub installation: String,
+    /// `connected`, `denied`, `revoked` or `disconnected`, as Activity would see it.
+    pub access: &'static str,
+    /// The place's connection revision, as Activity reports it.
+    pub connection: Option<u64>,
     #[serde(skip)]
     identity: Identity,
 }
@@ -78,6 +82,8 @@ impl Place {
             checked_at,
             agents: Vec::new(),
             installation: identity.installation(),
+            access: "disconnected",
+            connection: None,
             identity,
         }
     }
@@ -126,6 +132,34 @@ struct Entry {
     /// Which confirmed connection `access` came from; a re-Use gets a new one.
     connection: Option<u64>,
 }
+impl Entry {
+    /// A place whose access can no longer authenticate is stale until it is reconnected.
+    fn stale(&self) -> bool {
+        self.view.stale || self.access.as_ref().is_some_and(|a| a.lost())
+    }
+    fn lost(&self) -> Option<Lost> {
+        match &self.access {
+            None if self.revoked => Some(Lost::Revoked),
+            None => Some(Lost::Disconnected),
+            Some(_) if self.stale() && self.denied => Some(Lost::Denied),
+            Some(_) if self.stale() => Some(Lost::Disconnected),
+            Some(_) => None,
+        }
+    }
+    /// The view with its access state, so a Send poll also reports lost access and new connections.
+    fn current(&self) -> Place {
+        let mut view = self.view.clone();
+        view.stale = self.stale();
+        view.access = match self.lost() {
+            None => "connected",
+            Some(Lost::Denied) => "denied",
+            Some(Lost::Revoked) => "revoked",
+            Some(Lost::Disconnected) => "disconnected",
+        };
+        view.connection = self.connection;
+        view
+    }
+}
 /// Why Activity has no live access to a place.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum Lost {
@@ -135,14 +169,6 @@ pub(crate) enum Lost {
     Revoked,
     /// Not read successfully in this session, or the last read failed.
     Disconnected,
-}
-impl Entry {
-    /// A place whose access can no longer authenticate is stale until it is reconnected.
-    fn current(&self) -> Place {
-        let mut view = self.view.clone();
-        view.stale |= self.access.as_ref().is_some_and(|a| a.lost());
-        view
-    }
 }
 #[derive(Default)]
 struct State {
@@ -245,12 +271,9 @@ impl Inventory {
         let Some(entry) = state.entries.get(key) else {
             return (None, Err(Lost::Disconnected));
         };
-        let access = match &entry.access {
-            None if entry.revoked => Err(Lost::Revoked),
-            None => Err(Lost::Disconnected),
-            Some(_) if entry.view.stale && entry.denied => Err(Lost::Denied),
-            Some(_) if entry.view.stale => Err(Lost::Disconnected),
-            Some(access) => Ok(access.clone()),
+        let access = match (entry.lost(), &entry.access) {
+            (None, Some(access)) => Ok(access.clone()),
+            (lost, _) => Err(lost.unwrap_or(Lost::Disconnected)),
         };
         (entry.connection, access)
     }
