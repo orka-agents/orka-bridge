@@ -61,7 +61,7 @@ Designer opens with an example agent and four sections:
 - **Tools:** Choose from Orka's built-in tools or Tool resources available on the target cluster. Tool resources let
   you define custom tools, such as HTTP endpoints.
 - **Tests:** Run real tasks on your local Orka, with pass/fail results, tool calls, execution time, and token usage.
-- **Chat:** Interact with the same agent in a live session.
+- **Try a task:** Give the same agent one task on your local Orka and see the tools it used and what it answered.
 
 Each agent is defined in a Markdown file, stored either in a Git repository Bridge creates or in one you already have.
 
@@ -92,7 +92,8 @@ The proposed namespace and access model for team clusters is described in
   own images plus the kind node image are about 800 MB compressed, before the VM's operating system.
 - **Models:** Bridge uses your existing GitHub Copilot sign-in through a model gateway inside the VM. This route has
   been verified on a kind cluster: a native Orka agent fetched a real web page through Copilot with no API key and no
-  model download. You can also provide an API key for OpenAI, Anthropic, or Azure OpenAI.
+  model download. Copilot is the only model route that works today. OpenAI and Anthropic API keys, and Azure
+  OpenAI ([#171](https://github.com/orka-agents/orka-bridge/issues/171)), come later.
 
 Two projects influenced the approach: [Hermes Agent](https://github.com/NousResearch/hermes-agent), for getting from
 installation to a working agent without a terminal, and [Try Omarchy](https://github.com/omacom/try-omarchy), for

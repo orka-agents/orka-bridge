@@ -15,6 +15,19 @@ pub struct VmClient {
     nonce: Uuid,
     next: u64,
     run_cleanup: bool,
+    navigator_chat: bool,
+    model_keys: bool,
+}
+/// Guest builds whose serving channel accepts an API key: the key credential profile and the
+/// key route. A guest without them reads such a request as an invalid frame and stops serving
+/// its channel for the rest of its boot, so the host never sends one to it. Its serving hello
+/// does not say, so the installed image's guest build does. The image pin update adds a build
+/// here once its guest handles keys; none of the pinned images does yet.
+const MODEL_KEY_GUESTS: &[&str] = &[];
+// The runtime crates' harnesses compile this file without the callers that read the guest build.
+#[allow(dead_code)]
+pub(crate) fn model_key_guest(build: &str) -> bool {
+    MODEL_KEY_GUESTS.contains(&build)
 }
 fn invalid() -> io::Error {
     io::Error::from(io::ErrorKind::InvalidData)
@@ -38,6 +51,8 @@ impl VmClient {
             nonce,
             next: 3,
             run_cleanup: false,
+            navigator_chat: false,
+            model_keys: false,
         })
     }
     /// Capabilities come from the validated serving hello, never a probe that
@@ -50,7 +65,32 @@ impl VmClient {
         validate_hello(hello, Stage::Serve, nonce).map_err(|_| invalid())?;
         let mut client = Self::established(channel, nonce)?;
         client.run_cleanup = hello.run_cleanup;
+        client.navigator_chat = hello.navigator_chat;
         Ok(client)
+    }
+    /// Whether this guest's serving hello advertised the Navigator's Chat family. Never sent
+    /// otherwise: a guest without it stops serving on the first such request.
+    pub fn navigator_chat(&self) -> bool {
+        self.navigator_chat
+    }
+    /// From the installed image's guest build, never a probe that could poison the channel.
+    #[allow(dead_code)]
+    pub(crate) fn with_guest_build(mut self, build: &str) -> Self {
+        self.model_keys = model_key_guest(build);
+        self
+    }
+    /// Whether this guest accepts an API key. Never sent otherwise.
+    pub fn model_keys(&self) -> bool {
+        self.model_keys
+    }
+    #[cfg(test)]
+    #[allow(dead_code)]
+    pub(crate) fn allow_model_keys(&mut self) {
+        self.model_keys = true;
+    }
+    /// The serving channel is gone; nothing more can be sent until the workspace restarts.
+    pub fn closed(&self) -> bool {
+        self.channel.is_none()
     }
     pub fn cleanup_run_agent(&mut self, uid: &str) -> io::Result<CleanupRunReply> {
         if !self.run_cleanup {
@@ -162,6 +202,7 @@ impl VmClient {
             connection: connection.id,
         })?;
         if state.credential.generation != Some(connection.generation)
+            || state.credential.profile != connection.selection.credential_profile()
             || state.connection.as_ref().is_some_and(|c| c != connection)
         {
             self.channel = None;
@@ -259,13 +300,18 @@ impl VmClient {
     }
     /// File-only primitive; caller must observe gateway Disconnect before clearing.
     pub fn clear_credential_file(&mut self, expected: Uuid) -> io::Result<CredentialState> {
-        if self.credential_status()?.generation != Some(expected) {
+        let before = self.credential_status()?;
+        if before.generation != Some(expected) {
             return Err(invalid());
         }
         let state = self.credential_call(RequestBody::CredentialClear {
             expected_generation: expected,
         })?;
-        if state.installed || state.generation.is_none() || state.generation == Some(expected) {
+        if state.profile != before.profile
+            || state.installed
+            || state.generation.is_none()
+            || state.generation == Some(expected)
+        {
             self.channel = None;
             return Err(invalid());
         }
@@ -384,6 +430,10 @@ impl VmClient {
     pub fn chat_request(&mut self, request: ChatRequest) -> io::Result<OrkaReply> {
         if request.validate().is_err() || self.channel.is_none() {
             return Err(invalid());
+        }
+        // An older guest rejects the whole frame and stops serving this channel.
+        if request.navigator() && !self.navigator_chat {
+            return Err(io::ErrorKind::Unsupported.into());
         }
         let operation = Uuid::new_v4();
         match self.call(RequestBody::Execute {

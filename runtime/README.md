@@ -159,11 +159,14 @@ translated into a kmx command.
 
 Chat creates generated `bridge-chat-agent-<32 lowercase hex>` Agents and
 `bridge-chat-task-<32 lowercase hex>` native AI Tasks in `orka-system`, with
-`bridge-chat-<32 lowercase hex>` conversation references. It reads those named
-Agents, Tasks, Task results/events and Sessions. Only generated Chat Tasks may be
-deleted; lists, arbitrary paths/URLs and Agent/Session deletion are unavailable.
-Task references must name Chat resources; an Agent reference's optional namespace
-must be `orka-system`. Other Agent/Task configuration remains the native caller's
+`bridge-chat-<32 lowercase hex>` conversation references. The Navigator on Home
+uses a second family with the same shape: `bridge-nav-agent-`, `bridge-nav-task-`
+and `bridge-nav-` names. It reads those named Agents, Tasks, Task results/events
+and Sessions. Only generated Tasks of either family may be deleted; lists,
+arbitrary paths/URLs and Agent/Session deletion are unavailable. A Task must
+reference the Agent and Session of its own family, so a Navigator Task can never
+name a Try a task Agent or Session, or the reverse; an Agent reference's optional
+namespace must be `orka-system`. Other Agent/Task configuration remains the native caller's
 responsibility, as with Run.
 
 The lazy guest-owned `bridge-native-chat` identity has separate credentials and
@@ -231,8 +234,12 @@ deleted to make startup work. The original socket is cleaned on normal exit.
 Serial loss ends this session; do not restart serve within the same host lease.
 A silent root local client can delay serial handling until its bounded frame
 read expires. The later adapter must not hold an idle connection.
-Graceful shutdown requests fixed systemd poweroff; its reply is not proof of
-hypervisor completion. The host must still observe its exact backend stopping.
+Graceful shutdown acknowledges the accepted request before requesting fixed
+systemd poweroff, which stops the endpoint. A failed acknowledgement still
+requests poweroff. If the request fails after a serial reply, serve ends; a
+local peer's failure is only logged. The reply is not proof that
+poweroff started or completed. The host must still observe its exact backend
+stopping.
 
 The image must supply fixed helpers `/sbin/blkid`, `/sbin/blockdev`,
 `/sbin/mkfs.ext4`, `/bin/mount`, `/usr/bin/findmnt` in initramfs with their

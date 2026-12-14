@@ -1,10 +1,13 @@
+pub(crate) mod bearer;
 pub mod catalog;
+pub mod chat;
 mod client;
 mod credentials;
 #[cfg(test)]
 mod tests;
 pub use credentials::{Credential, ResolvedCreator};
 pub mod commands;
+pub mod dashboard;
 mod destination;
 mod forward;
 pub(crate) use destination::valid_identity;
@@ -111,21 +114,28 @@ pub enum Check {
     Permissions,
     OrkaIdentity,
     OrkaConnection,
+    OrkaPodSelection,
+    OrkaPeerValidation,
+    OrkaPortForward,
     Agents,
     Providers,
+    Tools,
 }
-/// Unknown covers timeouts and malformed, oversized or unclassifiable replies.
+/// Unknown covers malformed, oversized or unclassifiable replies, including unclassified timeouts.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum CheckResult {
     Unknown,
     ConnectionFailed,
+    TimedOut,
     AuthenticationRejected,
     PermissionDenied,
     UnsupportedCredential,
     Incompatible,
     IdentityRejected,
     NoProviders,
+    NotFound,
+    NotReady,
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
 pub struct ClusterFailure {
@@ -150,6 +160,14 @@ impl Check {
     }
     pub(crate) fn unknown(self) -> AccessOutcome {
         self.fail(CheckResult::Unknown)
+    }
+    pub(crate) fn timed_out(self) -> AccessOutcome {
+        match self {
+            Self::OrkaPodSelection | Self::OrkaPeerValidation | Self::OrkaPortForward => {
+                self.fail(CheckResult::TimedOut)
+            }
+            _ => self.unknown(),
+        }
     }
 }
 impl ClusterFailure {
@@ -203,14 +221,22 @@ impl OrkaResource {
     pub(crate) fn check(self) -> Check {
         match self {
             Self::WhoAmI => Check::OrkaIdentity,
-            // Tools are read only by Send, whose callers keep the broad category.
-            Self::Agents | Self::AgentInventory | Self::Tools => Check::Agents,
+            Self::Agents | Self::AgentInventory => Check::Agents,
+            Self::Tools => Check::Tools,
             Self::Providers => Check::Providers,
         }
     }
 }
+pub type OpenReadFuture<'a> =
+    Pin<Box<dyn Future<Output = Result<Option<Box<dyn OrkaRead>>, AccessOutcome>> + Send + 'a>>;
+
 /// Native GET-only seam. The implementation owns the selected pod stream, not an arbitrary URL.
 pub trait OrkaRead: Send + Sync {
+    /// Optionally pin the reads of one Use confirmation to a single validated stream.
+    fn open_for_use<'a>(&'a self, _: &'a kube::Client, _: &'a TargetBinding) -> OpenReadFuture<'a> {
+        Box::pin(async { Ok(None) })
+    }
+
     fn get<'a>(
         &'a self,
         creator: &'a kube::Client,
