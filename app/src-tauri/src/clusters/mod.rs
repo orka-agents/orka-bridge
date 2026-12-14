@@ -1,10 +1,13 @@
+pub(crate) mod bearer;
 pub mod catalog;
+pub mod chat;
 mod client;
 mod credentials;
 #[cfg(test)]
 mod tests;
 pub use credentials::{Credential, ResolvedCreator};
 pub mod commands;
+pub mod dashboard;
 mod destination;
 mod forward;
 pub(crate) use destination::valid_identity;
@@ -111,21 +114,28 @@ pub enum Check {
     Permissions,
     OrkaIdentity,
     OrkaConnection,
+    OrkaPodSelection,
+    OrkaPeerValidation,
+    OrkaPortForward,
     Agents,
     Providers,
+    Tools,
 }
-/// Unknown covers timeouts and malformed, oversized or unclassifiable replies.
+/// Unknown covers malformed, oversized or unclassifiable replies, including unclassified timeouts.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum CheckResult {
     Unknown,
     ConnectionFailed,
+    TimedOut,
     AuthenticationRejected,
     PermissionDenied,
     UnsupportedCredential,
     Incompatible,
     IdentityRejected,
     NoProviders,
+    NotFound,
+    NotReady,
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
 pub struct ClusterFailure {
@@ -150,6 +160,14 @@ impl Check {
     }
     pub(crate) fn unknown(self) -> AccessOutcome {
         self.fail(CheckResult::Unknown)
+    }
+    pub(crate) fn timed_out(self) -> AccessOutcome {
+        match self {
+            Self::OrkaPodSelection | Self::OrkaPeerValidation | Self::OrkaPortForward => {
+                self.fail(CheckResult::TimedOut)
+            }
+            _ => self.unknown(),
+        }
     }
 }
 impl ClusterFailure {
@@ -203,29 +221,37 @@ pub enum OrkaResource {
     /// Overview Sessions: one bounded page of the Session list, newest first.
     Sessions,
 }
-/// One named object read by Overview Sessions.
+/// One named object read by Overview.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum OrkaItem {
     /// A Session with its transcript.
     Session,
-    /// A Task, read only to name the Agent of a Session's running Task.
+    /// A Task: to name the Agent of a Session's running Task, or to confirm which Task a
+    /// reused name belongs to.
     Task,
 }
 impl OrkaResource {
     pub(crate) fn check(self) -> Check {
         match self {
             Self::WhoAmI => Check::OrkaIdentity,
-            // Tools are read only by Send, whose callers keep the broad category. Activity
-            // and Sessions report only whether a place could be read, so they share the label.
-            Self::Agents | Self::AgentInventory | Self::Tools | Self::Tasks | Self::Sessions => {
-                Check::Agents
-            }
+            // Activity and Sessions report only whether a place could be read, so they share
+            // the Agents label.
+            Self::Agents | Self::AgentInventory | Self::Tasks | Self::Sessions => Check::Agents,
+            Self::Tools => Check::Tools,
             Self::Providers => Check::Providers,
         }
     }
 }
+pub type OpenReadFuture<'a> =
+    Pin<Box<dyn Future<Output = Result<Option<Box<dyn OrkaRead>>, AccessOutcome>> + Send + 'a>>;
+
 /// Native GET-only seam. The implementation owns the selected pod stream, not an arbitrary URL.
 pub trait OrkaRead: Send + Sync {
+    /// Optionally pin the reads of one Use confirmation to a single validated stream.
+    fn open_for_use<'a>(&'a self, _: &'a kube::Client, _: &'a TargetBinding) -> OpenReadFuture<'a> {
+        Box::pin(async { Ok(None) })
+    }
+
     fn get<'a>(
         &'a self,
         creator: &'a kube::Client,
@@ -248,8 +274,8 @@ pub trait OrkaRead: Send + Sync {
     ) -> Pin<Box<dyn Future<Output = Result<Value, AccessOutcome>> + Send + 'a>> {
         Box::pin(async { Err(AccessOutcome::Unavailable) })
     }
-    /// One named Session or Task, for Overview Sessions. Readers without an item route
-    /// report it unavailable.
+    /// One named object, as Orka has it now. Readers without an item route report it
+    /// unavailable.
     #[allow(clippy::too_many_arguments)]
     fn item<'a>(
         &'a self,

@@ -7,7 +7,8 @@
 #[path = "sessions_local_tests.rs"]
 mod tests;
 use super::{
-    newest, session, transcript, Listed, PlaceSessions, SessionList, Transcript, MAX_SESSIONS,
+    created, newest, session, transcript, Listed, PlaceSessions, SessionList, Transcript,
+    MAX_SESSIONS,
 };
 use crate::runtime::types::RuntimeError;
 use bridge_runtime_protocol::{
@@ -175,8 +176,15 @@ pub fn recheck(vm: &impl LocalSessions, view: &mut PlaceSessions) {
         view.connection = now;
     }
 }
-/// One Session's latest messages on this computer.
-pub async fn read_transcript(vm: &impl LocalSessions, name: &str) -> Transcript {
+/// One Session's latest messages on this computer, for the row listed on boot `listed_on` as
+/// created at `created_at`. An answer from another boot is not shown, and a Session now created
+/// at another time is `replaced`.
+pub async fn read_transcript(
+    vm: &impl LocalSessions,
+    name: &str,
+    created_at: u64,
+    listed_on: Option<u64>,
+) -> Transcript {
     let mut view = Transcript {
         state: "unavailable",
         messages: Vec::new(),
@@ -189,9 +197,12 @@ pub async fn read_transcript(vm: &impl LocalSessions, name: &str) -> Transcript 
         .await
         .unwrap_or(Err((None, "unavailable")))
     {
-        // A restart while the answer was on its way: the old boot's messages are not shown.
-        Ok((answered, _)) if vm.last_boot().map(connection) != Some(answered) => {}
+        // A restart while the answer was on its way, or a row listed on another boot: that
+        // boot's messages are not shown.
+        Ok((answered, _))
+            if vm.last_boot().map(connection) != Some(answered) || listed_on != Some(answered) => {}
         Ok((_, body)) => match transcript(&body, ORKA_NAMESPACE, name) {
+            Ok(_) if created(&body) != Some(created_at) => view.state = "replaced",
             Ok(read) => {
                 view.state = if read.complete { "complete" } else { "partial" };
                 view.messages = read.messages;

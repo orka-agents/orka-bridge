@@ -57,6 +57,13 @@ pub struct Place {
     pub observed_at: Option<u64>,
     pub checked_at: Option<u64>,
     pub agents: Vec<RemoteAgent>,
+    /// The Orka installation, apart from the context that reaches it: two places with the same
+    /// one are the same Orka through two contexts. Opaque; never a capability.
+    pub installation: String,
+    /// `connected`, `denied`, `revoked` or `disconnected`, as Activity and Sessions would see it.
+    pub access: &'static str,
+    /// The place's connection revision, as Activity and Sessions report it.
+    pub connection: Option<u64>,
     #[serde(skip)]
     identity: Identity,
 }
@@ -74,6 +81,9 @@ impl Place {
             observed_at: None,
             checked_at,
             agents: Vec::new(),
+            installation: identity.installation(),
+            access: "disconnected",
+            connection: None,
             identity,
         }
     }
@@ -119,8 +129,40 @@ struct Entry {
     denied: bool,
     /// Reload or re-Use removed access this session had.
     revoked: bool,
-    /// Which confirmed connection `access` came from; a re-Use gets a new one.
+    /// Which confirmed connection `access` came from; a re-Use gets a new one, and so does a
+    /// refused inventory read.
     connection: Option<u64>,
+}
+impl Entry {
+    /// A place whose access can no longer authenticate is stale until it is reconnected.
+    fn stale(&self) -> bool {
+        self.view.stale || self.access.as_ref().is_some_and(|a| a.lost())
+    }
+    fn lost(&self) -> Option<Lost> {
+        match &self.access {
+            None if self.revoked => Some(Lost::Revoked),
+            None => Some(Lost::Disconnected),
+            // An access that can no longer authenticate is gone, not merely unreachable: only a
+            // new Use brings it back.
+            Some(access) if access.lost() => Some(Lost::Revoked),
+            Some(_) if self.stale() && self.denied => Some(Lost::Denied),
+            Some(_) if self.stale() => Some(Lost::Disconnected),
+            Some(_) => None,
+        }
+    }
+    /// The view with its access state, so a Send poll also reports lost access and new connections.
+    fn current(&self) -> Place {
+        let mut view = self.view.clone();
+        view.stale = self.stale();
+        view.access = match self.lost() {
+            None => "connected",
+            Some(Lost::Denied) => "denied",
+            Some(Lost::Revoked) => "revoked",
+            Some(Lost::Disconnected) => "disconnected",
+        };
+        view.connection = self.connection;
+        view
+    }
 }
 /// Why Activity has no live access to a place.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -210,17 +252,20 @@ impl Inventory {
             .unwrap()
             .entries
             .get(key)
-            .map(|e| e.view.clone())
+            .map(Entry::current)
     }
     /// Retained access is selectable only after a successful current-session observation.
     pub(crate) fn connected_access(&self, key: &str) -> Option<Arc<RemoteAccess>> {
         let state = self.state.lock().unwrap();
         let entry = state.entries.get(key)?;
-        (!entry.view.stale).then(|| entry.access.clone()).flatten()
+        (!entry.view.stale)
+            .then(|| entry.access.clone())
+            .flatten()
+            .filter(|access| !access.lost())
     }
     /// Activity's access to a place, or why it has none, with the place's connection revision,
-    /// read under one lock. The revision changes only when a new connection is confirmed for
-    /// the place, so a place whose access was replaced, revoked or refused since no longer
+    /// read under one lock. The revision changes when a new connection is confirmed for the
+    /// place or an inventory read is refused, so a place whose access was replaced, revoked or refused since no longer
     /// returns the same access and revision.
     pub(crate) fn activity_connection(
         &self,
@@ -230,12 +275,9 @@ impl Inventory {
         let Some(entry) = state.entries.get(key) else {
             return (None, Err(Lost::Disconnected));
         };
-        let access = match &entry.access {
-            None if entry.revoked => Err(Lost::Revoked),
-            None => Err(Lost::Disconnected),
-            Some(_) if entry.view.stale && entry.denied => Err(Lost::Denied),
-            Some(_) if entry.view.stale => Err(Lost::Disconnected),
-            Some(access) => Ok(access.clone()),
+        let access = match (entry.lost(), &entry.access) {
+            (None, Some(access)) => Ok(access.clone()),
+            (lost, _) => Err(lost.unwrap_or(Lost::Disconnected)),
         };
         (entry.connection, access)
     }
@@ -284,13 +326,35 @@ impl Inventory {
             }
         }
     }
+    /// The binding of every place that holds retained access.
+    pub(crate) fn access_bindings(&self) -> Vec<TargetBinding> {
+        let state = self.state.lock().unwrap();
+        state
+            .entries
+            .values()
+            .filter_map(|entry| entry.access.as_ref().map(|a| a.binding().clone()))
+            .collect()
+    }
+    /// Drops the retained access of every place whose binding `keep` rejects.
+    pub(crate) fn retain_access(&self, keep: impl Fn(&TargetBinding) -> bool) {
+        let mut state = self.state.lock().unwrap();
+        let generation = state.next_generation();
+        for entry in state.entries.values_mut() {
+            if entry.access.as_ref().is_some_and(|a| !keep(a.binding())) {
+                entry.generation = generation;
+                entry.revoked = true;
+                entry.access = None;
+                entry.view.stale = true;
+            }
+        }
+    }
     pub(crate) fn snapshot(&self) -> Vec<Place> {
         self.state
             .lock()
             .unwrap()
             .entries
             .values()
-            .map(|e| e.view.clone())
+            .map(Entry::current)
             .collect()
     }
     pub(crate) async fn refresh(&self) -> Vec<Place> {
@@ -326,13 +390,23 @@ impl Inventory {
     async fn refresh_entry(&self, key: &str, generation: u64, access: Arc<RemoteAccess>) {
         let result = access.inventory().await;
         let mut state = self.state.lock().unwrap();
+        let refused = matches!(result, Err(ClusterError::Denied));
+        let starts_revision = refused
+            && state.entries.get(key).is_some_and(|entry| {
+                entry.generation == generation && !entry.denied && entry.connection.is_some()
+            });
+        let revision = starts_revision.then(|| state.next_generation());
         if let Some(entry) = state.entries.get_mut(key) {
             // Reload/re-Use while a read was in flight revokes that response.
             if entry.generation == generation {
                 entry.view.stale = result.is_err();
+                // A new refusal starts a new connection revision, so Activity and Sessions read
+                // before it can't show their rows again once the place is readable again.
+                if revision.is_some() {
+                    entry.connection = revision;
+                }
                 // A refusal stands until a read succeeds; a later network error does not clear it.
-                entry.denied = matches!(result, Err(ClusterError::Denied))
-                    || (entry.denied && result.is_err());
+                entry.denied = refused || (entry.denied && result.is_err());
                 if let Ok(agents) = result {
                     entry.view.agents = agents;
                     entry.view.observed_at = Some(crate::overview::now());

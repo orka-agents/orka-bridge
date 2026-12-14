@@ -106,26 +106,30 @@ fn newest_sorts_by_update_then_name_and_marks_overflow_partial() {
 
 #[test]
 fn active_task_requires_the_same_task_and_reports_a_finished_one_as_ended() {
-    let mut task = json!({"metadata":{"name":"run-1","namespace":"agents"},"spec":{"agentRef":{"name":"reader"}},"status":{"phase":"Running"}});
+    let mut task = json!({"metadata":{"name":"run-1","namespace":"agents"},"spec":{"agentRef":{"name":"reader"},"sessionRef":{"name":"s"}},"status":{"phase":"Running"}});
     assert_eq!(
-        active_task(&task, "agents", "run-1"),
+        active_task(&task, "agents", "run-1", "s"),
         Some(ActiveTask::Running(Some("reader".into())))
     );
-    assert_eq!(active_task(&task, "agents", "run-2"), None);
-    assert_eq!(active_task(&task, "other", "run-1"), None);
+    assert_eq!(active_task(&task, "agents", "run-2", "s"), None);
+    assert_eq!(active_task(&task, "other", "run-1", "s"), None);
+    // The Task must refer to this Session.
+    assert_eq!(active_task(&task, "agents", "run-1", "t"), None);
     for phase in ["Succeeded", "Failed", "Cancelled"] {
         task["status"]["phase"] = json!(phase);
         assert_eq!(
-            active_task(&task, "agents", "run-1"),
+            active_task(&task, "agents", "run-1", "s"),
             Some(ActiveTask::Ended)
         );
     }
     task["status"] = Value::Null;
-    task["spec"] = json!({});
+    task["spec"] = json!({"sessionRef":{"name":"s"}});
     assert_eq!(
-        active_task(&task, "agents", "run-1"),
+        active_task(&task, "agents", "run-1", "s"),
         Some(ActiveTask::Running(None))
     );
+    task["spec"] = json!({});
+    assert_eq!(active_task(&task, "agents", "run-1", "s"), None);
 }
 
 #[test]
@@ -184,6 +188,17 @@ fn transcript_keeps_roles_text_tools_and_the_latest_messages() {
         (read.messages[1].text.as_str(), read.messages[1].cut),
         ("", false)
     );
+
+    // Each message keeps at most `MESSAGE_TOOLS` tool names.
+    let calls: Vec<_> = (0..MESSAGE_TOOLS + 8)
+        .map(|i| json!({"name":format!("tool-{i}")}))
+        .collect();
+    let line = json!({"role":"assistant","toolCalls":calls}).to_string();
+    let reply = json!({"name":"s","namespace":"agents","transcript":line});
+    let read = transcript(&reply, "agents", "s").unwrap();
+    assert_eq!(read.messages[0].tools.len(), MESSAGE_TOOLS);
+    assert_eq!(read.messages[0].tools[0], "tool-0");
+    assert!(read.messages[0].cut);
 
     // An empty Session has no transcript text.
     let empty = json!({"name":"s","namespace":"agents","transcript":""});

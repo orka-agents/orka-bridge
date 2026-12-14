@@ -46,6 +46,7 @@ impl LocalSessions for Fake {
 }
 const BOOT: Uuid = Uuid::from_u128(0x0102_0304_0506_0708_0000_0000_0000_0001);
 const SHOWN_BOOT: u64 = 0x0102_0304_0506_0708 >> 11;
+const CREATED_MS: u64 = 1767225600000;
 fn ok(body: Value) -> Answer {
     Ok((BOOT, Ok(OrkaReply { status: 200, body })))
 }
@@ -87,7 +88,13 @@ async fn a_vm_image_without_sessions_reads_is_outdated() {
     let view = read(&Fake::new(vec![refused()])).await;
     assert_eq!((view.state, view.entries.len()), ("outdated", 0));
     assert_eq!(view.connection, Some(SHOWN_BOOT));
-    let shown = read_transcript(&Fake::new(vec![refused()]), "a").await;
+    let shown = read_transcript(
+        &Fake::new(vec![refused()]),
+        "a",
+        CREATED_MS,
+        Some(SHOWN_BOOT),
+    )
+    .await;
     assert_eq!(shown.state, "outdated");
 }
 
@@ -143,7 +150,12 @@ async fn a_busy_or_stopped_workspace_is_not_retried_and_keeps_the_last_boot() {
         (view.state, view.connection),
         ("disconnected", Some(SHOWN_BOOT))
     );
-    assert_eq!(read_transcript(&stopped, "a").await.state, "disconnected");
+    assert_eq!(
+        read_transcript(&stopped, "a", CREATED_MS, Some(SHOWN_BOOT))
+            .await
+            .state,
+        "disconnected"
+    );
     assert!(stopped.actions().is_empty());
     // Before any answer there is no boot to keep.
     let view = read(&Fake::new(vec![Err(RuntimeError::Busy)])).await;
@@ -204,10 +216,10 @@ async fn a_projected_transcript_keeps_the_guest_cut_marks() {
             "ts":"2026-01-01T00:00:00Z"})
         .to_string()
     };
-    let body = json!({"name":"a","namespace":ORKA_NAMESPACE,
+    let body = json!({"name":"a","namespace":ORKA_NAMESPACE,"createdAt":"2026-01-01T00:00:00Z",
         "transcript":format!("{}\n{}", line("short", false), line("long", true)),"transcriptCut":true});
     let vm = Fake::new(vec![ok(body)]);
-    let shown = read_transcript(&vm, "a").await;
+    let shown = read_transcript(&vm, "a", CREATED_MS, Some(SHOWN_BOOT)).await;
     assert_eq!(shown.state, "partial");
     let cuts: Vec<_> = shown.messages.iter().map(|m| m.cut).collect();
     assert_eq!(cuts, [false, true]);
@@ -219,9 +231,14 @@ async fn a_projected_transcript_keeps_the_guest_cut_marks() {
     // Another Session's reply is not shown.
     let wrong = json!({"name":"b","namespace":ORKA_NAMESPACE,"transcript":""});
     assert_eq!(
-        read_transcript(&Fake::new(vec![ok(wrong)]), "a")
-            .await
-            .state,
+        read_transcript(
+            &Fake::new(vec![ok(wrong)]),
+            "a",
+            CREATED_MS,
+            Some(SHOWN_BOOT)
+        )
+        .await
+        .state,
         "unavailable"
     );
 }
@@ -229,7 +246,12 @@ async fn a_projected_transcript_keeps_the_guest_cut_marks() {
 #[tokio::test]
 async fn an_invalid_name_is_never_sent_to_the_vm() {
     let vm = Fake::new(vec![]);
-    assert_eq!(read_transcript(&vm, "../x").await.state, "unavailable");
+    assert_eq!(
+        read_transcript(&vm, "../x", CREATED_MS, Some(SHOWN_BOOT))
+            .await
+            .state,
+        "unavailable"
+    );
     assert!(vm.actions().is_empty());
 }
 
@@ -278,7 +300,7 @@ async fn a_page_cut_for_a_long_cursor_lists_its_rows_as_partial() {
 
 #[tokio::test]
 async fn a_transcript_answered_by_a_boot_a_restart_replaced_is_not_shown() {
-    let body = json!({"name":"a","namespace":ORKA_NAMESPACE,
+    let body = json!({"name":"a","namespace":ORKA_NAMESPACE,"createdAt":"2026-01-01T00:00:00Z",
         "transcript":"{\"role\":\"user\",\"content\":\"old\"}","transcriptCut":false});
     for (restart, state, shown) in [
         (None, "complete", 1),
@@ -289,11 +311,32 @@ async fn a_transcript_answered_by_a_boot_a_restart_replaced_is_not_shown() {
             restart,
             ..Fake::new(vec![ok(body.clone())])
         };
-        let view = read_transcript(&vm, "a").await;
+        let view = read_transcript(&vm, "a", CREATED_MS, Some(SHOWN_BOOT)).await;
         assert_eq!(
             (view.state, view.messages.len()),
             (state, shown),
             "{restart:?}"
         );
+    }
+}
+
+#[tokio::test]
+async fn a_transcript_for_a_row_from_another_boot_or_session_is_not_shown() {
+    let body = |created: &str| {
+        json!({"name":"a","namespace":ORKA_NAMESPACE,"createdAt":created,
+            "transcript":"{\"role\":\"user\",\"content\":\"hi\"}","transcriptCut":false})
+    };
+    // The row was listed on another boot.
+    let vm = Fake::new(vec![ok(body("2026-01-01T00:00:00Z"))]);
+    let view = read_transcript(&vm, "a", CREATED_MS, Some(SHOWN_BOOT + 1)).await;
+    assert_eq!((view.state, view.messages.len()), ("unavailable", 0));
+    // The Session under the name was created at another time, or the guest gave no time.
+    for reply in [
+        body("2026-01-02T00:00:00Z"),
+        json!({"name":"a","namespace":ORKA_NAMESPACE,"transcript":"","transcriptCut":false}),
+    ] {
+        let vm = Fake::new(vec![ok(reply)]);
+        let view = read_transcript(&vm, "a", CREATED_MS, Some(SHOWN_BOOT)).await;
+        assert_eq!((view.state, view.messages.len()), ("replaced", 0));
     }
 }

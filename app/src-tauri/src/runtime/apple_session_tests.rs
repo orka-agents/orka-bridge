@@ -260,6 +260,7 @@ fn early_send_failure_after_boot_request_is_not_restored_to_new() {
         guest_nonce: Uuid::new_v4(),
         run_cleanup: false,
         sessions: false,
+        navigator_chat: false,
         accepted_boot_nonce: None,
     };
     let request = worker.boot_request(&hello, 1).unwrap();

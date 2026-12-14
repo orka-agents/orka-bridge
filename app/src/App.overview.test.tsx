@@ -264,7 +264,7 @@ test.each(['loading', 'error'] as const)('a Send completion survives a real docu
 
 test('opening another cluster resets an old management subview before returning to Clusters', async () => {
   let selectedKey = 'one'; const second = { ...target, id: '00000000-0000-4000-8000-000000000004', context_name: 'team-two' };
-  ipc(args => { selectedKey = (args as { key: string }).key; return { target: selectedKey === 'one' ? target : second, providers: [provider] }; }, command => command === 'cluster_places' ? { places: inventory, selectedKey, persistenceState: 'complete' } : command === 'setup_status' ? { selected: 'localVm', localVm: 'ready', model: 'locked' } : undefined);
+  ipc(args => { selectedKey = (args as { key: string }).key; return { target: selectedKey === 'one' ? target : second, providers: [provider] }; }, command => command === 'cluster_places' ? { places: inventory, selectedKey, persistenceState: 'complete', accessLost: false } : command === 'setup_status' ? { selected: 'localVm', localVm: 'ready', model: 'locked' } : undefined);
   const user = userEvent.setup(); render(<App />); await user.click(screen.getByRole('button', { name: 'Overview' })); await expand();
   await user.click(screen.getByRole('button', { name: 'Run tests reader on team-one' })); await screen.findByRole('heading', { name: 'reader', level: 1 });
   await user.click(screen.getByRole('button', { name: 'Clusters' })); await user.click(await within(await screen.findByRole('region', { name: 'team-one' })).findByRole('button', { name: 'Manage' }));
@@ -284,6 +284,23 @@ test('leaving Overview invalidates a delayed cluster selection reply', async () 
   await user.click(screen.getByRole('button', { name: 'Overview' })); await expand(); await user.click(screen.getByRole('button', { name: 'Run tests reader on team-one' })); await waitFor(() => expect(finish).toBeTypeOf('function'));
   await user.click(screen.getByRole('button', { name: 'Clusters' })); await act(async () => finish({ target, providers: [provider] }));
   expect(screen.queryByRole('heading', { name: 'reader', level: 1 })).toBeNull(); expect(document.querySelector('.host-chip')?.textContent).not.toContain('team-one'); expect(actions()).toEqual([]);
+});
+
+test('opening a cluster\'s agent after a switcher choice started wins, even when the switcher replies first', async () => {
+  const second = { ...target, id: '00000000-0000-4000-8000-000000000004', context_name: 'team-two' };
+  const replies: Record<string, (value: unknown) => void> = {};
+  ipc(args => new Promise(resolve => { replies[(args as { key: string }).key] = resolve; }),
+    command => command === 'cluster_places' ? { places: inventory, selectedKey: 'two', persistenceState: 'complete', accessLost: false } : undefined);
+  const user = userEvent.setup(); render(<App />);
+  const chip = () => document.querySelector<HTMLButtonElement>('.host-chip')!;
+  await user.click(screen.getByRole('button', { name: 'Overview' })); await expand();
+  await user.click(chip()); await user.click(await screen.findByRole('menuitemradio', { name: 'team-two' }));
+  await user.click(screen.getByRole('button', { name: 'Run tests reader on team-one' }));
+  await waitFor(() => expect(Object.keys(replies)).toEqual(['two', 'one']));
+  await act(async () => { replies.two({ target: second, providers: [provider] }); await new Promise(resolve => setTimeout(resolve, 0)); });
+  await act(async () => { replies.one({ target, providers: [provider] }); await new Promise(resolve => setTimeout(resolve, 0)); });
+  await screen.findByRole('heading', { name: 'reader', level: 1 });
+  expect(chip().textContent).toContain('team-one'); expect(actions()).toEqual([]);
 });
 
 test('a newer cluster card wins over an older selection reply', async () => {

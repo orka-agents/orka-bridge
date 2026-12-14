@@ -189,6 +189,7 @@ impl LocalFactory for DestinationFactory {
                     accepted_boot_nonce: None,
                     run_cleanup: false,
                     sessions: false,
+                    navigator_chat: false,
                 },
                 1,
             )?;

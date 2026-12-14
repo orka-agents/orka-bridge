@@ -31,6 +31,8 @@ impl Session {
                 accepted_boot_nonce: saved.as_ref().map(|b| b.boot_nonce),
                 run_cleanup: stage == Stage::Serve,
                 sessions: stage == Stage::Serve,
+                // This guest serves the Navigator's Chat family; an early one serves no Chat at all.
+                navigator_chat: stage == Stage::Serve,
             },
             saved,
             bytes: Vec::new(),
@@ -138,15 +140,9 @@ pub fn handle(
                 ),
             }
         }
-        RequestBody::Shutdown {} => match system.shutdown() {
-            Ok(()) => (ResultBody::Ready {}, true),
-            Err(_) => (
-                ResultBody::Error {
-                    code: ErrorCode::Unavailable,
-                },
-                false,
-            ),
-        },
+        // Acceptance only: the caller acknowledges before requesting poweroff,
+        // because poweroff stops this endpoint and can drop a later reply.
+        RequestBody::Shutdown {} => (ResultBody::Ready {}, true),
         _ => (
             ResultBody::Error {
                 code: ErrorCode::Unavailable,

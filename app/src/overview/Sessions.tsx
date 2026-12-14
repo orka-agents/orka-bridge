@@ -3,21 +3,22 @@ import { Button } from '../components/Button';
 import { Disclosure } from '../components/Disclosure';
 import { RelativeTime } from '../components/RelativeTime';
 import type { Places } from './api';
-import { placeLabels } from './model';
+import { placeLabels, settle, withAccess } from './model';
 import { LOCAL, merge, type PlaceSessions, readSessions, readTranscript, roleLabel, type Row, type Sessions, type Transcript } from './sessions-api';
 
 /** An expanded conversation, read again whenever its place is read again. A new connection remounts it (see the row key). */
-function TranscriptView({ placeKey, name, revision }: { placeKey: string; name: string; revision: number | null }) {
+function TranscriptView({ placeKey, name, createdAt, connection, revision }: { placeKey: string; name: string; createdAt: number; connection: number | null; revision: number | null }) {
   const [transcript, setTranscript] = useState<Transcript>();
   useEffect(() => {
     let cancelled = false;
-    void readTranscript(placeKey, name).then(value => { if (!cancelled) setTranscript(value); });
+    void readTranscript(placeKey, name, createdAt, connection).then(value => { if (!cancelled) setTranscript(value); });
     return () => { cancelled = true; };
-  }, [placeKey, name, revision]);
+  }, [placeKey, name, createdAt, connection, revision]);
   if (!transcript) return <p className="overview-activity-meta" role="status">Reading the conversation…</p>;
   if (transcript.state === 'denied') return <p className="overview-activity-meta" role="status">This account can't read this conversation.</p>;
   if (transcript.state === 'outdated') return <p className="overview-activity-meta" role="status">Reading conversations on this computer needs a newer version of Bridge.</p>;
   if (transcript.state === 'revoked') return <p className="overview-activity-meta" role="status">Connect to this cluster again to read the conversation.</p>;
+  if (transcript.state === 'replaced') return <p className="overview-activity-meta" role="status">This conversation was removed, or its name now belongs to a newer one, so its messages aren't shown.</p>;
   if (transcript.state !== 'complete' && transcript.state !== 'partial') return <p className="overview-activity-meta" role="status">Bridge couldn't read this conversation.</p>;
   // A partial read with nothing readable is not an empty conversation.
   if (!transcript.messages.length) return <p className="overview-activity-meta" role={transcript.state === 'partial' ? 'status' : undefined}>{transcript.state === 'partial' ? "Bridge couldn't read this conversation's messages." : 'No messages yet.'}</p>;
@@ -47,7 +48,7 @@ function Entry({ row, place }: { row: Row; place: string }) {
       <span className="overview-time"><RelativeTime value={row.updatedAt} /></span>
       <Disclosure label="Conversation" open={open} onOpenChange={setOpen} controls={id}>{null}</Disclosure>
     </div>
-    {open && <div id={id} className="overview-activity-details"><TranscriptView placeKey={row.placeKey} name={row.name} revision={row.readAt} /></div>}
+    {open && <div id={id} className="overview-activity-details"><TranscriptView placeKey={row.placeKey} name={row.name} createdAt={row.createdAt} connection={row.connection} revision={row.readAt} /></div>}
   </li>;
 }
 
@@ -97,8 +98,12 @@ export function SessionList({ active, places, revision, workspace, onCheck }: { 
     if (!active) queued.current = false;
   }, [active, places, revision, workspace, start]);
   useEffect(() => () => { request.current++; queued.current = false; readFor.current = undefined; }, []);
+  // A refusal, revocation or new connection from any places read stands until this section's own read succeeds.
+  useEffect(() => {
+    if (places) setSessions(previous => { if (!previous) return previous; const next = settle(previous.places, places.places, { unsupported: 0 }); return next === previous.places ? previous : { ...previous, places: next }; });
+  }, [places]);
   const labels = placeLabels(places?.places ?? []).set(LOCAL, 'this computer');
-  const read = (sessions?.places ?? []).filter(p => labels.has(p.key));
+  const read = withAccess(sessions?.places ?? [], places?.places ?? [], { unsupported: 0 }).filter(p => labels.has(p.key));
   // A place counts once it has been connected: a failed read keeps its connection and isn't asked to connect.
   const connected = read.filter(p => p.state !== 'disconnected' || p.entries.length || p.connection !== null);
   const rows = merge(connected).slice(0, 50);
@@ -130,6 +135,6 @@ export function SessionList({ active, places, revision, workspace, onCheck }: { 
     {!sessions ? places && !failed && <p className="overview-note" role="status">Reading conversations…</p>
       : !connected.length ? <p className="overview-note">Conversations appear here once the workspace is ready on this computer or a cluster is connected.</p>
       : !rows.length ? settled && <p className="overview-note">No conversations yet.</p>
-      : <ol className="overview-activity-list">{rows.map(row => <Entry key={`${row.placeKey}/${row.connection ?? ''}/${row.name}`} row={row} place={labels.get(row.placeKey)!} />)}</ol>}
+      : <ol className="overview-activity-list">{rows.map(row => <Entry key={`${row.placeKey}/${row.connection ?? ''}/${row.name}/${row.createdAt}`} row={row} place={labels.get(row.placeKey)!} />)}</ol>}
   </section>;
 }

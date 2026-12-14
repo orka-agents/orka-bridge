@@ -150,6 +150,7 @@ fn only_a_serving_hello_offers_sessions_and_an_older_hello_omits_it() {
         accepted_boot_nonce: (stage == Stage::Serve).then_some(nonce),
         run_cleanup: false,
         sessions,
+        navigator_chat: false,
     };
     assert!(validate_hello(&hello(Stage::Serve, true), Stage::Serve, nonce).is_ok());
     assert_eq!(

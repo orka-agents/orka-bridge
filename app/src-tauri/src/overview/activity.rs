@@ -9,7 +9,8 @@ use crate::clusters::{commands::ClusterSession, ClusterError, RemoteAccess};
 use crate::overview_places::Lost;
 use serde::Serialize;
 use serde_json::Value;
-use std::{future::Future, sync::Arc};
+use std::{future::Future, pin::Pin, sync::Arc, task::Poll, time::Duration};
+use tokio::time::Instant;
 
 /// Entries shown per place, newest first.
 pub const SHOWN: usize = 50;
@@ -18,6 +19,10 @@ pub const MAX_TASKS: usize = 200;
 /// Tool calls kept per Task before the list is reported as partial.
 pub const MAX_TOOL_CALLS: usize = 200;
 const MESSAGE: usize = 512;
+/// How many places one Activity read asks at once.
+pub(crate) const PLACES_AT_ONCE: usize = 4;
+/// How long one Activity read may take in all; a place not read by then is unavailable.
+pub(crate) const READ_LIMIT: Duration = Duration::from_secs(45);
 /// Bridge names the Tasks its own Send tests create with this prefix.
 const BRIDGE_TASK: &str = "bridge-task-";
 
@@ -86,10 +91,12 @@ pub struct ToolCall {
     pub failed: bool,
     pub at: u64,
 }
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
 pub struct ToolCalls {
     pub calls: Vec<ToolCall>,
     pub complete: bool,
+    /// The Task's name belonged to another Task before or after the read.
+    pub replaced: bool,
 }
 fn text(value: &Value, max: usize) -> Option<String> {
     value
@@ -97,7 +104,7 @@ fn text(value: &Value, max: usize) -> Option<String> {
         .filter(|s| !s.is_empty() && s.len() <= max)
         .map(str::to_owned)
 }
-fn millis(value: &Value) -> Option<u64> {
+pub(crate) fn millis(value: &Value) -> Option<u64> {
     let stamp: k8s_openapi::jiff::Timestamp = value.as_str()?.parse().ok()?;
     u64::try_from(stamp.as_millisecond()).ok()
 }
@@ -161,13 +168,17 @@ pub(crate) struct ToolPage {
     /// An event without a tool name or time was left out, so the list is not complete.
     pub dropped: bool,
 }
-/// Tool-call events from one filtered page.
+/// Tool-call events from one filtered page. Orka keys a Task's events by its name, so events
+/// recorded before `since`, the Task's creation, belong to an earlier Task of that name and are
+/// left out. Kubernetes records creation to the second, so only an earlier Task's events from
+/// that same second could still pass.
 pub(crate) fn tool_page(
     page: &Value,
     namespace: &str,
     task: &str,
     after: u64,
     page_size: usize,
+    since: u64,
 ) -> Result<ToolPage, ClusterError> {
     let bad = ClusterError::Unavailable;
     let latest = page["latestSeq"].as_u64().ok_or(bad)?;
@@ -204,6 +215,7 @@ pub(crate) fn tool_page(
             _ => continue,
         };
         match (text(&event["toolName"], 256), millis(&event["createdAt"])) {
+            (_, Some(at)) if at < since => {}
             (Some(tool), Some(at)) => calls.push(ToolCall { tool, failed, at }),
             _ => dropped = true,
         }
@@ -263,16 +275,17 @@ fn lost(lost: Lost) -> &'static str {
         Lost::Disconnected => "disconnected",
     }
 }
-/// Why a result read on connection `read_on` no longer stands, if it doesn't: the place has a
-/// new connection, or its access was refused or revoked since.
+/// Why a result read on connection `read_on` no longer stands, if it doesn't: the place's
+/// access was refused or revoked since, or it has a new connection revision. A place that is
+/// readable again on a new revision reports the read as unavailable, to be read again.
 pub(crate) fn superseded(
     session: &ClusterSession,
     key: &str,
     read_on: Option<u64>,
 ) -> Option<&'static str> {
     match session.activity_connection(key) {
-        (now, _) if now != read_on => Some("revoked"),
         (_, Err(why @ (Lost::Denied | Lost::Revoked))) => Some(lost(why)),
+        (now, _) if now != read_on => Some("unavailable"),
         _ => None,
     }
 }
@@ -297,8 +310,8 @@ where
     }
 }
 /// Runs `read` with the place's current access. The result stands only if the place still has
-/// the same connection afterwards and was not refused or revoked meanwhile; otherwise the
-/// error says which (`revoked` for a new connection).
+/// the same connection revision afterwards and was not refused or revoked meanwhile; otherwise
+/// the error says which (`unavailable` for a new revision, to be read again).
 pub(crate) async fn with_access<'a, T, F>(
     session: &'a ClusterSession,
     key: &str,
@@ -309,40 +322,97 @@ where
 {
     read_on(session, key, read).await.1
 }
-pub async fn read(session: &ClusterSession) -> Activity {
-    let mut places = Vec::new();
-    for place in session.places().places {
-        let mut view = PlaceActivity {
-            key: place.key.clone(),
-            state: "disconnected",
-            observed_at: None,
-            entries: Vec::new(),
-            connection: None,
-        };
-        let (connection, read) =
-            read_on(
-                session,
-                &place.key,
-                |access| async move { access.tasks().await },
-            )
-            .await;
-        view.connection = connection;
-        match read {
-            Ok(tasks) => {
-                view.state = if tasks.complete {
-                    "complete"
-                } else {
-                    "partial"
-                };
-                view.observed_at = Some(crate::overview::now());
-                view.entries = tasks.entries;
+/// Runs `futures` with at most `limit` pending at once, in order. Each output is `None` when its
+/// future had not finished, or not started, by `deadline`.
+pub(crate) async fn within<F: Future>(
+    limit: usize,
+    deadline: Instant,
+    futures: Vec<F>,
+) -> Vec<Option<F::Output>> {
+    let mut done: Vec<Option<F::Output>> = futures.iter().map(|_| None).collect();
+    let mut queue = futures.into_iter().enumerate();
+    let mut running: Vec<(usize, Pin<Box<F>>)> = Vec::new();
+    let all = std::future::poll_fn(|cx| loop {
+        while running.len() < limit.max(1) {
+            match queue.next() {
+                Some((i, future)) => running.push((i, Box::pin(future))),
+                None => break,
             }
-            Err(state) => view.state = state,
         }
-        places.push(view);
+        let before = running.len();
+        running.retain_mut(|(i, future)| match future.as_mut().poll(cx) {
+            Poll::Ready(output) => {
+                done[*i] = Some(output);
+                false
+            }
+            Poll::Pending => true,
+        });
+        if running.is_empty() {
+            return Poll::Ready(());
+        }
+        if running.len() == before {
+            return Poll::Pending;
+        }
+    });
+    let _ = tokio::time::timeout_at(deadline, all).await;
+    done
+}
+async fn place(session: &ClusterSession, key: String) -> PlaceActivity {
+    let mut view = PlaceActivity {
+        key,
+        state: "disconnected",
+        observed_at: None,
+        entries: Vec::new(),
+        connection: None,
+    };
+    let (connection, read) = read_on(
+        session,
+        &view.key,
+        |access| async move { access.tasks().await },
+    )
+    .await;
+    view.connection = connection;
+    match read {
+        Ok(tasks) => {
+            view.state = if tasks.complete {
+                "complete"
+            } else {
+                "partial"
+            };
+            view.observed_at = Some(crate::overview::now());
+            view.entries = tasks.entries;
+        }
+        Err(state) => view.state = state,
     }
-    // Places are read one after another, so recheck each before answering: one reloaded,
-    // reconnected or refused while a later place was read must not report its old runs.
+    view
+}
+pub async fn read(session: &ClusterSession) -> Activity {
+    let deadline = Instant::now() + READ_LIMIT;
+    let keys: Vec<String> = session
+        .places()
+        .places
+        .into_iter()
+        .map(|place| place.key)
+        .collect();
+    let reads = keys.iter().map(|key| place(session, key.clone())).collect();
+    let read = within(PLACES_AT_ONCE, deadline, reads).await;
+    // A place not read within the whole read's limit is unavailable, so one slow cluster cannot
+    // hold back the others' runs.
+    let mut places: Vec<PlaceActivity> = keys
+        .into_iter()
+        .zip(read)
+        .map(|(key, view)| {
+            view.unwrap_or_else(|| PlaceActivity {
+                connection: session.activity_connection(&key).0,
+                key,
+                state: "unavailable",
+                observed_at: None,
+                entries: Vec::new(),
+            })
+        })
+        .collect();
+    // Places finish at different times, so recheck each before answering: one reloaded,
+    // reconnected or refused while another place was read must not report its old runs.
     for view in &mut places {
         if let Some(state) = superseded(session, &view.key, view.connection) {
             view.state = state;
@@ -356,25 +426,33 @@ pub async fn read(session: &ClusterSession) -> Activity {
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TaskToolCalls {
-    /// `complete`, `partial`, `denied`, `unavailable`, `revoked` or `disconnected`.
+    /// `complete`, `partial`, `denied`, `unavailable`, `revoked`, `disconnected`, or `replaced`
+    /// (the run's Task was removed or its name now belongs to another Task, so its tool calls
+    /// are not shown).
     pub state: &'static str,
     pub calls: Vec<ToolCall>,
 }
-pub async fn tool_calls(session: &ClusterSession, key: &str, task: &str) -> TaskToolCalls {
+pub async fn tool_calls(
+    session: &ClusterSession,
+    key: &str,
+    task: &str,
+    uid: &str,
+) -> TaskToolCalls {
     let mut view = TaskToolCalls {
         state: "disconnected",
         calls: Vec::new(),
     };
-    if !valid_task(task) {
+    if !valid_task(task) || uid.is_empty() || uid.len() > 128 {
         view.state = "unavailable";
         return view;
     }
-    let task = task.to_owned();
+    let (task, uid) = (task.to_owned(), uid.to_owned());
     match with_access(session, key, |access| async move {
-        access.tool_calls(&task).await
+        access.tool_calls(&task, &uid).await
     })
     .await
     {
+        Ok(calls) if calls.replaced => view.state = "replaced",
         Ok(calls) => {
             view.state = if calls.complete {
                 "complete"

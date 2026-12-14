@@ -8,10 +8,13 @@ pub mod local;
 #[path = "sessions_tests.rs"]
 mod tests;
 use crate::clusters::{commands::ClusterSession, ClusterError, OrkaItem, RemoteAccess};
-use crate::overview_activity::{read_on, superseded, valid_task, with_access};
+use crate::overview_activity::{
+    read_on, superseded, valid_task, within, PLACES_AT_ONCE, READ_LIMIT,
+};
 use serde::Serialize;
 use serde_json::Value;
-use std::sync::Arc;
+use std::{collections::VecDeque, sync::Arc};
+use tokio::time::Instant;
 
 /// Sessions shown per place, newest first.
 pub const SHOWN: usize = 50;
@@ -25,6 +28,8 @@ const AGENT_READS_LIMIT: std::time::Duration = std::time::Duration::from_secs(10
 pub const MAX_MESSAGES: usize = 200;
 /// Characters of each message's text kept.
 pub const MESSAGE_TEXT: usize = 16 * 1024;
+/// Tool names kept for each message.
+pub const MESSAGE_TOOLS: usize = 32;
 const GATEWAY: &str = "gateway";
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -69,6 +74,10 @@ fn millis(value: &Value) -> Option<u64> {
     let stamp: k8s_openapi::jiff::Timestamp = value.as_str()?.parse().ok()?;
     u64::try_from(stamp.as_millisecond()).ok()
 }
+/// When a listed or read Session was created, in milliseconds.
+pub(crate) fn created(value: &Value) -> Option<u64> {
+    millis(&value["createdAt"])
+}
 /// A Session name Bridge will put in a request path: Orka's names are object-like.
 pub fn valid_session(name: &str) -> bool {
     !name.is_empty()
@@ -100,7 +109,7 @@ pub(crate) fn session(value: &Value, namespace: &str) -> Result<Listed, ClusterE
         .filter(|t| t.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'));
     Ok(Listed::Shown(Session {
         message_count: value["messageCount"].as_u64().ok_or(bad)?,
-        created_at: millis(&value["createdAt"]).ok_or(bad)?,
+        created_at: created(value).ok_or(bad)?,
         updated_at: millis(&value["updatedAt"]).ok_or(bad)?,
         active_task: text(&value["activeTask"], 253).filter(|t| valid_task(t)),
         agent: None,
@@ -120,7 +129,7 @@ pub(crate) fn newest(mut entries: Vec<Session>, complete: bool, unsupported: usi
     }
 }
 /// What a read of a Session's active Task shows, when the reply is that Task in the watched
-/// namespace.
+/// namespace and refers to the Session.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum ActiveTask {
     /// The Task has finished; the Session's lock is stale, so nothing runs in it.
@@ -128,9 +137,17 @@ pub(crate) enum ActiveTask {
     /// The Task has not finished; its Agent, if it names one.
     Running(Option<String>),
 }
-pub(crate) fn active_task(value: &Value, namespace: &str, task: &str) -> Option<ActiveTask> {
+/// A Task under the name that refers to another Session, or to none, is not this Session's run.
+pub(crate) fn active_task(
+    value: &Value,
+    namespace: &str,
+    task: &str,
+    session: &str,
+) -> Option<ActiveTask> {
     let metadata = &value["metadata"];
-    if metadata["name"].as_str() != Some(task) || metadata["namespace"].as_str() != Some(namespace)
+    if metadata["name"].as_str() != Some(task)
+        || metadata["namespace"].as_str() != Some(namespace)
+        || value["spec"]["sessionRef"]["name"].as_str() != Some(session)
     {
         return None;
     }
@@ -152,9 +169,10 @@ pub struct Message {
     /// Orka's role, such as `user`, `assistant`, `tool` or `system`.
     pub role: String,
     pub text: String,
-    /// The text was longer than Bridge shows and was cut, or the content wasn't text and is left out.
+    /// The text was longer than Bridge shows and was cut, the content wasn't text and is left out,
+    /// or the message called more tools than are named.
     pub cut: bool,
-    /// Names of the tools an assistant message called.
+    /// Names of the tools an assistant message called, the first `MESSAGE_TOOLS` of them.
     pub tools: Vec<String>,
     pub at: Option<u64>,
 }
@@ -173,19 +191,19 @@ fn bounded(text: &str) -> (String, bool) {
     }
     (text[..end].to_owned(), true)
 }
-fn tool_names(calls: &Value) -> Vec<String> {
-    calls
+/// The first `MESSAGE_TOOLS` tool names a message's calls carry, and whether any were left out.
+fn tool_names(calls: &Value) -> (Vec<String>, bool) {
+    let mut names = calls
         .as_array()
-        .map(|calls| {
-            calls
-                .iter()
-                .filter_map(|c| text(&c["name"], 256).or_else(|| text(&c["function"]["name"], 256)))
-                .collect()
-        })
-        .unwrap_or_default()
+        .into_iter()
+        .flatten()
+        .filter_map(|c| text(&c["name"], 256).or_else(|| text(&c["function"]["name"], 256)));
+    let kept: Vec<String> = names.by_ref().take(MESSAGE_TOOLS).collect();
+    (kept, names.next().is_some())
 }
 /// A Session reply's transcript. The reply must be the requested Session in the namespace.
-/// Lines that do not parse are left out and make the transcript partial.
+/// Lines that do not parse are left out and make the transcript partial. Only the latest
+/// `MAX_MESSAGES` messages are kept while reading, so a long transcript never holds more.
 pub(crate) fn transcript(
     value: &Value,
     namespace: &str,
@@ -200,7 +218,7 @@ pub(crate) fn transcript(
         Value::String(s) => s.as_str(),
         _ => return Err(bad),
     };
-    let mut messages = Vec::new();
+    let mut messages = VecDeque::with_capacity(MAX_MESSAGES);
     let mut complete = true;
     for line in raw.lines().filter(|l| !l.trim().is_empty()) {
         let Ok(message) = serde_json::from_str::<Value>(line) else {
@@ -217,13 +235,18 @@ pub(crate) fn transcript(
             Value::Null => (String::new(), false),
             _ => (String::new(), true),
         };
+        let (tools, more_tools) = tool_names(&message["toolCalls"]);
         // A guest projection cuts long text itself and says so.
         let cut = cut || message["cut"] == true;
-        messages.push(Message {
+        if messages.len() == MAX_MESSAGES {
+            messages.pop_front();
+            complete = false;
+        }
+        messages.push_back(Message {
             role,
             text,
-            cut,
-            tools: tool_names(&message["toolCalls"]),
+            cut: cut || more_tools,
+            tools,
             at: millis(&message["ts"]),
         });
     }
@@ -231,11 +254,10 @@ pub(crate) fn transcript(
     if value["transcriptCut"] == true {
         complete = false;
     }
-    if messages.len() > MAX_MESSAGES {
-        messages.drain(..messages.len() - MAX_MESSAGES);
-        complete = false;
-    }
-    Ok(ParsedTranscript { messages, complete })
+    Ok(ParsedTranscript {
+        messages: messages.into(),
+        complete,
+    })
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -275,7 +297,7 @@ async fn list(access: Arc<RemoteAccess>) -> Result<SessionList, ClusterError> {
             let Ok(value) = access.item(OrkaItem::Task, &task).await else {
                 continue;
             };
-            match active_task(&value, &namespace, &task) {
+            match active_task(&value, &namespace, &task, &entry.name) {
                 Some(ActiveTask::Ended) => entry.active_task = None,
                 Some(ActiveTask::Running(agent)) => entry.agent = agent,
                 None => {}
@@ -285,31 +307,55 @@ async fn list(access: Arc<RemoteAccess>) -> Result<SessionList, ClusterError> {
     .await;
     Ok(list)
 }
-pub async fn read(session: &ClusterSession) -> Sessions {
-    let mut places = Vec::new();
-    for place in session.places().places {
-        let mut view = PlaceSessions {
-            key: place.key.clone(),
-            state: "disconnected",
-            observed_at: None,
-            entries: Vec::new(),
-            connection: None,
-            unsupported: 0,
-        };
-        let (connection, read) = read_on(session, &place.key, list).await;
-        view.connection = connection;
-        match read {
-            Ok(list) => {
-                view.state = if list.complete { "complete" } else { "partial" };
-                view.observed_at = Some(crate::overview::now());
-                view.entries = list.entries;
-                view.unsupported = list.unsupported;
-            }
-            Err(state) => view.state = state,
-        }
-        places.push(view);
+fn unread(key: String, state: &'static str, connection: Option<u64>) -> PlaceSessions {
+    PlaceSessions {
+        key,
+        state,
+        observed_at: None,
+        entries: Vec::new(),
+        connection,
+        unsupported: 0,
     }
-    // Places are read one after another, so recheck each before answering.
+}
+async fn place(session: &ClusterSession, key: String) -> PlaceSessions {
+    let (connection, read) = read_on(session, &key, list).await;
+    match read {
+        Ok(list) => PlaceSessions {
+            key,
+            state: if list.complete { "complete" } else { "partial" },
+            observed_at: Some(crate::overview::now()),
+            entries: list.entries,
+            connection,
+            unsupported: list.unsupported,
+        },
+        Err(state) => unread(key, state, connection),
+    }
+}
+/// Every place's Sessions, a few places at a time within one limit for the whole read, as
+/// Activity reads them.
+pub async fn read(session: &ClusterSession) -> Sessions {
+    let deadline = Instant::now() + READ_LIMIT;
+    let keys: Vec<String> = session
+        .places()
+        .places
+        .into_iter()
+        .map(|place| place.key)
+        .collect();
+    let reads = keys.iter().map(|key| place(session, key.clone())).collect();
+    let read = within(PLACES_AT_ONCE, deadline, reads).await;
+    // A place not read within the limit is unavailable, so one slow cluster cannot hold back
+    // the others' Sessions.
+    let mut places: Vec<PlaceSessions> = keys
+        .into_iter()
+        .zip(read)
+        .map(|(key, view)| {
+            view.unwrap_or_else(|| {
+                let connection = session.activity_connection(&key).0;
+                unread(key, "unavailable", connection)
+            })
+        })
+        .collect();
+    // Places finish at different times, so recheck each before answering.
     recheck(session, &mut places);
     Sessions { places }
 }
@@ -329,11 +375,21 @@ pub(crate) fn recheck(session: &ClusterSession, places: &mut [PlaceSessions]) {
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Transcript {
-    /// `complete`, `partial`, `denied`, `unavailable`, `revoked` or `disconnected`.
+    /// `complete`, `partial`, `denied`, `unavailable`, `revoked`, `disconnected`, or `replaced`
+    /// (the Session was removed, or its name now belongs to one created at another time).
     pub state: &'static str,
     pub messages: Vec<Message>,
 }
-pub async fn read_transcript(session: &ClusterSession, key: &str, name: &str) -> Transcript {
+/// The transcript of the Session named `name` that was created at `created_at`, as listed on
+/// the place's connection revision `connection`. A place now on another revision answers
+/// `unavailable`: the row it was listed under is about to be dropped.
+pub async fn read_transcript(
+    session: &ClusterSession,
+    key: &str,
+    name: &str,
+    created_at: u64,
+    connection: Option<u64>,
+) -> Transcript {
     let mut view = Transcript {
         state: "disconnected",
         messages: Vec::new(),
@@ -343,12 +399,14 @@ pub async fn read_transcript(session: &ClusterSession, key: &str, name: &str) ->
         return view;
     }
     let name = name.to_owned();
-    match with_access(session, key, |access| async move {
-        access.transcript(&name).await
+    let (read_on, read) = read_on(session, key, |access| async move {
+        access.transcript(&name, created_at).await
     })
-    .await
-    {
-        Ok(read) => {
+    .await;
+    match read {
+        Ok(_) if read_on != connection => view.state = "unavailable",
+        Ok(None) => view.state = "replaced",
+        Ok(Some(read)) => {
             view.state = if read.complete { "complete" } else { "partial" };
             view.messages = read.messages;
         }
@@ -365,16 +423,19 @@ pub async fn read_all(session: &ClusterSession, vm: &impl local::LocalSessions) 
     sessions.places.insert(0, here);
     sessions
 }
-/// One conversation, on this computer or on a cluster place.
+/// One conversation, on this computer or on a cluster place, as its row was listed: created at
+/// `created_at` on the place's connection `connection` (a boot, on this computer).
 pub async fn read_transcript_at(
     session: &ClusterSession,
     vm: &impl local::LocalSessions,
     key: &str,
     name: &str,
+    created_at: u64,
+    connection: Option<u64>,
 ) -> Transcript {
     if key == local::LOCAL {
-        local::read_transcript(vm, name).await
+        local::read_transcript(vm, name, created_at, connection).await
     } else {
-        read_transcript(session, key, name).await
+        read_transcript(session, key, name, created_at, connection).await
     }
 }

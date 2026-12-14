@@ -12,6 +12,7 @@ fn hello(stage: Stage, accepted: Option<Uuid>, guest: u128) -> Frame {
         accepted_boot_nonce: accepted,
         run_cleanup: false,
         sessions: false,
+        navigator_chat: false,
     })
 }
 fn parse(decoder: &mut Decoder, bytes: &[u8]) -> Result<Option<Frame>, ProtocolError> {
