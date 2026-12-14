@@ -202,7 +202,10 @@ Assembly also purges the base image's packages that nothing in the guest runs
 (`UNUSED_PACKAGES` in `build.py`): editors, manual tooling, `locales` (C.UTF-8
 comes with libc), cloud-init with its Python libraries, netplan and `dhclient`
 (systemd-networkd configures the link), SSH, `sudo`, fetchers, and debugging and
-bug-reporting tools. The guest's Python lifecycle uses only the standard library.
+bug-reporting tools. The ARM64 factory also drops Git, needrestart, binutils and
+their unused Perl dependencies. The base system retains `perl-base`. This affects
+the outer guest only. The kind node and workload images keep their own tools.
+The guest's Python lifecycle uses only the standard library.
 The purge runs under the install's `policy-rc.d`, before the initramfs is rebuilt,
 and without `--force`, so dpkg refuses it if any remaining package depends on one.
 
@@ -233,8 +236,9 @@ This integration is not a production-ready laptop VM release.
 ## Export final boot assets
 
 ARM64 assembly requires the exact kernel package and hashes in
-`versions.json.arm64Kernel`. It retains the old installed kernel but selects
-`console=hvc0`; AMD64 keeps its existing kernel selection and
+`versions.json.arm64Kernel`. It checks the pinned kernel hash and requires a nonempty
+initrd and module dependency map before purging the base kernel and its metapackage.
+ARM64 selects `console=hvc0`. AMD64 keeps its existing kernel selection and
 `console=ttyS0,115200n8`. The selected endpoint must create credentials as
 root:65532 mode 0750 on tmpfs with nosuid, nodev and noexec. The per-start guard
 checks those properties and keeps the private runtime parent root:root mode 0700;
