@@ -72,17 +72,19 @@ if (!$trayMenu -or !$trayPoint -or
 }
 Write-Host 'PASS tray menu bounds native retries, returns exact items and preserves unrelated failures'
 # Timestamp writes must stay off the success pipeline: callers return controls/handles.
-foreach ($name in @('Write-StartupEvent', 'Test-NativeReady', 'Wait-NativeReady')) {
+foreach ($name in @('Write-StartupEvent', 'Test-NativeReady', 'Assert-BridgeRunning', 'Wait-NativeReady', 'Find-BridgeFrame', 'Find-ReadyClusters')) {
     $definition = $ast.Find({ param($node) $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq $name }, $true)
     if (!$definition) { throw "$name missing" }
     . ([scriptblock]::Create($definition.Extent.Text))
 }
-# The first startup-control wait must start only after native readiness, so Start-Bridge must wait for it.
+# The first Clusters wait must start only after native readiness, so Start-Bridge must wait for it.
 $startBridge = $ast.Find({ param($node) $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq 'Start-Bridge' }, $true)
 $calls = @($startBridge.Body.FindAll({ param($node) $node -is [System.Management.Automation.Language.CommandAst] }, $true))
 $observed = @($calls | Where-Object { $_.GetCommandName() -eq 'Write-StartupEvent' -and $_.Extent.Text -match "'frame-observed'" })
 $wait = @($calls | Where-Object { $_.GetCommandName() -eq 'Wait-NativeReady' })
 if ($observed.Count -ne 1 -or $wait.Count -ne 1 -or $wait[0].Extent.StartOffset -lt $observed[0].Extent.EndOffset) { throw 'Start-Bridge must wait for native ready after observing the frame' }
+$frameWait = @($calls | Where-Object { $_.GetCommandName() -eq 'Wait-For' -and $_.CommandElements[1].Value -eq 'Main native window did not appear' })
+if ($frameWait.Count -ne 1 -or $frameWait[0].CommandElements[2].Extent.Text -cne '{ Find-BridgeFrame }') { throw 'Start-Bridge must find its frame through the exit-checking lookup' }
 Write-Host 'PASS Start-Bridge waits for native ready after observing the frame'
 $script:themeOutput = Join-Path ([IO.Path]::GetTempPath()) "bridge-startup-test-$([Guid]::NewGuid().ToString('N'))"
 New-Item -ItemType Directory $script:themeOutput | Out-Null
@@ -124,8 +126,25 @@ try {
     try { Wait-NativeReady 1500; throw 'Ready wait ignored an exited process' }
     catch { if ($_.Exception.Message -cne 'Bridge exited with code 3 before native startup was ready') { throw } }
     if ((Get-Content $timeline | ConvertFrom-Json)[-1].event -cne 'native-ready-wait-failed') { throw 'Exited ready wait did not record its failure' }
-    $script:app = [pscustomobject]@{ Id = 123 }
     Write-Host 'PASS native ready wait stops when Bridge exits before ready'
+
+    try { Find-BridgeFrame | Out-Null; throw 'Frame lookup ignored an exited process' }
+    catch { if ($_.Exception.Message -cne 'Bridge exited with code 3 before its main window appeared') { throw } }
+    Write-Host 'PASS frame lookup stops when Bridge exits before its window appears'
+
+    [IO.File]::AppendAllText($script:startupLog, "bridge-startup: ready epoch_ms=3 elapsed_ms=2 pid=123`n")
+    $script:app = [pscustomobject]@{ Id = 123; HasExited = $true; ExitCode = 4 }
+    $clock = [Diagnostics.Stopwatch]::StartNew()
+    try { Wait-NativeReady 1500; throw 'Ready wait accepted a process that exited after ready' }
+    catch { if ($_.Exception.Message -cne 'Bridge exited with code 4 after native startup was ready') { throw } }
+    if ($clock.ElapsedMilliseconds -ge 1000 -or (Get-Content $timeline | ConvertFrom-Json)[-1].event -cne 'native-ready-wait-failed') { throw 'Ready-then-exit did not fail at once or record its failure' }
+    Write-Host 'PASS native ready wait stops when Bridge exits after ready'
+
+    $script:window = $null
+    try { Find-ReadyClusters | Out-Null; throw 'Clusters lookup ignored an exited process' }
+    catch { if ($_.Exception.Message -cne 'Bridge exited with code 4 before Clusters appeared') { throw } }
+    $script:app = [pscustomobject]@{ Id = 123 }
+    Write-Host 'PASS Clusters lookup stops when Bridge exits after ready'
 
     # A missing destination makes the best-effort diagnostic write fail, not the walk.
     $script:themeOutput = Join-Path $script:themeOutput 'absent'
