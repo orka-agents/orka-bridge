@@ -95,9 +95,9 @@
     {
       "use": "chart-fixture",
       "name": "kmx-offline-3cb1-install",
-      "version": "503b3ffcbdcc0a966e3b6de6235a8a98077b989e",
+      "version": "eb872e8ba1ea5d28ba4640ef5004715eae2e35b4",
       "path": "kmx/offline-3cb1-install.json",
-      "url": "https://raw.githubusercontent.com/kaimahi-agents/kaimahi/503b3ffcbdcc0a966e3b6de6235a8a98077b989e/internal/kmx/app/testdata/offline-3cb1-install.json",
+      "url": "https://raw.githubusercontent.com/kaimahi-agents/kaimahi/eb872e8ba1ea5d28ba4640ef5004715eae2e35b4/internal/kmx/app/testdata/offline-3cb1-install.json",
       "bytes": 388566,
       "sha256": "441d2b19a8bbec58c080b92adfa9eaa3daad64655c71acb978e83a83e689dc81"
     }
