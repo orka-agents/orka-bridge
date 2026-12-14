@@ -667,24 +667,20 @@ impl RemoteAccess {
                 let mut pages = 0;
                 loop {
                     pages += 1;
-                    let page = tokio::time::timeout(
-                        REQUEST_TIMEOUT,
-                        self.renewing(Check::Agents, |bearer| async move {
-                            self.orka
-                                .events(
-                                    &self.creator,
-                                    &self.binding,
-                                    &bearer,
-                                    namespace,
-                                    stream,
-                                    after,
-                                )
-                                .await
-                        }),
-                    )
-                    .await
-                    .map_err(|_| ClusterError::Unavailable)?
-                    .map_err(cluster_error)?;
+                    let page = self
+                        .renewing(Check::Agents, |bearer| async move {
+                            bounded(self.orka.events(
+                                &self.creator,
+                                &self.binding,
+                                &bearer,
+                                namespace,
+                                stream,
+                                after,
+                            ))
+                            .await
+                        })
+                        .await
+                        .map_err(cluster_error)?;
                     if serde_json::to_vec(&page).map_or(true, |v| v.len() > 1024 * 1024)
                         || self.bearer.echo_guard().iter().any(|t| echoed(&page, t))
                         || echoed(&page, &self.creator_bearer)
@@ -769,17 +765,20 @@ impl RemoteAccess {
             return Err(ClusterError::Denied);
         }
         let namespace = &self.binding.watched_namespace;
-        let value = tokio::time::timeout(
-            REQUEST_TIMEOUT,
-            self.renewing(Check::Agents, |bearer| async move {
-                self.orka
-                    .item(&self.creator, &self.binding, &bearer, item, namespace, name)
-                    .await
-            }),
-        )
-        .await
-        .map_err(|_| ClusterError::Unavailable)?
-        .map_err(cluster_error)?;
+        let value = self
+            .renewing(Check::Agents, |bearer| async move {
+                bounded(self.orka.item(
+                    &self.creator,
+                    &self.binding,
+                    &bearer,
+                    item,
+                    namespace,
+                    name,
+                ))
+                .await
+            })
+            .await
+            .map_err(cluster_error)?;
         if self.bearer.echo_guard().iter().any(|t| echoed(&value, t))
             || echoed(&value, &self.creator_bearer)
         {
@@ -1084,6 +1083,14 @@ fn identity_in(
         .zip(text("uid"))
         .map(|(username, uid)| Subject { username, uid });
     Ok((kind, subject))
+}
+/// One Overview request to Orka, which may take up to `REQUEST_TIMEOUT`; each retry gets its own.
+async fn bounded<T>(
+    request: impl Future<Output = Result<T, AccessOutcome>>,
+) -> Result<T, AccessOutcome> {
+    tokio::time::timeout(REQUEST_TIMEOUT, request)
+        .await
+        .unwrap_or_else(|_| Err(Check::Agents.current().timed_out()))
 }
 /// One bounded GET whose reply may not echo the bearer sent or any of `others`: the creator's
 /// credential and every other token the server may still accept for this access.

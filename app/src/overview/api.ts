@@ -5,7 +5,8 @@ export type RecordedAttempt = AttemptSummary & { documentId?: string | null; det
 export type RemoteAgent = Agent & { agentType: string | null; model: string | null; tools: string[] | null; record: RecordedAttempt | null };
 // `installation` identifies the Orka apart from the context reaching it: equal for one Orka added through two contexts.
 /** `access` and `connection` match what Activity and Sessions report for the place, so any places read, including a Send poll,
- * shows lost access or a new connection. */
+ * shows lost access or a new connection. `connection` also changes when the place refuses a read, so rows read before
+ * the refusal are never shown again under it. */
 export type PlaceAccess = 'connected' | 'denied' | 'revoked' | 'disconnected';
 export type Place = { key: string; context: string; service: string; namespace: string; stale: boolean; observedAt: number | null; checkedAt?: number | null; installation?: string; agents: RemoteAgent[]; access?: PlaceAccess; connection?: number | null };
 export type Places = { places: Place[]; historyState: 'complete' | 'unavailable'; unobserved: AttemptSummary[] };

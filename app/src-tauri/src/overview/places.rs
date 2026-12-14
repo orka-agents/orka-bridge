@@ -129,7 +129,8 @@ struct Entry {
     denied: bool,
     /// Reload or re-Use removed access this session had.
     revoked: bool,
-    /// Which confirmed connection `access` came from; a re-Use gets a new one.
+    /// Which confirmed connection `access` came from; a re-Use gets a new one, and so does a
+    /// refused inventory read.
     connection: Option<u64>,
 }
 impl Entry {
@@ -263,8 +264,8 @@ impl Inventory {
             .filter(|access| !access.lost())
     }
     /// Activity's access to a place, or why it has none, with the place's connection revision,
-    /// read under one lock. The revision changes only when a new connection is confirmed for
-    /// the place, so a place whose access was replaced, revoked or refused since no longer
+    /// read under one lock. The revision changes when a new connection is confirmed for the
+    /// place or an inventory read is refused, so a place whose access was replaced, revoked or refused since no longer
     /// returns the same access and revision.
     pub(crate) fn activity_connection(
         &self,
@@ -389,13 +390,19 @@ impl Inventory {
     async fn refresh_entry(&self, key: &str, generation: u64, access: Arc<RemoteAccess>) {
         let result = access.inventory().await;
         let mut state = self.state.lock().unwrap();
+        let refused = matches!(result, Err(ClusterError::Denied));
+        let revision = refused.then(|| state.next_generation());
         if let Some(entry) = state.entries.get_mut(key) {
             // Reload/re-Use while a read was in flight revokes that response.
             if entry.generation == generation {
                 entry.view.stale = result.is_err();
+                // A new refusal starts a new connection revision, so Activity and Sessions read
+                // before it can't show their rows again once the place is readable again.
+                if refused && !entry.denied && entry.connection.is_some() {
+                    entry.connection = revision;
+                }
                 // A refusal stands until a read succeeds; a later network error does not clear it.
-                entry.denied = matches!(result, Err(ClusterError::Denied))
-                    || (entry.denied && result.is_err());
+                entry.denied = refused || (entry.denied && result.is_err());
                 if let Ok(agents) = result {
                     entry.view.agents = agents;
                     entry.view.observed_at = Some(crate::overview::now());
