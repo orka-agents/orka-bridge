@@ -80,6 +80,26 @@ async fn a_new_boot_forgets_the_last_sessions_boot_but_a_stop_keeps_it() {
 }
 
 #[tokio::test]
+async fn an_overview_sessions_request_waits_for_overviews_other_read_of_the_workspace() {
+    use std::time::Duration;
+    let vm = LocalVm::unavailable();
+    vm.inner.state.lock().unwrap().phase = LocalVmStatus::Ready;
+    let turn = vm.overview_turn().await;
+    let request = vm.sessions_request(EngineActionWire::SessionList { after: None });
+    tokio::pin!(request);
+    // While the live Agents read has its turn, the Sessions request waits instead of failing.
+    assert!(
+        tokio::time::timeout(Duration::from_millis(50), &mut request)
+            .await
+            .is_err()
+    );
+    drop(turn);
+    assert!(tokio::time::timeout(Duration::from_secs(5), request)
+        .await
+        .is_ok());
+}
+
+#[tokio::test]
 async fn catalog_does_not_probe_unsupported_or_disconnected_workspaces() {
     struct NoProbe;
     impl LocalSession for NoProbe {

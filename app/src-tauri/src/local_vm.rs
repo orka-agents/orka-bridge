@@ -688,6 +688,9 @@ pub struct LocalVm {
     /// Workspace starts so far, and the boot that answered the last Overview Sessions request
     /// since the latest start. One lock, so a request that outlives a start can't record its boot.
     sessions_boot: Mutex<(u64, Option<bridge_runtime_protocol::Uuid>)>,
+    /// Overview's own reads of this workspace, its live Agents and its Sessions, take turns: each
+    /// still gives way to unrelated work holding the session, but not to the other.
+    overview_turn: Arc<tokio::sync::Mutex<()>>,
     workspace_replaced_observer: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
     /// The last Start a fresh workspace in this run, as the setup snapshot reports it.
     fresh: Mutex<Option<crate::workspace_fresh::FreshStatusDto>>,
@@ -772,6 +775,7 @@ impl LocalVm {
             upgrade_cache: Mutex::new(None),
             upgrade_cache_revision: std::sync::atomic::AtomicU64::new(0),
             sessions_boot: Mutex::new((0, None)),
+            overview_turn: Arc::default(),
             workspace_replaced_observer: Mutex::new(None),
             fresh: Mutex::new(None),
             fresh_root: Mutex::new(None),
@@ -2192,6 +2196,7 @@ impl LocalVm {
         ),
         RuntimeError,
     > {
+        let _turn = self.overview_turn().await;
         let start = self.sessions_boot.lock().unwrap().0;
         let answer = self
             .with_client(move |_, client| (client.boot_nonce(), client.sessions_request(action)))
@@ -2205,6 +2210,10 @@ impl LocalVm {
         if sessions.0 == start {
             sessions.1 = Some(boot);
         }
+    }
+    /// Waits for Overview's other read of this workspace, if one is under way.
+    pub async fn overview_turn(&self) -> tokio::sync::OwnedMutexGuard<()> {
+        self.overview_turn.clone().lock_owned().await
     }
     pub fn sessions_boot(&self) -> Option<bridge_runtime_protocol::Uuid> {
         self.sessions_boot.lock().unwrap().1
