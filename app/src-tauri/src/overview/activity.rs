@@ -421,7 +421,8 @@ pub async fn read(session: &ClusterSession) -> Activity {
 #[serde(rename_all = "camelCase")]
 pub struct TaskToolCalls {
     /// `complete`, `partial`, `denied`, `unavailable`, `revoked`, `disconnected`, or `replaced`
-    /// (the run's name now belongs to another Task, so its tool calls are not shown).
+    /// (the run's Task was removed or its name now belongs to another Task, so its tool calls
+    /// are not shown).
     pub state: &'static str,
     pub calls: Vec<ToolCall>,
 }

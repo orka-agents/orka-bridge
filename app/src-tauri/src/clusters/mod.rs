@@ -219,6 +219,12 @@ pub enum OrkaResource {
     /// Overview Activity: one bounded page of the Task list, in Orka's name order.
     Tasks,
 }
+/// One named object read by Overview.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum OrkaItem {
+    /// A Task, read to confirm which Task a reused name belongs to.
+    Task,
+}
 impl OrkaResource {
     pub(crate) fn check(self) -> Check {
         match self {
@@ -262,15 +268,17 @@ pub trait OrkaRead: Send + Sync {
     ) -> Pin<Box<dyn Future<Output = Result<Value, AccessOutcome>> + Send + 'a>> {
         Box::pin(async { Err(AccessOutcome::Unavailable) })
     }
-    /// The Task `stream` belongs to, as Orka has it now, so a reader can tell which
-    /// incarnation of a reused name it read. Readers without a Task route report it unavailable.
-    fn task<'a>(
+    /// One named object, as Orka has it now. Readers without an item route report it
+    /// unavailable.
+    #[allow(clippy::too_many_arguments)]
+    fn item<'a>(
         &'a self,
         _creator: &'a kube::Client,
         _binding: &'a TargetBinding,
         _bearer: &'a str,
+        _item: OrkaItem,
         _namespace: &'a str,
-        _stream: EventStream<'a>,
+        _name: &'a str,
     ) -> Pin<Box<dyn Future<Output = Result<Value, AccessOutcome>> + Send + 'a>> {
         Box::pin(async { Err(AccessOutcome::Unavailable) })
     }
@@ -312,12 +320,6 @@ impl<'a> EventStream<'a> {
     pub(crate) fn path(self) -> String {
         match self.kind {
             EventKind::TaskToolCalls => format!("tasks/{}/events", self.name),
-        }
-    }
-    /// The object the stream belongs to.
-    pub(crate) fn owner_path(self) -> String {
-        match self.kind {
-            EventKind::TaskToolCalls => format!("tasks/{}", self.name),
         }
     }
 }

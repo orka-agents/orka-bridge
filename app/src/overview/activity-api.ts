@@ -10,7 +10,7 @@ export type PlaceState = 'complete' | 'partial' | 'denied' | 'unavailable' | 're
 export type PlaceActivity = { key: string; state: PlaceState; observedAt: number | null; entries: ActivityEntry[]; connection: number | null };
 export type Activity = { places: PlaceActivity[] };
 export type ToolCall = { tool: string; failed: boolean; at: number };
-/** `replaced`: the run's name now belongs to another Task, so its tool calls are not shown. */
+/** `replaced`: the run's Task was removed or its name now belongs to another Task, so its tool calls are not shown. */
 export type ToolCalls = { state: PlaceState | 'replaced'; calls: ToolCall[] };
 
 const phases: Phase[] = ['pending', 'scheduled', 'running', 'finalizing', 'succeeded', 'failed', 'cancelled', 'unknown'];

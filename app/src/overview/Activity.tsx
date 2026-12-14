@@ -19,7 +19,7 @@ function ToolCallList({ placeKey, task, uid, revision }: { placeKey: string; tas
     return () => { cancelled = true; };
   }, [placeKey, task, uid, revision]);
   if (!calls) return <p className="overview-activity-meta" role="status">Reading tool calls…</p>;
-  if (calls.state === 'replaced') return <p className="overview-activity-meta" role="status">This run's name now belongs to another run, so its tool calls aren't shown.</p>;
+  if (calls.state === 'replaced') return <p className="overview-activity-meta" role="status">This run was removed, or its name now belongs to another run, so its tool calls aren't shown.</p>;
   if (calls.state === 'denied') return <p className="overview-activity-meta" role="status">This account can't read this run's events.</p>;
   if (calls.state !== 'complete' && calls.state !== 'partial') return <p className="overview-activity-meta" role="status">Couldn't read tool calls just now.</p>;
   if (!calls.calls.length && calls.state === 'complete') return <p className="overview-activity-meta">No tool calls recorded.</p>;

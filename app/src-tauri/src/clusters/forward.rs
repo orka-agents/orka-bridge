@@ -42,6 +42,8 @@ enum Query {
     TaskPage,
     /// One page of an event stream, filtered to these event types.
     Events(&'static [&'static str]),
+    /// One named object: only the namespace, never a page size or cursor.
+    Item,
 }
 impl Query {
     fn of(resource: OrkaResource) -> Self {
@@ -126,35 +128,50 @@ impl OrkaRead for PodOrkaRead {
             result.map_err(|e| orka_error(Check::Agents, e))
         })
     }
-    fn task<'a>(
+    fn item<'a>(
         &'a self,
         creator: &'a Client,
         binding: &'a TargetBinding,
         bearer: &'a str,
+        item: OrkaItem,
         namespace: &'a str,
-        stream: EventStream<'a>,
+        name: &'a str,
     ) -> Pin<Box<dyn Future<Output = Result<Value, AccessOutcome>> + Send + 'a>> {
         Box::pin(async move {
+            // Callers validate the name; recheck so nothing else reaches the request path.
+            let valid = match item {
+                OrkaItem::Task => crate::overview_activity::valid_task(name),
+            };
+            if !valid {
+                return Err(AccessOutcome::Unavailable);
+            }
             let deadline = Instant::now() + REQUEST_TIMEOUT;
             Check::OrkaConnection.begin();
             let connection = Connection::open(creator, binding, deadline)
                 .await
                 .map_err(|(check, error)| open_error(check, error))?;
             Check::Agents.begin();
+            let kind = match item {
+                OrkaItem::Task => "tasks",
+            };
             let result = connection
                 .request(
-                    &stream.owner_path(),
+                    &format!("{kind}/{name}"),
                     namespace,
                     bearer,
                     &[bearer],
                     None,
                     None,
                     deadline,
-                    Query::Plain,
+                    Query::Item,
                 )
                 .await;
             connection.close().await;
-            result.map_err(|e| orka_error(Check::Agents, e))
+            match result {
+                // No such object: the name names nothing now.
+                Err(ErrorKind::NotFound) => Ok(Value::Null),
+                result => result.map_err(|e| orka_error(Check::Agents, e)),
+            }
         })
     }
 }
@@ -1087,7 +1104,7 @@ fn origin_form(
                 url.query_pairs_mut().append_pair("type", kind);
             }
         }
-        Query::Plain | Query::Inventory => {}
+        Query::Plain | Query::Inventory | Query::Item => {}
     }
     if let Some(after) = after {
         let key = if path.ends_with("/events") {
@@ -1146,6 +1163,11 @@ mod tests {
             (
                 ("providers", Some("c"), false, Query::Plain),
                 "/api/v1/providers?namespace=agents&continue=c&limit=1000",
+            ),
+            // One named object carries only its namespace.
+            (
+                ("tasks/run-1", None, false, Query::Item),
+                "/api/v1/tasks/run-1?namespace=agents",
             ),
         ];
         for ((path, after, body, query), expected) in cases {

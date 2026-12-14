@@ -1485,8 +1485,8 @@ struct OrkaFixture {
     task_pages: Mutex<Vec<Value>>,
     tool_pages: Mutex<Vec<Value>>,
     tool_calls: Mutex<Vec<(String, u64)>>,
-    // The UIDs Orka reports for a Task in read order; `uid-<name>` once they run out.
-    task_uids: Mutex<std::collections::VecDeque<String>>,
+    // Task item replies in read order; the Task with UID `uid-<name>` once they run out.
+    task_items: Mutex<std::collections::VecDeque<Result<Value, AccessOutcome>>>,
 }
 impl Default for OrkaFixture {
     fn default() -> Self {
@@ -1510,7 +1510,7 @@ impl Default for OrkaFixture {
             task_pages: Mutex::default(),
             tool_pages: Mutex::default(),
             tool_calls: Mutex::default(),
-            task_uids: Mutex::default(),
+            task_items: Mutex::default(),
         }
     }
 }
@@ -1614,22 +1614,20 @@ impl OrkaRead for OrkaFixture {
             Ok(pages[(calls.len() - 1).min(pages.len() - 1)].clone())
         })
     }
-    fn task<'a>(
+    fn item<'a>(
         &'a self,
         _: &'a kube::Client,
         _: &'a TargetBinding,
         _: &'a str,
+        item: OrkaItem,
         namespace: &'a str,
-        stream: EventStream<'a>,
+        name: &'a str,
     ) -> Pin<Box<dyn Future<Output = Result<Value, AccessOutcome>> + Send + 'a>> {
         Box::pin(async move {
-            let uid = self
-                .task_uids
-                .lock()
-                .unwrap()
-                .pop_front()
-                .unwrap_or_else(|| format!("uid-{}", stream.name()));
-            Ok(json!({"metadata":{"name":stream.name(),"namespace":namespace,"uid":uid}}))
+            assert_eq!(item, OrkaItem::Task);
+            self.task_items.lock().unwrap().pop_front().unwrap_or_else(|| {
+                Ok(json!({"metadata":{"name":name,"namespace":namespace,"uid":format!("uid-{name}")}}))
+            })
         })
     }
 }
@@ -3188,15 +3186,15 @@ async fn activity_tool_calls_follow_the_filtered_cursor_and_reject_other_streams
     // The row's Task was deleted and its name reused before the read: no events are read.
     *orka.tool_pages.lock().unwrap() =
         vec![page(0, 3, vec![event(3, "ToolCallCompleted", "web_fetch")])];
-    *orka.task_uids.lock().unwrap() = ["uid-replacement".to_string()].into();
+    let task = |uid: &str| Ok(json!({"metadata":{"name":"run-1","namespace":"agents","uid":uid}}));
+    *orka.task_items.lock().unwrap() = [task("uid-replacement")].into();
     let read = reply(
         bridge_engine::overview_activity::tool_calls(&session, &key, "run-1", "uid-run-1").await,
     );
     assert_eq!(read, json!({"state":"replaced","calls":[]}));
     assert!(orka.tool_calls.lock().unwrap().is_empty());
     // Replaced while its events were read: the events read are not reported as this run's.
-    *orka.task_uids.lock().unwrap() =
-        ["uid-run-1".to_string(), "uid-replacement".to_string()].into();
+    *orka.task_items.lock().unwrap() = [task("uid-run-1"), task("uid-replacement")].into();
     let read = reply(
         bridge_engine::overview_activity::tool_calls(&session, &key, "run-1", "uid-run-1").await,
     );
@@ -3211,4 +3209,44 @@ async fn activity_tool_calls_follow_the_filtered_cursor_and_reject_other_streams
     let read =
         reply(bridge_engine::overview_activity::tool_calls(&session, &key, "run-1", "").await);
     assert_eq!(read["state"], "unavailable");
+    // A Task deleted before or during the read, with its name unused, is no longer this run.
+    for items in [
+        vec![Ok(Value::Null)],
+        vec![task("uid-run-1"), Ok(Value::Null)],
+    ] {
+        *orka.task_items.lock().unwrap() = items.into();
+        let read = reply(
+            bridge_engine::overview_activity::tool_calls(&session, &key, "run-1", "uid-run-1")
+                .await,
+        );
+        assert_eq!(read, json!({"state":"replaced","calls":[]}));
+    }
+    // Another Task's reply, a reply that echoes the bearer, and a refusal never confirm the run.
+    for (item, state) in [
+        (
+            Ok(json!({"metadata":{"name":"run-2","namespace":"agents","uid":"uid-run-1"}})),
+            "unavailable",
+        ),
+        (
+            Ok(json!({"metadata":{"name":"run-1","namespace":"other","uid":"uid-run-1"}})),
+            "unavailable",
+        ),
+        (
+            Ok(
+                json!({"metadata":{"name":"run-1","namespace":"agents","uid":"uid-run-1"},"note":"static-fixture"}),
+            ),
+            "unavailable",
+        ),
+        (
+            Err(failed(Check::Agents, CheckResult::PermissionDenied)),
+            "denied",
+        ),
+    ] {
+        *orka.task_items.lock().unwrap() = [item].into();
+        let read = reply(
+            bridge_engine::overview_activity::tool_calls(&session, &key, "run-1", "uid-run-1")
+                .await,
+        );
+        assert_eq!(read, json!({"state":state,"calls":[]}));
+    }
 }

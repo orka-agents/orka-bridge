@@ -99,7 +99,7 @@ test('an expanded run whose name now belongs to another Task shows none of its t
   render(<RecentActivity onShowAgent={noShow} onCheck={noShow} active places={places} revision={rev} />);
   const [run] = await items();
   await userEvent.click(within(run).getByRole('button', { name: 'Tool calls' }));
-  expect(await within(run).findByText("This run's name now belongs to another run, so its tool calls aren't shown.")).toBeTruthy();
+  expect(await within(run).findByText("This run was removed, or its name now belongs to another run, so its tool calls aren't shown.")).toBeTruthy();
   expect(isToolCalls({ state: 'replaced', calls: [{ tool: 'web_fetch', failed: false, at: 1 }] })).toBe(false);
 });
 

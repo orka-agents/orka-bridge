@@ -579,17 +579,12 @@ impl RemoteAccess {
             return Err(ClusterError::Denied);
         }
         let namespace = &self.binding.watched_namespace;
-        let bearer = self
-            .bearer
-            .token()
-            .await
-            .map_err(|_| ClusterError::Denied)?;
         let replaced = ToolCalls {
             replaced: true,
             ..ToolCalls::default()
         };
         tokio::time::timeout(OPERATION_LIMIT, async {
-            if self.incarnation(stream, &bearer).await? != uid {
+            if self.incarnation(name).await?.as_deref() != Some(uid) {
                 return Ok(replaced.clone());
             }
             let read = async {
@@ -601,14 +596,18 @@ impl RemoteAccess {
                     pages += 1;
                     let page = tokio::time::timeout(
                         REQUEST_TIMEOUT,
-                        self.orka.events(
-                            &self.creator,
-                            &self.binding,
-                            &bearer,
-                            namespace,
-                            stream,
-                            after,
-                        ),
+                        self.renewing(Check::Agents, |bearer| async move {
+                            self.orka
+                                .events(
+                                    &self.creator,
+                                    &self.binding,
+                                    &bearer,
+                                    namespace,
+                                    stream,
+                                    after,
+                                )
+                                .await
+                        }),
                     )
                     .await
                     .map_err(|_| ClusterError::Unavailable)?
@@ -652,7 +651,7 @@ impl RemoteAccess {
                 }
             }
             .await?;
-            if self.incarnation(stream, &bearer).await? != uid {
+            if self.incarnation(name).await?.as_deref() != Some(uid) {
                 return Ok(replaced.clone());
             }
             Ok(read)
@@ -660,36 +659,77 @@ impl RemoteAccess {
         .await
         .unwrap_or(Err(ClusterError::Unavailable))
     }
-    /// The UID of the Task `stream` belongs to, as Orka has it now.
-    async fn incarnation(
-        &self,
-        stream: EventStream<'_>,
-        bearer: &str,
-    ) -> Result<String, ClusterError> {
+    /// Runs one request with the current bearer, as `read_via` does: a bearer Orka rejects is
+    /// renewed once and the request retried once; a renewed bearer rejected again loses the access.
+    async fn renewing<T, F, Fut>(&self, check: Check, request: F) -> Result<T, AccessOutcome>
+    where
+        F: Fn(String) -> Fut,
+        Fut: Future<Output = Result<T, AccessOutcome>>,
+    {
+        let rejected = |outcome: &Result<T, AccessOutcome>| {
+            matches!(outcome, Err(AccessOutcome::Failed(failure))
+                if failure.check == check && failure.result == CheckResult::AuthenticationRejected)
+        };
+        let bearer = self
+            .bearer
+            .token()
+            .await
+            .map_err(|_| check.fail(CheckResult::AuthenticationRejected))?;
+        let first = request(bearer.clone()).await;
+        if !rejected(&first) {
+            return first;
+        }
+        match self.bearer.rejected(&bearer).await {
+            Ok(renewed) => {
+                let retried = request(renewed.clone()).await;
+                if rejected(&retried) {
+                    self.bearer.rejected_again(&renewed).await;
+                }
+                retried
+            }
+            Err(_) => first,
+        }
+    }
+    /// One named object, as Orka has it now.
+    pub(crate) async fn item(&self, item: OrkaItem, name: &str) -> Result<Value, ClusterError> {
+        if self.expired() {
+            return Err(ClusterError::Denied);
+        }
         let namespace = &self.binding.watched_namespace;
-        let task = tokio::time::timeout(
+        let value = tokio::time::timeout(
             REQUEST_TIMEOUT,
-            self.orka
-                .task(&self.creator, &self.binding, bearer, namespace, stream),
+            self.renewing(Check::Agents, |bearer| async move {
+                self.orka
+                    .item(&self.creator, &self.binding, &bearer, item, namespace, name)
+                    .await
+            }),
         )
         .await
         .map_err(|_| ClusterError::Unavailable)?
         .map_err(cluster_error)?;
-        if self.bearer.echo_guard().iter().any(|t| echoed(&task, t))
-            || echoed(&task, &self.creator_bearer)
+        if self.bearer.echo_guard().iter().any(|t| echoed(&value, t))
+            || echoed(&value, &self.creator_bearer)
         {
             return Err(ClusterError::Unavailable);
         }
+        Ok(value)
+    }
+    /// The UID of the Task named `name`, as Orka has it now, or `None` when no Task has the name.
+    async fn incarnation(&self, name: &str) -> Result<Option<String>, ClusterError> {
+        let task = self.item(OrkaItem::Task, name).await?;
+        if task.is_null() {
+            return Ok(None);
+        }
         let metadata = &task["metadata"];
-        if metadata["name"].as_str() != Some(stream.name())
-            || metadata["namespace"].as_str() != Some(namespace.as_str())
+        if metadata["name"].as_str() != Some(name)
+            || metadata["namespace"].as_str() != Some(self.binding.watched_namespace.as_str())
         {
             return Err(ClusterError::Unavailable);
         }
         metadata["uid"]
             .as_str()
             .filter(|uid| !uid.is_empty() && uid.len() <= 128)
-            .map(str::to_owned)
+            .map(|uid| Some(uid.to_owned()))
             .ok_or(ClusterError::Unavailable)
     }
     pub fn binding(&self) -> &TargetBinding {
