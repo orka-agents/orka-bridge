@@ -1,0 +1,10 @@
+trial,guest,first_render_ms,verified_render_ms,inner_guest_ms,process_to_report_ms,conditions
+p01,stream,416,,,,incomplete after first render
+p02,stream,420,21675,21154,21758,background desktop comparison
+p04,stream,465,18498,18053,18561,background desktop comparison
+s01,sprint,591,17290,16863,18145,background desktop comparison
+s02,sprint,452,16857,16410,16930,background desktop comparison
+s03,sprint,443,,,,no verified render within 80 s
+x01,sprint,977,16761,16284,17611,initial build
+x02,sprint,424,20886,20528,20911,overlapping guest timeout
+x03,sprint,474,29530,28992,29559,overlapping guest test

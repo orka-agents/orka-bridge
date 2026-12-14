@@ -1,0 +1,3 @@
+build,inner_guest_display_s,check_ms,wake_ms,conditions
+desktop1,17.56,163,134,corrected initial desktop
+desktop2,24.54,370,232,startup progress build during Rust compilation

@@ -1,0 +1,26 @@
+variant,trial,boot,host_elapsed_seconds,state_allocated_bytes_after_shutdown,guest_monotonic_kube_api_s,guest_monotonic_node_ready_s,guest_monotonic_orka_ready_s,guest_monotonic_volumes_s,guest_monotonic_live_pods_s
+stock,1,cold,90.378,3873267712,,,,,
+stock,1,warm,78.275,3890499584,,,,,
+stock,2,cold,89.084,3876806656,,,,,
+stock,2,warm,80.184,3893714944,,,,,
+stock,3,cold,89.27,3871563776,,,,,
+stock,3,warm,78.821,3888320512,,,,,
+trimmed kind,1,cold,79.201,3896696832,,,,,
+trimmed kind,1,warm,72.499,3914027008,,,,,
+trimmed kind,2,cold,89.214,3881582592,,,,,
+trimmed kind,2,warm,74.797,3898408960,,,,,
+trimmed kind,3,cold,86.998,3895619584,,,,,
+trimmed kind,3,warm,87.788,3913195520,,,,,
+k3s full,1,cold,39.492,2521157632,6.014,10.069,38.742,,
+k3s full,2,cold,30.661,2515030016,5.228,9.287,29.926,,
+k3s full,3,cold,30.807,2520338432,5.253,9.473,30.036,,
+k3s services,1,cold,36.883,1755230208,5.37,9.479,35.969,,
+k3s static PV only,1,cold,34.873,2499727360,5.202,9.5,34.03,25.245,
+k3s wait for binding,1,cold,38.811,2353471488,5.258,25.269,38.024,28.595,
+k3s prebind,1,cold,28.884,2396934144,5.221,9.42,28.1,11.33,
+k3s prebind,2,cold,25.597,2491715584,5.234,9.431,24.93,11.469,
+k3s prebind,3,cold,21.793,2385838080,5.241,9.557,20.984,13.346,
+k3s restart series,1,cold,24.624,2489765888,5.272,9.55,24.018,11.572,
+k3s restart series,1,warm,33.058,2511257600,4.111,6.182,32.459,32.26,32.221
+k3s restart series,2,warm,53.36,2545631232,4.035,6.094,52.45,52.251,52.213
+k3s restart series,3,warm,44.851,2555265024,4.114,6.191,44.264,44.063,44.026

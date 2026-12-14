@@ -1,0 +1,180 @@
+trial,measurement,seconds,detail
+auto1,restore seconds,0.304,
+auto1,verified seconds,18.743,cold guest service seconds 18.242
+auto1,resident verified seconds,0.503,native resume 0.0003 pause 0.0163
+auto1,resident verified seconds,0.498,native resume 0.0009 pause 0.009
+auto1,resident verified seconds,0.473,native resume 0.0004 pause 0.0045
+auto1,total cold seconds,30.842,bytes 345593052 Mbps 100
+auto2,restore seconds,0.279,
+auto2,verified seconds,19.931,cold guest service seconds 19.451
+auto2,resident verified seconds,0.514,native resume 0.0006 pause 0.0144
+auto2,total cold seconds,32.222,bytes 345593052 Mbps 100
+auto3,restore seconds,0.306,
+auto3,verified seconds,20.094,cold guest service seconds 19.593
+auto3,resident verified seconds,0.529,native resume 0.0008 pause 0.0111
+auto3,total cold seconds,32.194,bytes 345593052 Mbps 100
+dbg3-summary,hello early,0.21205487499537412,
+dbg3-summary,hello serve,0.7933055409957888,
+diag3,hello early,0.21205487499537412,
+diag3,hello serve,0.7933055409957888,
+finalai,restore seconds,1.196,
+finalai,service ready seconds,31.407,bytes 244883223
+finalai,lab seconds,28.286,ai cold
+finalai,total cold seconds,41.273,bytes 330520343 Mbps 100
+finalfull1,restore seconds,0.362,
+finalfull1,lab seconds,19.551,full cold
+finalfull1,total cold seconds,31.753,bytes 345593623 Mbps 100
+finalfull2,restore seconds,0.309,
+finalfull2,lab seconds,18.692,full cold
+finalfull2,total cold seconds,30.8,bytes 345593623 Mbps 100
+finalfull3,restore seconds,0.301,
+finalfull3,lab seconds,18.221,full cold
+finalfull3,total cold seconds,30.313,bytes 345593623 Mbps 100
+finalgeneral,restore seconds,0.296,
+finalgeneral,service ready seconds,30.299,bytes 244883223
+finalgeneral,lab seconds,22.003,general cold
+finalgeneral,total cold seconds,34.31,bytes 269326103 Mbps 100
+finalreboot,restore seconds,0.272,
+finalreboot,lab seconds,22.009,full cold
+finalreboot,total cold seconds,22.425,bytes 345593623 Mbps local
+finalreboot,lab seconds,29.027,full restart
+finalresume,restore seconds,1.078,
+finalresume,verified seconds,19.652,cold guest service seconds 19.135
+finalresume,save seconds,0.928,bytes 620761088
+finalresume,total cold seconds,21.329,bytes 345593623 Mbps local
+finalresume,verified seconds,1.637,resume guest service seconds 1.094
+finalresume,save seconds,0.866,bytes 603983872
+finalresume,verified seconds,1.634,resume guest service seconds 1.106
+finalserial,restore seconds,0.339,
+finalserial,lab seconds,20.244,full cold
+finalserial,total cold seconds,48.579,bytes 345593623 Mbps 100
+finalservice,restore seconds,0.3,
+finalservice,lab seconds,16.702,service cold
+finalservice,total cold seconds,28.801,bytes 244883223 Mbps 100
+first-stream,restore seconds,0.304,
+hundred54,restore seconds,0.265,
+hundred54,verified seconds,18.445,cold guest service seconds 18.355
+hundred54,resident verified seconds,0.082,native resume 0.0003 pause 0.0047
+hundred54,resident verified seconds,0.092,native resume 0.0005 pause 0.0055
+hundred54,resident verified seconds,0.117,native resume 0.0004 pause 0.0135
+hundred54,total cold seconds,27.205,bytes 247952653 Mbps 100
+integrated,restore seconds,0.947,
+integrated,lab seconds,30.959,full
+kernel1,hello early,0.29551316700235475,
+kernel1,hello serve,0.8583729579986539,
+lab51,hello early,0.2784050829941407,
+lab51,hello serve,0.9025834999920335,
+lab52,hello early,0.2841301669977838,
+lab52,hello serve,0.8820827919989824,
+lab54,hello early,0.2358777920017019,
+lab54,hello serve,0.7854023340041749,
+lab54,verified seconds,16.075,cold guest service seconds 15.986
+lab54,save seconds,0.897,bytes 637538304
+lab54,hello serve,0.860907791997306,
+lab54,verified seconds,1.195,resume guest service seconds 1.084
+packaged,restore seconds,0.28,
+packaged,verified seconds,20.443,cold guest service seconds 19.936
+packaged,resident verified seconds,0.503,native resume 0.0007 pause 0.0116
+packaged,total cold seconds,20.756,bytes 345593052 Mbps local
+paired-sprint1,restore seconds,0.438,
+paired-sprint1,verified seconds,20.421,cold guest service seconds 20.32
+paired-sprint1,resident verified seconds,0.112,native resume 0.0003 pause 0.0145
+paired-sprint1,total cold seconds,21.11,bytes 247952653 Mbps local
+paired-sprint2,restore seconds,0.165,
+paired-sprint2,verified seconds,16.048,cold guest service seconds 15.94
+paired-sprint2,resident verified seconds,0.095,native resume 0.0003 pause 0.0052
+paired-sprint2,total cold seconds,16.247,bytes 247952653 Mbps local
+paired-sprint3,restore seconds,0.286,
+paired-sprint3,verified seconds,18.859,cold guest service seconds 18.622
+paired-sprint3,resident verified seconds,0.123,native resume 0.0006 pause 0.0055
+paired-sprint3,total cold seconds,19.184,bytes 247952653 Mbps local
+paired-stream1,restore seconds,0.462,
+paired-stream1,verified seconds,20.35,cold guest service seconds 19.816
+paired-stream1,resident verified seconds,1.147,native resume 0.006 pause 0.0108
+paired-stream1,total cold seconds,20.841,bytes 345593052 Mbps local
+paired-stream2,restore seconds,0.324,
+paired-stream2,verified seconds,22.256,cold guest service seconds 20.849
+paired-stream2,resident verified seconds,2.819,native resume 0.0222 pause 0.0149
+paired-stream2,total cold seconds,22.611,bytes 345593052 Mbps local
+paired-stream3,restore seconds,0.286,
+paired-stream3,verified seconds,17.903,cold guest service seconds 17.192
+paired-stream3,resident verified seconds,1.569,native resume 0.0005 pause 0.0098
+paired-stream3,total cold seconds,18.222,bytes 345593052 Mbps local
+resident,restore seconds,0.276,
+resident,verified seconds,19.633,cold guest service seconds 19.114
+resident,resident verified seconds,0.528,native resume 0.0007 pause 0.0081
+resident,resident verified seconds,0.488,native resume 0.0003 pause 0.0046
+resident,resident verified seconds,0.509,native resume 0.0006 pause 0.0043
+resident,resident verified seconds,0.521,native resume 0.0006 pause 0.0043
+resident,resident verified seconds,0.507,native resume 0.0005 pause 0.0044
+resident,total cold seconds,20.256,bytes 345593623 Mbps local
+run54-boot,restore seconds,0.14,
+run54-boot,lab seconds,17.928,full cold
+run54-boot,total cold seconds,18.39,bytes 247952653 Mbps local
+run54-boot,lab seconds,26.235,full restart
+run54-full2,restore seconds,0.206,
+run54-full2,verified seconds,18.294,cold guest service seconds 18.184
+run54-full2,resident verified seconds,0.108,native resume 0.0008 pause 0.0083
+run54-full2,total cold seconds,26.753,bytes 247952653 Mbps 100
+run54-full3,restore seconds,0.171,
+run54-full3,verified seconds,20.1,cold guest service seconds 20.016
+run54-full3,resident verified seconds,0.156,native resume 0.0013 pause 0.0086
+run54-full3,total cold seconds,28.604,bytes 247952653 Mbps 100
+run54-service,restore seconds,0.176,
+run54-service,lab seconds,15.943,service cold
+run54-service,total cold seconds,24.601,bytes 147242253 Mbps 100
+second-stream,restore seconds,0.293,
+second-stream,lab seconds,18.649,full cold
+second-stream,total cold seconds,31.685,bytes 357361595 Mbps 100
+snapfast,installed,25.635,
+snapfast,live,26.611,clock skew 0.0
+snapfast,saved,1.347,1275072512 1282490368
+snapfast,live,2.617,clock skew 0.0
+snapfast,saved,1.313,1241518080 1247887360
+snapfast,live,2.628,clock skew 0.0
+snaplink,installed,28.152,
+snaplink,live,29.101,clock skew 1.72
+snaplink,saved,1.904,1711280128 1715552256
+snaplite,installed,22.833,
+snaplite,live,23.333,clock skew 0.0
+snaplite,saved,0.866,637538304 637538304
+snaplite,live,1.742,clock skew 0.0
+snaplite,saved,0.971,637538304 637538304
+snaplite,live,1.697,clock skew 0.0
+snapnew,installed,23.823,
+snapnew,live,24.907,clock skew 0.0
+snapnew,saved,1.36,1308626944 1320239104
+snapped,installed,25.416,
+snapped,live,26.344,clock skew 1.01
+snapped,saved,2.0,1778388992 1784758272
+snaptest,installed,21.726,
+test-shortcut-sprint,restore seconds,0.206,
+test-shortcut-sprint,verified seconds,16.779,cold guest service seconds 16.687
+test-shortcut-sprint,resident verified seconds,0.126,native resume 0.0007 pause 0.0091
+test-shortcut-sprint,total cold seconds,17.23,bytes 247952653 Mbps local
+v2large3,restore seconds,0.738,
+v2large3,verified seconds,24.78,cold guest service seconds 24.244
+v2large3,save seconds,0.893,bytes 654315520
+v2large3,verified seconds,1.662,resume guest service seconds 1.123
+v2large3,save seconds,0.876,bytes 654315520
+v2large3,verified seconds,1.66,resume guest service seconds 1.128
+v2lite1,restore seconds,0.73,
+v2lite1,verified seconds,24.745,cold guest service seconds 24.228
+v2lite1,save seconds,0.89,bytes 654315520
+v2lite1,verified seconds,1.657,resume guest service seconds 1.137
+v2lite1,save seconds,0.864,bytes 637538304
+v2lite1,verified seconds,1.682,resume guest service seconds 1.131
+v2lite2,restore seconds,0.821,
+v2lite2,verified seconds,24.664,cold guest service seconds 24.159
+v2lite2,save seconds,0.865,bytes 654315520
+v2lite2,verified seconds,1.655,resume guest service seconds 1.141
+v2lite2,save seconds,0.878,bytes 654315520
+v2lite2,verified seconds,1.694,resume guest service seconds 1.152
+v2reboot,restore seconds,0.726,
+v2service,restore seconds,0.72,
+v2stock,restore seconds,0.761,
+v2stock,lab seconds,36.665,full cold
+verified-full,restore seconds,0.803,
+verified-full,lab seconds,46.96,full cold
+verified-prebind,restore seconds,0.778,
+verified-service,restore seconds,0.818,
