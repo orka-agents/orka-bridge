@@ -130,3 +130,46 @@ fn event_streams_are_built_only_from_object_names() {
         assert!(EventStream::task_tool_calls(name).is_none(), "{name}");
     }
 }
+
+#[tokio::test(start_paused = true)]
+async fn places_are_read_a_few_at_a_time_and_the_whole_read_is_bounded() {
+    use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+    let pending = Arc::new(AtomicUsize::new(0));
+    let most = Arc::new(AtomicUsize::new(0));
+    let started = Instant::now();
+    let reads: Vec<_> = [5u64, 1, 3, 2, 1, 600]
+        .into_iter()
+        .enumerate()
+        .map(|(i, secs)| {
+            let (pending, most) = (pending.clone(), most.clone());
+            async move {
+                most.fetch_max(pending.fetch_add(1, SeqCst) + 1, SeqCst);
+                tokio::time::sleep(Duration::from_secs(secs)).await;
+                pending.fetch_sub(1, SeqCst);
+                i
+            }
+        })
+        .collect();
+    let read = within(PLACES_AT_ONCE, started + READ_LIMIT, reads).await;
+    // The slow place is cut off at the limit; the others keep their order and results.
+    assert_eq!(read, [Some(0), Some(1), Some(2), Some(3), Some(4), None]);
+    assert_eq!(most.load(SeqCst), PLACES_AT_ONCE);
+    assert_eq!(started.elapsed(), READ_LIMIT);
+
+    let started = Instant::now();
+    let quick: Vec<_> = (0..3)
+        .map(|i| async move {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            i
+        })
+        .collect();
+    assert_eq!(
+        within(PLACES_AT_ONCE, started + READ_LIMIT, quick).await,
+        [Some(0), Some(1), Some(2)]
+    );
+    assert_eq!(started.elapsed(), Duration::from_secs(1));
+    let none: Vec<std::future::Ready<()>> = Vec::new();
+    assert!(within(PLACES_AT_ONCE, started + READ_LIMIT, none)
+        .await
+        .is_empty());
+}

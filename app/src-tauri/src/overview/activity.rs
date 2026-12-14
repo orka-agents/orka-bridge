@@ -9,7 +9,8 @@ use crate::clusters::{commands::ClusterSession, ClusterError, RemoteAccess};
 use crate::overview_places::Lost;
 use serde::Serialize;
 use serde_json::Value;
-use std::{future::Future, sync::Arc};
+use std::{future::Future, pin::Pin, sync::Arc, task::Poll, time::Duration};
+use tokio::time::Instant;
 
 /// Entries shown per place, newest first.
 pub const SHOWN: usize = 50;
@@ -18,6 +19,10 @@ pub const MAX_TASKS: usize = 200;
 /// Tool calls kept per Task before the list is reported as partial.
 pub const MAX_TOOL_CALLS: usize = 200;
 const MESSAGE: usize = 512;
+/// How many places one Activity read asks at once.
+pub(crate) const PLACES_AT_ONCE: usize = 4;
+/// How long one Activity read may take in all; a place not read by then is unavailable.
+pub(crate) const READ_LIMIT: Duration = Duration::from_secs(45);
 /// Bridge names the Tasks its own Send tests create with this prefix.
 const BRIDGE_TASK: &str = "bridge-task-";
 
@@ -309,40 +314,97 @@ where
 {
     read_on(session, key, read).await.1
 }
-pub async fn read(session: &ClusterSession) -> Activity {
-    let mut places = Vec::new();
-    for place in session.places().places {
-        let mut view = PlaceActivity {
-            key: place.key.clone(),
-            state: "disconnected",
-            observed_at: None,
-            entries: Vec::new(),
-            connection: None,
-        };
-        let (connection, read) =
-            read_on(
-                session,
-                &place.key,
-                |access| async move { access.tasks().await },
-            )
-            .await;
-        view.connection = connection;
-        match read {
-            Ok(tasks) => {
-                view.state = if tasks.complete {
-                    "complete"
-                } else {
-                    "partial"
-                };
-                view.observed_at = Some(crate::overview::now());
-                view.entries = tasks.entries;
+/// Runs `futures` with at most `limit` pending at once, in order. Each output is `None` when its
+/// future had not finished, or not started, by `deadline`.
+pub(crate) async fn within<F: Future>(
+    limit: usize,
+    deadline: Instant,
+    futures: Vec<F>,
+) -> Vec<Option<F::Output>> {
+    let mut done: Vec<Option<F::Output>> = futures.iter().map(|_| None).collect();
+    let mut queue = futures.into_iter().enumerate();
+    let mut running: Vec<(usize, Pin<Box<F>>)> = Vec::new();
+    let all = std::future::poll_fn(|cx| loop {
+        while running.len() < limit.max(1) {
+            match queue.next() {
+                Some((i, future)) => running.push((i, Box::pin(future))),
+                None => break,
             }
-            Err(state) => view.state = state,
         }
-        places.push(view);
+        let before = running.len();
+        running.retain_mut(|(i, future)| match future.as_mut().poll(cx) {
+            Poll::Ready(output) => {
+                done[*i] = Some(output);
+                false
+            }
+            Poll::Pending => true,
+        });
+        if running.is_empty() {
+            return Poll::Ready(());
+        }
+        if running.len() == before {
+            return Poll::Pending;
+        }
+    });
+    let _ = tokio::time::timeout_at(deadline, all).await;
+    done
+}
+async fn place(session: &ClusterSession, key: String) -> PlaceActivity {
+    let mut view = PlaceActivity {
+        key,
+        state: "disconnected",
+        observed_at: None,
+        entries: Vec::new(),
+        connection: None,
+    };
+    let (connection, read) = read_on(
+        session,
+        &view.key,
+        |access| async move { access.tasks().await },
+    )
+    .await;
+    view.connection = connection;
+    match read {
+        Ok(tasks) => {
+            view.state = if tasks.complete {
+                "complete"
+            } else {
+                "partial"
+            };
+            view.observed_at = Some(crate::overview::now());
+            view.entries = tasks.entries;
+        }
+        Err(state) => view.state = state,
     }
-    // Places are read one after another, so recheck each before answering: one reloaded,
-    // reconnected or refused while a later place was read must not report its old runs.
+    view
+}
+pub async fn read(session: &ClusterSession) -> Activity {
+    let deadline = Instant::now() + READ_LIMIT;
+    let keys: Vec<String> = session
+        .places()
+        .places
+        .into_iter()
+        .map(|place| place.key)
+        .collect();
+    let reads = keys.iter().map(|key| place(session, key.clone())).collect();
+    let read = within(PLACES_AT_ONCE, deadline, reads).await;
+    // A place not read within the whole read's limit is unavailable, so one slow cluster cannot
+    // hold back the others' runs.
+    let mut places: Vec<PlaceActivity> = keys
+        .into_iter()
+        .zip(read)
+        .map(|(key, view)| {
+            view.unwrap_or_else(|| PlaceActivity {
+                connection: session.activity_connection(&key).0,
+                key,
+                state: "unavailable",
+                observed_at: None,
+                entries: Vec::new(),
+            })
+        })
+        .collect();
+    // Places finish at different times, so recheck each before answering: one reloaded,
+    // reconnected or refused while another place was read must not report its old runs.
     for view in &mut places {
         if let Some(state) = superseded(session, &view.key, view.connection) {
             view.state = state;

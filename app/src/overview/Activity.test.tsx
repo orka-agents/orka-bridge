@@ -248,6 +248,8 @@ test('a refused place, or a failed reread of an empty list, never says there are
   expect(await screen.findByText(/Can't list runs on team-two/)).toBeTruthy();
   await userEvent.click(screen.getByRole('button', { name: 'In progress' }));
   expect(screen.queryByText('Nothing is running or waiting.')).toBeNull();
+  await userEvent.click(screen.getByRole('button', { name: 'Failed' }));
+  expect(screen.queryByText('No failed runs among the latest runs.')).toBeNull();
   await userEvent.click(screen.getByRole('button', { name: 'All' }));
   expect(screen.queryByText('No runs yet on connected clusters.')).toBeNull();
   activity = { places: [read('one', []), read('two', [])] };
