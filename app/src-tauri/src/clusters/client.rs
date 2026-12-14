@@ -619,12 +619,18 @@ impl RemoteAccess {
     /// Overview Sessions: one Session's transcript. The transcript is JSONL inside the reply, so
     /// an escaped bearer such as `\u0073…` passes `item`'s check and is only decoded here. Every
     /// line is checked whole, before any message is cut: a bearer across the text limit would
-    /// otherwise survive as a prefix no check matches.
+    /// otherwise survive as a prefix no check matches. Orka gives a Session no UID, so its
+    /// creation time stands in for one: `None` when no Session has the name now, or the one that
+    /// has it was created at another time than `created_at`, the one the caller listed.
     pub(crate) async fn transcript(
         &self,
         name: &str,
-    ) -> Result<crate::overview_sessions::ParsedTranscript, ClusterError> {
+        created_at: u64,
+    ) -> Result<Option<crate::overview_sessions::ParsedTranscript>, ClusterError> {
         let value = self.item(OrkaItem::Session, name).await?;
+        if value.is_null() {
+            return Ok(None);
+        }
         let lines = value["transcript"].as_str().unwrap_or_default().lines();
         if lines
             .filter_map(|line| serde_json::from_str::<Value>(line).ok())
@@ -635,7 +641,9 @@ impl RemoteAccess {
         {
             return Err(ClusterError::Unavailable);
         }
-        crate::overview_sessions::transcript(&value, &self.binding.watched_namespace, name)
+        let read =
+            crate::overview_sessions::transcript(&value, &self.binding.watched_namespace, name)?;
+        Ok((crate::overview_sessions::created(&value) == Some(created_at)).then_some(read))
     }
     /// Overview Activity: completed and failed tool calls for the Task named `name` whose UID is
     /// `uid`, oldest first. Orka keys a Task's events by name, so the Task is read before and

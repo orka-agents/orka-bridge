@@ -7,16 +7,17 @@ import { placeLabels, settle, withAccess } from './model';
 import { merge, type PlaceSessions, readSessions, readTranscript, roleLabel, type Row, type Sessions, type Transcript } from './sessions-api';
 
 /** An expanded conversation, read again whenever its place is read again. A new connection remounts it (see the row key). */
-function TranscriptView({ placeKey, name, revision }: { placeKey: string; name: string; revision: number | null }) {
+function TranscriptView({ placeKey, name, createdAt, revision }: { placeKey: string; name: string; createdAt: number; revision: number | null }) {
   const [transcript, setTranscript] = useState<Transcript>();
   useEffect(() => {
     let cancelled = false;
-    void readTranscript(placeKey, name).then(value => { if (!cancelled) setTranscript(value); });
+    void readTranscript(placeKey, name, createdAt).then(value => { if (!cancelled) setTranscript(value); });
     return () => { cancelled = true; };
-  }, [placeKey, name, revision]);
+  }, [placeKey, name, createdAt, revision]);
   if (!transcript) return <p className="overview-activity-meta" role="status">Reading the conversation…</p>;
   if (transcript.state === 'denied') return <p className="overview-activity-meta" role="status">This account can't read this conversation.</p>;
   if (transcript.state === 'revoked') return <p className="overview-activity-meta" role="status">Connect to this cluster again to read the conversation.</p>;
+  if (transcript.state === 'replaced') return <p className="overview-activity-meta" role="status">This conversation was removed, or its name now belongs to a newer one, so its messages aren't shown.</p>;
   if (transcript.state !== 'complete' && transcript.state !== 'partial') return <p className="overview-activity-meta" role="status">Bridge couldn't read this conversation.</p>;
   // A partial read with nothing readable is not an empty conversation.
   if (!transcript.messages.length) return <p className="overview-activity-meta" role={transcript.state === 'partial' ? 'status' : undefined}>{transcript.state === 'partial' ? "Bridge couldn't read this conversation's messages." : 'No messages yet.'}</p>;
@@ -46,7 +47,7 @@ function Entry({ row, place }: { row: Row; place: string }) {
       <span className="overview-time"><RelativeTime value={row.updatedAt} /></span>
       <Disclosure label="Conversation" open={open} onOpenChange={setOpen} controls={id}>{null}</Disclosure>
     </div>
-    {open && <div id={id} className="overview-activity-details"><TranscriptView placeKey={row.placeKey} name={row.name} revision={row.readAt} /></div>}
+    {open && <div id={id} className="overview-activity-details"><TranscriptView placeKey={row.placeKey} name={row.name} createdAt={row.createdAt} revision={row.readAt} /></div>}
   </li>;
 }
 

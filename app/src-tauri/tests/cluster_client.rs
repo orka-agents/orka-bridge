@@ -3382,6 +3382,8 @@ async fn activity_tool_calls_follow_the_filtered_cursor_and_reject_other_streams
     }
 }
 
+const CREATED: &str = "2026-01-01T00:00:00Z";
+const CREATED_MS: u64 = 1767225600000;
 fn listed_session(name: &str, updated: &str, active: &str) -> Value {
     json!({"id":name,"name":name,"namespace":"agents","sessionType":"chat","messageCount":2,"inputTokens":1,
         "outputTokens":1,"activeTask":active,"createdAt":"2026-01-01T00:00:00Z","updatedAt":updated})
@@ -3408,7 +3410,7 @@ async fn sessions_read_every_page_skip_gateway_and_name_running_agents() {
     ];
     orka.items.lock().unwrap().insert(
         ("task".into(), "run-1".into()),
-        Ok(json!({"metadata":{"name":"run-1","namespace":"agents"},"spec":{"agentRef":{"name":"reader"},"prompt":"secret prompt"}})),
+        Ok(json!({"metadata":{"name":"run-1","namespace":"agents"},"spec":{"agentRef":{"name":"reader"},"sessionRef":{"name":"running"},"prompt":"secret prompt"}})),
     );
     let read = reply(bridge_engine::overview_sessions::read(&session).await);
     let place = &read["places"][0];
@@ -3462,11 +3464,17 @@ async fn sessions_read_at_most_ten_running_tasks_and_drop_finished_ones() {
     *orka.session_pages.lock().unwrap() = vec![json!({"items":items,"metadata":{}})];
     for i in 0..12 {
         let phase = if i == 0 { "Succeeded" } else { "Running" };
+        // `run-2` is now a Task of another Session.
+        let owner = if i == 2 {
+            "s-99".to_string()
+        } else {
+            format!("s-{i:02}")
+        };
         orka.items.lock().unwrap().insert(
             ("task".into(), format!("run-{i}")),
             Ok(
                 json!({"metadata":{"name":format!("run-{i}"),"namespace":"agents"},
-                "spec":{"agentRef":{"name":"reader"}},"status":{"phase":phase}}),
+                "spec":{"agentRef":{"name":"reader"},"sessionRef":{"name":owner}},"status":{"phase":phase}}),
             ),
         );
     }
@@ -3476,6 +3484,9 @@ async fn sessions_read_at_most_ten_running_tasks_and_drop_finished_ones() {
     assert_eq!(entries[0]["activeTask"], Value::Null);
     assert_eq!(entries[0]["agent"], Value::Null);
     assert_eq!(entries[1]["agent"], "reader");
+    // A Task under the name that belongs to another Session names no Agent here.
+    assert_eq!(entries[2]["activeTask"], "run-2");
+    assert_eq!(entries[2]["agent"], Value::Null);
     assert_eq!(entries[9]["agent"], "reader");
     // Past the read cap the Task still shows, without its Agent.
     assert_eq!(entries[10]["activeTask"], "run-10");
@@ -3608,10 +3619,16 @@ async fn transcript_reads_only_the_named_session_on_a_connected_place() {
     .join("\n");
     orka.items.lock().unwrap().insert(
         ("session".into(), "bridge-chat-1".into()),
-        Ok(json!({"name":"bridge-chat-1","namespace":"agents","transcript":lines,"messageCount":2})),
+        Ok(json!({"name":"bridge-chat-1","namespace":"agents","transcript":lines,"messageCount":2,"createdAt":CREATED})),
     );
     let read = reply(
-        bridge_engine::overview_sessions::read_transcript(&session, &key, "bridge-chat-1").await,
+        bridge_engine::overview_sessions::read_transcript(
+            &session,
+            &key,
+            "bridge-chat-1",
+            CREATED_MS,
+        )
+        .await,
     );
     assert_eq!(read["state"], "complete");
     assert_eq!(
@@ -3635,10 +3652,13 @@ async fn transcript_reads_only_the_named_session_on_a_connected_place() {
         assert!(!line.contains("static-fixture"));
         orka.items.lock().unwrap().insert(
             ("session".into(), "escaped".into()),
-            Ok(json!({"name":"escaped","namespace":"agents","transcript":line})),
+            Ok(json!({"name":"escaped","namespace":"agents","transcript":line,"createdAt":CREATED})),
         );
         let read = reply(
-            bridge_engine::overview_sessions::read_transcript(&session, &key, "escaped").await,
+            bridge_engine::overview_sessions::read_transcript(
+                &session, &key, "escaped", CREATED_MS,
+            )
+            .await,
         );
         assert_eq!(read["state"], "unavailable", "{line}");
         assert!(!read.to_string().contains("static-fixtur"));
@@ -3647,33 +3667,60 @@ async fn transcript_reads_only_the_named_session_on_a_connected_place() {
     // A reply for another Session is refused.
     orka.items.lock().unwrap().insert(
         ("session".into(), "other".into()),
-        Ok(json!({"name":"bridge-chat-1","namespace":"agents","transcript":""})),
+        Ok(json!({"name":"bridge-chat-1","namespace":"agents","transcript":"","createdAt":CREATED})),
     );
-    let read =
-        reply(bridge_engine::overview_sessions::read_transcript(&session, &key, "other").await);
+    let read = reply(
+        bridge_engine::overview_sessions::read_transcript(&session, &key, "other", CREATED_MS)
+            .await,
+    );
     assert_eq!(read["state"], "unavailable");
 
     orka.items.lock().unwrap().insert(
         ("session".into(), "hidden".into()),
         Err(failed(Check::Agents, CheckResult::PermissionDenied)),
     );
-    let read =
-        reply(bridge_engine::overview_sessions::read_transcript(&session, &key, "hidden").await);
+    let read = reply(
+        bridge_engine::overview_sessions::read_transcript(&session, &key, "hidden", CREATED_MS)
+            .await,
+    );
     assert_eq!(read["state"], "denied");
 
     // Path syntax and unknown places never reach Orka.
     let before = orka.item_calls.lock().unwrap().len();
-    let read =
-        reply(bridge_engine::overview_sessions::read_transcript(&session, &key, "a/b").await);
+    let read = reply(
+        bridge_engine::overview_sessions::read_transcript(&session, &key, "a/b", CREATED_MS).await,
+    );
     assert_eq!(read["state"], "unavailable");
     let read = reply(
         bridge_engine::overview_sessions::read_transcript(
             &session,
             "no-such-place",
             "bridge-chat-1",
+            CREATED_MS,
         )
         .await,
     );
     assert_eq!(read["state"], "disconnected");
     assert_eq!(orka.item_calls.lock().unwrap().len(), before);
+
+    // The Session now under the name was created at another time, or no Session has the name:
+    // the listed conversation is gone, so nothing is shown under it.
+    let mut replacement = json!({"name":"bridge-chat-1","namespace":"agents","transcript":"","createdAt":"2026-01-02T00:00:00Z"});
+    for reply_value in [replacement.take(), Value::Null] {
+        orka.items
+            .lock()
+            .unwrap()
+            .insert(("session".into(), "bridge-chat-1".into()), Ok(reply_value));
+        let read = reply(
+            bridge_engine::overview_sessions::read_transcript(
+                &session,
+                &key,
+                "bridge-chat-1",
+                CREATED_MS,
+            )
+            .await,
+        );
+        assert_eq!(read["state"], "replaced");
+        assert_eq!(read["messages"], json!([]));
+    }
 }

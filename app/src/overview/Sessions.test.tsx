@@ -83,7 +83,16 @@ test('opening a conversation reads only that Session and shows its messages', as
   expect(screen.getByText('Two files.…')).toBeTruthy();
   expect(screen.getByText('web_fetch')).toBeTruthy();
   expect(screen.getByText(/Showing the latest 2 messages/)).toBeTruthy();
-  expect(calls.filter(c => c[0] === 'overview_transcript').map(c => c[1])).toEqual([{ key: 'one', name: 'bridge-chat-1' }]);
+  expect(calls.filter(c => c[0] === 'overview_transcript').map(c => c[1])).toEqual([{ key: 'one', name: 'bridge-chat-1', createdAt: 1000 }]);
+});
+
+test('a conversation whose Session was removed or replaced shows none of the new messages', async () => {
+  ipc({ places: [read('one', [entry('bridge-chat-1')])] }, () => ({ state: 'replaced', messages: [] }));
+  render(<SessionList revision={rev} onCheck={noop} active places={places} />);
+  await screen.findByRole('listitem');
+  await userEvent.click(screen.getByRole('button', { name: /Conversation/ }));
+  expect(await screen.findByText(/This conversation was removed, or its name now belongs to a newer one/)).toBeTruthy();
+  expect(isTranscript({ state: 'replaced', messages: [{ role: 'user', text: 'hi', cut: false, tools: [], at: 1 }] })).toBe(false);
 });
 
 test('a refused or unreadable place says so and keeps the other places listed', async () => {

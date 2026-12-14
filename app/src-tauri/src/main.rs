@@ -232,8 +232,9 @@ async fn overview_transcript(
     session: tauri::State<'_, bridge_engine::clusters::commands::ClusterSession>,
     key: String,
     name: String,
+    created_at: u64,
 ) -> Result<bridge_engine::overview_sessions::Transcript, &'static str> {
-    Ok(bridge_engine::overview_sessions::read_transcript(&session, &key, &name).await)
+    Ok(bridge_engine::overview_sessions::read_transcript(&session, &key, &name, created_at).await)
 }
 #[tauri::command]
 async fn overview_places(
