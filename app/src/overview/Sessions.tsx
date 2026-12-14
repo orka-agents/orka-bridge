@@ -52,6 +52,9 @@ function Entry({ row, place }: { row: Row; place: string }) {
   </li>;
 }
 
+/** `workspace` is Overview's `<local workspace state>/<busy>` key; these states lead to a new boot. */
+const startingBoot = (workspace?: string) => ['starting', 'preparing', 'installing'].includes(workspace?.split('/')[0] ?? '');
+
 /** Sessions in this computer's workspace and on connected clusters, read only. Channel (gateway) Sessions aren't listed.
  * `revision` changes once per Overview visit or check, after its first places read lands; each new revision reads
  * conversations once. `onCheck` rereads Overview's places, which starts a new revision. */
@@ -90,6 +93,13 @@ export function SessionList({ active, places, revision, workspace, onCheck }: { 
   // places doesn't reread. A workspace starting or stopping changes `workspace` without a new revision; it reads again too.
   const readFor = useRef<number>(undefined);
   const readWorkspace = useRef(workspace);
+  useEffect(() => {
+    if (workspace === readWorkspace.current) return;
+    // A workspace change makes a read already under way stale: its answer is dropped and a fresh read follows it.
+    request.current++;
+    // A workspace starting brings a new boot, so this computer's rows from the old one go now; a stop keeps them.
+    if (startingBoot(workspace)) setSessions(previous => previous && { ...previous, places: previous.places.filter(p => p.key !== LOCAL) });
+  }, [workspace]);
   useEffect(() => {
     if (active && places && (revision !== readFor.current || workspace !== readWorkspace.current)) {
       readFor.current = revision; readWorkspace.current = workspace; start();

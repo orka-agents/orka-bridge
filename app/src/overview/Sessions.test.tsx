@@ -128,7 +128,7 @@ test("this computer's conversations list beside the clusters' and open the same 
   expect(remote.getAttribute('aria-label')).toBe('remote on team-one, 2 messages');
   await userEvent.click(within(local).getByRole('button', { name: /Conversation/ }));
   expect(await within(local).findByText('hello here')).toBeTruthy();
-  expect(calls.find(([c]) => c === 'overview_transcript')?.[1]).toEqual({ key: 'local', name: 'bridge-chat-local' });
+  expect(calls.find(([c]) => c === 'overview_transcript')?.[1]).toEqual({ key: 'local', name: 'bridge-chat-local', createdAt: 1000, connection: 7 });
 });
 
 test("an older workspace image says it can't list or read this computer's conversations", async () => {
@@ -240,15 +240,15 @@ test('a refusal from a places poll stands through a later inventory read until c
 });
 
 test('a Sessions read that lands after a refusal started a new revision shows none of its rows, even once readable again', async () => {
-  let answer: (value: unknown) => void = () => {};
+  let answer: ((value: unknown) => void) | undefined;
   ipc(undefined);
   mockIPC(command => command === 'overview_sessions' ? new Promise(resolve => { answer = resolve; }) : null);
   const at = (over: object) => ({ ...places, places: [{ ...places.places[0], ...over }] });
   const view = render(<SessionList onCheck={noop} active places={at({ access: 'connected', connection: 1 })} revision={rev} />);
-  await waitFor(() => expect(answer).not.toBe(undefined));
+  await waitFor(() => expect(answer).toBeDefined());
   view.rerender(<SessionList onCheck={noop} active places={at({ stale: true, access: 'denied', connection: 2 })} revision={rev} />);
   view.rerender(<SessionList onCheck={noop} active places={at({ access: 'connected', connection: 2 })} revision={rev} />);
-  answer({ places: [read('one', [entry('before-refusal')], { connection: 1 })] });
+  answer?.({ places: [read('one', [entry('before-refusal')], { connection: 1 })] });
   await new Promise(resolve => setTimeout(resolve, 20));
   expect(screen.queryAllByRole('listitem')).toHaveLength(0);
   expect(screen.queryByText('before-refusal')).toBeNull();
@@ -319,6 +319,29 @@ test("a workspace starting or stopping reads this computer's conversations again
   expect(calls).toHaveLength(1);
   view.rerender(<SessionList revision={rev} onCheck={noop} active places={places} workspace="ready" />);
   await waitFor(() => expect(calls).toHaveLength(2));
+});
+
+test("a workspace starting drops this computer's rows at once, and a read begun before the change is not shown", async () => {
+  const answers: ((value: unknown) => void)[] = [];
+  ipc(undefined);
+  mockIPC(command => command === 'overview_sessions' ? new Promise(resolve => { answers.push(resolve); }) : null);
+  const view = render(<SessionList revision={rev} onCheck={noop} active places={places} workspace="ready/false" />);
+  await waitFor(() => expect(answers).toHaveLength(1));
+  answers[0]({ places: [read('local', [entry('boot-a')], { connection: 1 })] });
+  expect(await screen.findAllByRole('listitem')).toHaveLength(1);
+  // A stop keeps the rows; a new read is asked for and left unanswered.
+  view.rerender(<SessionList revision={rev} onCheck={noop} active places={places} workspace="idle/false" />);
+  await waitFor(() => expect(answers).toHaveLength(2));
+  expect(screen.getAllByRole('listitem')).toHaveLength(1);
+  // A start drops them before any read answers, and the stop's read, still under way, is dropped when it lands.
+  view.rerender(<SessionList revision={rev} onCheck={noop} active places={places} workspace="starting/false" />);
+  expect(screen.queryAllByRole('listitem')).toHaveLength(0);
+  answers[1]({ places: [read('local', [entry('boot-a')], { connection: 1 })] });
+  await waitFor(() => expect(answers).toHaveLength(3));
+  expect(screen.queryAllByRole('listitem')).toHaveLength(0);
+  answers[2]({ places: [read('local', [entry('boot-b')], { connection: 2 })] });
+  expect(await screen.findByText('boot-b')).toBeTruthy();
+  expect(screen.queryByText('boot-a')).toBeNull();
 });
 
 test('a failed or unreadable Sessions read offers Check conversations again, and a complete one does not', async () => {
