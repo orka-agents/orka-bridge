@@ -1,0 +1,31 @@
+# Bridge ARM64 cold-start experiment
+
+The experiment boots real single-node k3s and installs the Orka chart from the Bridge preview bundle. It has two endpoints for measurement. The service run proves Kubernetes and Orka can serve without any worker pack. The full run also imports and verifies the five remaining images. Both runs start with fresh state. The disposable VM shuts down after the measurement.
+
+**Keep this out of release builds.** The guest deliberately leaves Bridge's bootstrap journal absent. The lab uses Helm directly with pinned offline values, bypassing the normal kmx installer and its target and ownership checks. It has no sign-in, credentials from the host, task execution, resume, upgrade or recovery path. The desktop readiness gate remains unchanged. The runner never selects an installed Bridge VM.
+
+## Run on Apple silicon
+
+Use Python 3.14 with `compression.zstd`, the macOS Swift toolchain, virtualization support and enough disk space for temporary sparse disks. Start at the repository root with the three local artifacts. Obtain the base hash independently from the person who built the lab. Use only a trusted base. The lab has no release signature.
+
+```sh
+python3.14 experiments/k3s/macos.py base.spz service.raw --sha256 "$BASE_SHA256"
+python3.14 experiments/k3s/macos.py base.spz service.raw --worker worker.raw --sha256 "$BASE_SHA256"
+```
+
+The runner copies the native helper sources into a temporary directory and adds a read-only third disk there. It compiles and signs that copy locally. The first timing covers compressed digest verification, sparse restore and disk sync. The second runs from native helper launch through the H1 guest service's successful completion. Compilation, staging the packs, acquisition and shutdown are outside those times. The VM uses four CPUs, 6 GiB of memory, a 16 GiB logical OS disk and an empty 32 GiB logical state disk. The lab uses a guest-local dummy interface for Kubernetes. The diagnostic guest never receives a host directory or model credential.
+
+The verified stage disk supplies the controller and publisher on the first pass. With both packs attached, the lab also imports and checks AI worker, general worker, session loader, Vekil and model launcher while the workloads start. The service check requires one Ready node, Kubernetes `/readyz`, bound Orka PVCs, successful CoreDNS and three Orka deployment rollouts and JSON status `ok` from Orka's proxied `/readyz`. Each included image must pass both archive hashing and exact CRI reference/config checks.
+
+## Prepare the lab artifacts
+
+1. Start with a **disposable unbooted copy** of the ARM64 preview `preview-3ba375ba` after applying the footprint changes. Keep the original intact. The reference numbers used a copy of the released filesystem with those package removals applied offline. Preserve the original blank state, boot assets and GPT. This is a builder operation for a Linux ARM64 VM.
+2. Select [k3s v1.35.11+k3s1](https://github.com/k3s-io/k3s/releases/tag/v1.35.11%2Bk3s1). Put `k3s-arm64`, `k3s-airgap-images-arm64.tar` and the [pinned profile](https://raw.githubusercontent.com/kaimahi-agents/kaimahi/eb872e8ba1ea5d28ba4640ef5004715eae2e35b4/internal/kmx/app/offline_profiles/orka-3cb1f0df-native-v1.json) as `kprofile.json` in the inputs directory. The base uses the [offline installation](https://docs.k3s.io/installation/airgap) image mechanism. Its launch flags are in the [server reference](https://docs.k3s.io/cli/server).
+3. With the copy's ext4 root mounted on a loop device at `$ROOT`, run `python3.14 experiments/k3s/prepare.py "$INPUTS" "$ROOT/opt/bridge/bundle" "$OUT"` using a new output directory. The builder checks the pinned files and selects just the ARM64 system images for CoreDNS, local storage, busybox and pause. The service and worker packs retain the original Bridge OCI archives. If the verified inputs change, review all pins together.
+4. On that disposable copy only, bind the Linux builder's dev, proc and sys filesystems into the chroot for package maintenance. Create an empty `$ROOT/.bridge-disposable-lab` marker. Run `sh experiments/k3s/assemble.sh "$ROOT" "$OUT/base.tar" experiments/k3s/cold_boot.py`. This **removes packages and replaces the guest startup path**. Unmount the bindings. Sync, cleanly remount the root, discard free space using `fstrim` with discard enabled and unmount. Do not boot this master copy or attach a real state disk.
+5. Pack the unmounted disk using `python3.14 experiments/k3s/sparse.py pack "$RAW" "$OUT/base.spz"`. Record the emitted SHA-256. Preserve it with a trusted manifest. The experimental format stores ordered, bounded data extents and reconstructs holes. Compare a restored disk against the raw source before use. The runner expects the specific service and worker hashes pinned in `macos.py`.
+6. Run `python3.14 -m unittest discover -s experiments/k3s` and repeat cold boots with a fresh state disk. The supplied runner handles disposal.
+
+## Integration boundary
+
+The next production step is a supported kmx local k3s target with isolated credentials and installation ownership. It needs persistent state and restart tests, a supported store and worker path, signed layer manifests, resumable downloads, and a task gate until the necessary worker layers are present. Keep model setup and task readiness separate. A service-only measurement does not certify the first task. The lab receives pre-staged disk packs and does not download them during the run.
