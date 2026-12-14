@@ -1669,7 +1669,7 @@ impl OrkaRead for OrkaFixture {
             seeded.unwrap_or_else(|| match item {
                 // A Task nobody seeded is one in the namespace, under its own synthesized UID.
                 OrkaItem::Task => Ok(
-                    json!({"metadata":{"name":name,"namespace":namespace,"uid":format!("uid-{name}")}}),
+                    json!({"metadata":{"name":name,"namespace":namespace,"uid":format!("uid-{name}"),"creationTimestamp":"2026-01-01T00:00:00Z"}}),
                 ),
                 OrkaItem::Session => Err(AccessOutcome::Unavailable),
             })
@@ -3198,7 +3198,7 @@ async fn activity_tool_calls_follow_the_filtered_cursor_and_reject_other_streams
     let (session, _) = connected_activity_session(&api, &orka).await;
     orka.items.lock().unwrap().insert(
         ("task".into(), "run-1".into()),
-        Ok(json!({"metadata":{"name":"run-1","namespace":"agents","uid":"uid-run-1"}})),
+        Ok(json!({"metadata":{"name":"run-1","namespace":"agents","uid":"uid-run-1","creationTimestamp":"2026-01-01T00:00:00Z"}})),
     );
     let key = reply(session.places())["places"][0]["key"]
         .as_str()
@@ -3317,7 +3317,11 @@ async fn activity_tool_calls_follow_the_filtered_cursor_and_reject_other_streams
     // The row's Task was deleted and its name reused before the read: no events are read.
     *orka.tool_pages.lock().unwrap() =
         vec![page(0, 3, vec![event(3, "ToolCallCompleted", "web_fetch")])];
-    let task = |uid: &str| Ok(json!({"metadata":{"name":"run-1","namespace":"agents","uid":uid}}));
+    let task = |uid: &str| {
+        Ok(
+            json!({"metadata":{"name":"run-1","namespace":"agents","uid":uid,"creationTimestamp":"2026-01-01T00:00:00Z"}}),
+        )
+    };
     *orka.task_items.lock().unwrap() = [task("uid-replacement")].into();
     let read = reply(
         bridge_engine::overview_activity::tool_calls(&session, &key, "run-1", "uid-run-1").await,
@@ -3337,6 +3341,30 @@ async fn activity_tool_calls_follow_the_filtered_cursor_and_reject_other_streams
     );
     assert_eq!(read["state"], "complete");
     assert_eq!(read["calls"][0]["tool"], "web_fetch");
+    // Orka keys events by the Task's name: calls recorded before this Task was created are an
+    // earlier Task's, and a Task without a creation time is not confirmed.
+    let created = |at: &str| {
+        Ok(
+            json!({"metadata":{"name":"run-1","namespace":"agents","uid":"uid-run-1","creationTimestamp":at}}),
+        )
+    };
+    *orka.task_items.lock().unwrap() = [
+        created("2026-01-02T00:00:00Z"),
+        created("2026-01-02T00:00:00Z"),
+    ]
+    .into();
+    let read = reply(
+        bridge_engine::overview_activity::tool_calls(&session, &key, "run-1", "uid-run-1").await,
+    );
+    assert_eq!(read, json!({"state":"complete","calls":[]}));
+    *orka.task_items.lock().unwrap() = [Ok(
+        json!({"metadata":{"name":"run-1","namespace":"agents","uid":"uid-run-1"}}),
+    )]
+    .into();
+    let read = reply(
+        bridge_engine::overview_activity::tool_calls(&session, &key, "run-1", "uid-run-1").await,
+    );
+    assert_eq!(read["state"], "unavailable");
     let read =
         reply(bridge_engine::overview_activity::tool_calls(&session, &key, "run-1", "").await);
     assert_eq!(read["state"], "unavailable");

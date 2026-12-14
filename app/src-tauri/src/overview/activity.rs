@@ -104,7 +104,7 @@ fn text(value: &Value, max: usize) -> Option<String> {
         .filter(|s| !s.is_empty() && s.len() <= max)
         .map(str::to_owned)
 }
-fn millis(value: &Value) -> Option<u64> {
+pub(crate) fn millis(value: &Value) -> Option<u64> {
     let stamp: k8s_openapi::jiff::Timestamp = value.as_str()?.parse().ok()?;
     u64::try_from(stamp.as_millisecond()).ok()
 }
@@ -168,13 +168,17 @@ pub(crate) struct ToolPage {
     /// An event without a tool name or time was left out, so the list is not complete.
     pub dropped: bool,
 }
-/// Tool-call events from one filtered page.
+/// Tool-call events from one filtered page. Orka keys a Task's events by its name, so events
+/// recorded before `since`, the Task's creation, belong to an earlier Task of that name and are
+/// left out. Kubernetes records creation to the second, so only an earlier Task's events from
+/// that same second could still pass.
 pub(crate) fn tool_page(
     page: &Value,
     namespace: &str,
     task: &str,
     after: u64,
     page_size: usize,
+    since: u64,
 ) -> Result<ToolPage, ClusterError> {
     let bad = ClusterError::Unavailable;
     let latest = page["latestSeq"].as_u64().ok_or(bad)?;
@@ -211,6 +215,7 @@ pub(crate) fn tool_page(
             _ => continue,
         };
         match (text(&event["toolName"], 256), millis(&event["createdAt"])) {
+            (_, Some(at)) if at < since => {}
             (Some(tool), Some(at)) => calls.push(ToolCall { tool, failed, at }),
             _ => dropped = true,
         }
@@ -305,8 +310,8 @@ where
     }
 }
 /// Runs `read` with the place's current access. The result stands only if the place still has
-/// the same connection afterwards and was not refused or revoked meanwhile; otherwise the
-/// error says which (`revoked` for a new connection).
+/// the same connection revision afterwards and was not refused or revoked meanwhile; otherwise
+/// the error says which (`unavailable` for a new revision, to be read again).
 pub(crate) async fn with_access<'a, T, F>(
     session: &'a ClusterSession,
     key: &str,

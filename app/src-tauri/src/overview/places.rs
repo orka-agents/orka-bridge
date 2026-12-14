@@ -391,14 +391,18 @@ impl Inventory {
         let result = access.inventory().await;
         let mut state = self.state.lock().unwrap();
         let refused = matches!(result, Err(ClusterError::Denied));
-        let revision = refused.then(|| state.next_generation());
+        let starts_revision = refused
+            && state.entries.get(key).is_some_and(|entry| {
+                entry.generation == generation && !entry.denied && entry.connection.is_some()
+            });
+        let revision = starts_revision.then(|| state.next_generation());
         if let Some(entry) = state.entries.get_mut(key) {
             // Reload/re-Use while a read was in flight revokes that response.
             if entry.generation == generation {
                 entry.view.stale = result.is_err();
                 // A new refusal starts a new connection revision, so Activity and Sessions read
                 // before it can't show their rows again once the place is readable again.
-                if refused && !entry.denied && entry.connection.is_some() {
+                if revision.is_some() {
                     entry.connection = revision;
                 }
                 // A refusal stands until a read succeeds; a later network error does not clear it.

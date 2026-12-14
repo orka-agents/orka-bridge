@@ -1,6 +1,6 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import { Button } from '../components/Button';
-import { type LiveAgents, type Observation, type Places, type RunAgent, readAgents, readFiles, readPlaces, type SavedFiles, unavailableAgents } from './api';
+import { type LiveAgents, type Observation, type Place, type Places, type RunAgent, readAgents, readFiles, readPlaces, type SavedFiles, unavailableAgents } from './api';
 import { agentRows, buildCards, clusterGroups, type CompleteAgents, type Inputs, filteredLabel, isEmpty, summaryLabel } from './model';
 import { PlaceNotes } from './places';
 import { AgentListRow } from './card';
@@ -26,6 +26,8 @@ export type OverviewProps = {
 };
 const focusNotes = { present: 'Not shown in Overview yet.', gone: 'The original agent is no longer available. Your saved result is unchanged.', cannotCheck: 'Cannot check this agent. Your saved result is unchanged.' };
 const complete = (v?: LiveAgents): v is CompleteAgents => v?.state === 'complete' && v.installation !== null && v.observedAt !== null;
+/** A place a failed places read couldn't reach: stale, and no longer connected unless its access was already lost. */
+const unreached = (p: Place): Place => ({ ...p, stale: true, access: p.access === 'connected' ? 'disconnected' : p.access });
 const hasRunningSend = (value?: Places) => value?.places.some(p => p.agents.some(a => a.record?.verdict === 'running')) || value?.unobserved.some(a => a.verdict === 'running');
 export default function Overview({ onNewAgent, active, runBusy, localAiConnected, activeDocumentId, workspaceKey, onOpenDocument, onChatDocument, onRunDocument, onOpenExample, onChooseWorkspace, onCounts, onSavedCount, workspaceNote, localUnavailable, filesRevision = 0, placesRevision = 0, focus: navigationFocus, focusPending = false, onRetryFocus }: OverviewProps) {
   const aiReasonId = useId();
@@ -66,7 +68,7 @@ export default function Overview({ onNewAgent, active, runBusy, localAiConnected
       const value = await readPlaces();
       if (cancelled) return;
       setPlaceError(!value);
-      setPlaces(previous => value ?? (previous && { ...previous, places: previous.places.map(p => ({ ...p, stale: true })) }));
+      setPlaces(previous => value ?? (previous && { ...previous, places: previous.places.map(unreached) }));
       if (first) setActivityRevision(v => v + 1);
       // Poll known unfinished work; completion also invalidates a read that missed the initial checkpoint.
       if (hasRunningSend(value)) timer = setTimeout(() => { void list(false); }, 500);
@@ -114,7 +116,7 @@ export default function Overview({ onNewAgent, active, runBusy, localAiConnected
       if (target) setPlaceError(!value);
       const seen = value?.places.find(p => p.key === target?.key);
       // Other places were not queried by this refresh, so keep their cached freshness.
-      setPlaces(previous => value ?? (target && previous && { ...previous, places: previous.places.map(p => p.key === target.key ? { ...p, stale: true } : p) }) ?? previous);
+      setPlaces(previous => value ?? (target && previous && { ...previous, places: previous.places.map(p => p.key === target.key ? unreached(p) : p) }) ?? previous);
       // A navigation is a new Overview pass for Recent activity; the scoped polls that follow are not.
       if (navigate && target) setActivityRevision(v => v + 1);
       // Scoped reads include other places' cached records; only this destination or Send can keep them polling.
