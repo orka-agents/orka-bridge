@@ -43,7 +43,7 @@ test('Show agent in Recent activity clears the filters, expands the agent row an
   ipc(undefined, undefined, { places: [{ key: 'team', state: 'complete', observedAt: 9500, connection: 1, entries: [run] }] });
   render(<Overview {...props} />);
   expect(within(await row()).getByRole('button', { name: 'Show places for reader' }).getAttribute('aria-expanded')).toBe('false');
-  const show = await screen.findByRole('button', { name: 'Show remote-reader on team' });
+  const show = await screen.findByRole('button', { name: 'Show agent remote-reader on team' });
   await userEvent.type(screen.getByRole('textbox', { name: 'Filter by name' }), 'nothing');
   await waitFor(() => expect(screen.queryByRole('article', { name: 'reader' })).toBeNull());
   await userEvent.click(show);

@@ -65,7 +65,7 @@ test('each run names its agent and place, and only a bound agent on the board ge
   expect(within(failed).getByText('model unavailable')).toBeTruthy();
   expect(failed.textContent).toContain('Bridge test');
   expect(within(gone).queryByRole('button', { name: /Show/ })).toBeNull();
-  await userEvent.click(within(bound).getByRole('button', { name: 'Show reader on team-one' }));
+  await userEvent.click(within(bound).getByRole('button', { name: 'Show agent reader on team-one' }));
   expect(show).toHaveBeenCalledWith('one/agent-one');
   expect(screen.getByText("Runs on this computer aren't listed here yet.")).toBeTruthy();
 });

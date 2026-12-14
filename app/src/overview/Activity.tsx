@@ -51,7 +51,7 @@ function Entry({ row, place, agentShown, onShowAgent, onRevoked }: { row: Row; p
       </div>
       <StatusPill state={view.status}>{view.pill}</StatusPill>
       <span className="overview-time"><RelativeTime value={latest(row)} /></span>
-      {agentShown && row.agentUid && <Button size="small" aria-label={`Show ${subject} on ${place}`} onClick={() => onShowAgent(`${row.placeKey}/${row.agentUid}`)}>Show agent</Button>}
+      {agentShown && row.agentUid && <Button size="small" aria-label={`Show agent ${subject} on ${place}`} onClick={() => onShowAgent(`${row.placeKey}/${row.agentUid}`)}>Show agent</Button>}
       <Disclosure label="Tool calls" open={open} onOpenChange={setOpen} controls={id}>{null}</Disclosure>
     </div>
     {row.message && <p className="overview-activity-message">{row.message}</p>}
