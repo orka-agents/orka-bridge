@@ -11,7 +11,11 @@ from unittest.mock import Mock, patch
 
 from compression import zstd
 
+import appliance
 import cold_boot
+import delivery
+import macos
+import slim
 import prepare
 import snapshot
 import sparse
@@ -78,14 +82,101 @@ class LabTests(unittest.TestCase):
 
     def test_lab_disk_layouts(self):
         service, full = 512, 1536
-        for n, result in [(service, (False, False)), (full, (True, False))]:
-            self.assertEqual(cold_boot.stage_mode(io.BytesIO(bytes(n)), service, full), result)
         marker = b'bridge-lab-prebind-v1'.ljust(512, b'\0')
-        disk = io.BytesIO(bytes(full) + marker)
-        self.assertEqual(cold_boot.stage_mode(disk, service, full), (True, True))
-        for case in [bytes(1), bytes(service) + marker, bytes(full + 512), bytes(full) + marker[:-1]]:
+        for n, mode in [(service, 'service'), (full, 'full')]:
+            disk = io.BytesIO(bytes(n) + marker)
+            self.assertEqual(cold_boot.stage_mode(disk, service, full), (mode, False))
+        for mode in ['full', 'service', 'general', 'ai']:
+            stream = ('bridge-stream-' + mode).encode().ljust(512, b'\0')
+            disk = io.BytesIO(bytes(full) + stream)
+            self.assertEqual(cold_boot.stage_mode(disk, service, full), (mode, True))
+        for case in [bytes(1), bytes(service), bytes(full), bytes(full + 512), bytes(full) + marker[:-1],
+                     bytes(service) + stream, bytes(full) + b'bridge-stream-unknown'.ljust(512, b'\0')]:
             with self.assertRaises(ValueError):
                 cold_boot.stage_mode(io.BytesIO(case), service, full)
+
+    def test_archive_plan_matches_guest_and_skips_other_worker(self):
+        rows = [dict(name=n, stage='service' if n in prepare.SERVICES else 'worker')
+                for n in prepare.SERVICES + prepare.WORKERS]
+        for lazy in (None, 'general', 'ai'):
+            selected = list(delivery.ranges('services', 'workers', lazy))
+            self.assertEqual([r[1] for r in selected],
+                             [r['name'] for r in cold_boot.selection(rows, lazy or 'full')])
+            if lazy:
+                self.assertEqual(len(selected), 6)
+                self.assertIn(lazy + '-worker', [r[1] for r in selected])
+                self.assertEqual(selected[3][2], 91340800)
+        services = list(delivery.ranges('services', None, None))
+        self.assertEqual([r[1] for r in services], list(prepare.SERVICES))
+        with self.assertRaises(ValueError):
+            list(delivery.ranges('services', None, 'general'))
+
+    def test_no_worker_requests_until_service_gate(self):
+        from types import SimpleNamespace
+        from concurrent.futures import ThreadPoolExecutor
+        args = SimpleNamespace(base=self.disk, service='service', worker='worker', lazy='ai', rate_mbps=100)
+        self.disk.touch()
+        channel = Mock()
+        channel.recv.side_effect = [b'D', b'D', b'X']
+        with ThreadPoolExecutor(max_workers=1) as pool, patch.object(delivery.Pipeline, 'load', return_value=1) as load:
+            plan = delivery.Pipeline(self.root, args, pool, 0)
+            plan.begin('ai')
+            with self.assertRaises(RuntimeError):
+                plan.transfer(channel)
+        self.assertEqual([call.args[0][0] for call in load.call_args_list], ['service', 'service'])
+        self.assertEqual(channel.sendall.call_count, 2)
+
+    def test_http_range_validates_length_offset_and_hash(self):
+        self.disk.write_bytes(b'hello world')
+        expected = hashlib.sha256(b'world').hexdigest()
+        result = delivery.download(self.disk, self.copy, 100, 6, 5, expected)
+        self.assertEqual(result.read_bytes(), b'world')
+        with self.assertRaises(ValueError):
+            delivery.download(self.disk, self.archive, 100, 5, 5, expected)
+        with self.assertRaises(ValueError):
+            delivery.download(self.disk, self.root / 'truncated', 100, 6, 6, expected)
+
+    def test_import_rejects_wrong_marker_and_corrupt_archive(self):
+        row = dict(name='image', stage='service', bytes=4, sha256=hashlib.sha256(b'data').hexdigest())
+        pool = Mock()
+        source = Mock()
+        source.write.return_value = 1
+        source.read.return_value = b'X'
+        with self.assertRaises(ConnectionError):
+            cold_boot.imports(pool, source, [row], 'service', True, Mock())
+        pool.submit.assert_not_called()
+        with patch.object(cold_boot, 'DATA', self.root):
+            for index, payload in enumerate((b'dat', b'bad!', b'data')):
+                row['name'] = 'archive' + str(index)
+                if index == 2:
+                    result = cold_boot.receive(io.BytesIO(payload), row)
+                    self.assertEqual(result[0].read_bytes(), b'data')
+                else:
+                    with self.assertRaises(ValueError):
+                        cold_boot.receive(io.BytesIO(payload), row)
+
+    def test_boot_header_bounds_and_arm_signature(self):
+        with patch.object(appliance, 'SIZE', 1024), patch.object(appliance, 'BOOT', 512):
+            def boot(tag, size, signature):
+                header = appliance.HEADER.pack(tag, size, 2)
+                self.disk.write_bytes((bytes(512) + header + bytes(56) + signature + b'rd').ljust(1024, b'\0'))
+                appliance.extract_boot(self.disk, self.root)
+            for args in [(b'BADMAGIC', 60, b'ARMd'), (appliance.MAGIC, 512, b'ARMd'), (appliance.MAGIC, 60, b'nope')]:
+                with self.assertRaises(ValueError):
+                    boot(*args)
+                self.assertFalse((self.root / 'kernel').exists())
+            boot(appliance.MAGIC, 60, b'ARMd')
+            self.assertEqual((self.root / 'initrd').read_bytes(), b'rd')
+            with self.assertRaises(FileExistsError):
+                boot(appliance.MAGIC, 60, b'ARMd')
+
+    def test_slim_rejects_unpinned_input_and_wrong_architecture(self):
+        (self.root / 'images.json').write_bytes(b'[]')
+        with self.assertRaises(ValueError):
+            slim.build(self.root, self.copy, 'unused')
+        self.assertFalse(self.copy.exists())
+        with self.assertRaises(ValueError):
+            slim.strip_elf(b'\x7fELF\x02\x01' + bytes(30), 'unused', self.root)
 
     def test_restart_rejects_stale_and_absent_pods(self):
         def status(ident):
@@ -231,6 +322,23 @@ class LabTests(unittest.TestCase):
         supervisor.recv.side_effect = receipt
         with self.assertRaises(RuntimeError):
             snapshot.save(self.root, supervisor, proc)
+
+    def test_resident_checks_challenge_every_resume_and_advance_sequence(self):
+        supervisor = Mock()
+        verify = Mock()
+        supervisor.recv.side_effect = lambda *_: b'K' + supervisor.sendall.call_args.args[0][1:]
+        with patch.object(macos.time, 'sleep'), patch.object(snapshot, 'check_live') as live, patch('builtins.print'):
+            self.assertEqual(macos.resident_checks(supervisor, verify, 2, 5), 5)
+            self.assertEqual(live.call_count, 2)
+            self.assertEqual([row.args[0] for row in supervisor.sendall.call_args_list],
+                             [op + struct.pack('<Q', idx) for idx, op in enumerate([b'P', b'R', b'P', b'R'], 1)])
+            live.side_effect = RuntimeError('stale response')
+            with self.assertRaises(RuntimeError):
+                macos.resident_checks(supervisor, verify, 1, 5)
+            supervisor.recv.side_effect = [b'K' + struct.pack('<Q', 1), b'K' + struct.pack('<Q', 1)]
+            with self.assertRaises(RuntimeError):
+                macos.resident_checks(supervisor, verify, 1, 5)
+            self.assertEqual(live.call_count, 3)
 
     def test_assembly_requires_disposable_mount(self):
         script = Path(__file__).with_name('assemble.sh')

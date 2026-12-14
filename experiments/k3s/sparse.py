@@ -1,4 +1,4 @@
-"""Bounded sparse-Zstandard transport for the disposable 16 GiB ARM64 base."""
+"""Bounded sparse-Zstandard transport for the disposable 2 GiB ARM64 base."""
 import argparse
 from compression import zstd
 import errno
@@ -8,10 +8,10 @@ from pathlib import Path
 import struct
 import time
 
-SIZE = 16 << 30
+SIZE = 2 << 30
 CHUNK = 1 << 20
 HEADER = struct.Struct('>QI')
-MAGIC = b'BRIDGE-LAB-ZSTD-1\n'
+MAGIC = b'BRIDGE-LAB-ZSTD-3\n'
 
 
 def pack(raw, target):

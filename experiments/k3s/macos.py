@@ -1,5 +1,6 @@
 """Time a fresh disposable Bridge k3s guest on Apple silicon."""
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import json
 import os
 from pathlib import Path
@@ -12,15 +13,15 @@ import time
 import uuid
 
 import snapshot
-from prepare import checked
+from appliance import extract_boot
+from delivery import Pipeline, artifact
 from sparse import restore
 
 REPO = Path(__file__).resolve().parents[2]
-SERVICE = '30dfbe73aad2fcd694fa882cdcb3c4a7f6de4a9fb90b4db5ee3394a5ac49acb3'
-WORKER = '55dfb5f3190a906b756b4587b8e6b02e194112b154bfeb92e21bda92a9850ab5'
+SERVICE = '38f7802da725daac8676d0896d459c764ec34eb8a1b8e3780d49812113239066'
+WORKER = '79a276e2122b0a52fdc99e5b5c5ad48efc521d1f5dd2593a340a8401ca453282'
 
-
-def helper(tmp, snapshots=False):
+def helper(tmp, snapshots=False, streaming=False, resident=False):
     native = Path('app/src-tauri/native/macos')
     script = Path('scripts/build-vm-helper-macos.sh')
     shutil.copytree(REPO / native, tmp / native)
@@ -28,6 +29,15 @@ def helper(tmp, snapshots=False):
     shutil.copy2(REPO / script, tmp / script)
     config = tmp / native / 'HelperConfiguration.swift'
     source = config.read_text()
+    start = '        let efi = URL(fileURLWithPath: installationPath)'
+    end = '        let platform = VZGenericPlatformConfiguration()'
+    if source.count(start) != 1 or source.count(end) != 1:
+        raise RuntimeError('unexpected boot loader')
+    source = source[:source.index(start)] + """        let directoryURL = URL(fileURLWithPath: installationPath)
+        let loader = VZLinuxBootLoader(kernelURL: directoryURL.appendingPathComponent("kernel"))
+        loader.initialRamdiskURL = directoryURL.appendingPathComponent("initrd")
+        loader.commandLine = "root=/dev/vda rootfstype=ext4 rw console=hvc0 noresume systemd.unit=multi-user.target"
+""" + source[source.index(end):]
     old = '(stateDiskPath, "bridge-state")].map'
     new = ('(stateDiskPath, "bridge-state"), '
            '(URL(fileURLWithPath: osDiskPath).deletingLastPathComponent().appendingPathComponent("stage.raw").path, '
@@ -38,6 +48,10 @@ def helper(tmp, snapshots=False):
     config.write_text(source.replace(old, new).replace(attachment, 'readOnly: $0.1 == "bridge-staging",'))
     if snapshots:
         snapshot.enable(tmp / native)
+    elif resident:
+        snapshot.add_port(tmp / native, 'lab')
+    elif streaming:
+        snapshot.add_port(tmp / native, 'transfer')
     subprocess.run(['bash', tmp / script], check=True)
     return tmp / 'app/src-tauri/gen/apple-helper/BridgeVM'
 
@@ -56,7 +70,30 @@ def setup(exe, root, memory):
                 mac=[2, *os.urandom(5)])
 
 
-def session(exe, root, ident, config, first, saved=None, save_next=False):
+def supervisor_call(channel, op, sequence):
+    tag = struct.pack('<Q', sequence)
+    channel.sendall(op + tag)
+    require(channel.recv(9, socket.MSG_WAITALL) == b'K' + tag)
+
+
+def resident_checks(supervisor, verify, count, delay):
+    sequence = 1
+    for _ in range(count):
+        started = time.monotonic()
+        supervisor_call(supervisor, b'P', sequence)
+        paused = time.monotonic() - started
+        time.sleep(delay)
+        started = time.monotonic()
+        supervisor_call(supervisor, b'R', sequence + 1)
+        native = time.monotonic() - started
+        snapshot.check_live(verify)
+        print('resident verified seconds', round(time.monotonic() - started, 3),
+              'native resume', round(native, 4), 'pause', round(paused, 4), flush=True)
+        sequence += 2
+    return sequence
+
+
+def session(exe, root, ident, config, first, saved=None, save_next=False, pipeline=None, resident=0, delay=5):
     resuming = saved is not None and not first
     (root / 'config').write_text(json.dumps(dict(config, createEFI=first)))
     supervisor, child_s = socket.socketpair()
@@ -69,7 +106,7 @@ def session(exe, root, ident, config, first, saved=None, save_next=False):
         with child_s, child_g, (root / 'config').open('rb') as cfg, (root / 'owner').open('ab+') as owner:
             channels = dict(config=cfg, supervisor=child_s, guest=child_g, ownership=owner)
             flags = [x for name, f in channels.items() for x in ('--' + name + '-fd', str(f.fileno()))]
-            io = inlet if saved is not None else subprocess.DEVNULL
+            io = inlet if saved is not None or pipeline else subprocess.DEVNULL
             started = time.monotonic()
             proc = subprocess.Popen([exe, *flags], pass_fds=[f.fileno() for f in channels.values()],
                                     stdin=io, stdout=io, stderr=subprocess.DEVNULL, cwd=root,
@@ -107,7 +144,9 @@ def session(exe, root, ident, config, first, saved=None, save_next=False):
                 hello = receive('hello')
                 require(hello['stage'] == stage and hello.get('acceptedBootNonce') == (None if i == 1 else boot['bootNonce']))
                 require(send(i, 'boot', boot if i == 1 else dict(boot, stateCreation='existing'))['op'] == 'ready')
-            while time.monotonic() - started < 240:
+            if pipeline:
+                pipeline.transfer(verify)
+            while time.monotonic() - started < 1200:
                 i += 1
                 result = send(i, 'readiness')
                 require(result['op'] == 'infrastructure' and result['body']['phase'] is None)
@@ -129,8 +168,8 @@ def session(exe, root, ident, config, first, saved=None, save_next=False):
                     snapshot.save(root, supervisor, proc)
                     return verified
                 elapsed = verified
-            supervisor.sendall(b'G' + struct.pack('<Q', 1))
-            require(supervisor.recv(9, socket.MSG_WAITALL) == b'K' + struct.pack('<Q', 1))
+            sequence = resident_checks(supervisor, verify, resident, delay) if state == 'ready' else 1
+            supervisor_call(supervisor, b'G', sequence)
             require(send(i + 1, 'shutdown')['op'] == 'ready')
             require(proc.wait(timeout=150) == 0)
             if state != 'ready':
@@ -152,44 +191,65 @@ def main():
     parser.add_argument('service', type=Path)
     parser.add_argument('--worker', type=Path)
     parser.add_argument('--sha256', required=True)
-    parser.add_argument('--prebind', action='store_true', help='use prebound local storage and faster probe checks')
+    parser.add_argument('--stream', action='store_true', help='boot during pack transfer')
+    parser.add_argument('--lazy', choices=('ai', 'general'), help='request one worker path after service readiness')
+    parser.add_argument('--rate-mbps', type=int, help='replay a private HTTP transfer at the selected rate')
     parser.add_argument('--restarts', type=int, choices=range(0, 11), default=0)
+    parser.add_argument('--resident', type=int, choices=range(0, 11), default=0)
     parser.add_argument('--snapshots', type=int, choices=range(0, 11), default=0)
     parser.add_argument('--pause-seconds', type=int, default=5)
-    parser.add_argument('--memory-gib', type=int, choices=range(2, 7), default=6)
+    parser.add_argument('--memory-gib', type=int, choices=range(2, 7), default=2)
     args = parser.parse_args()
-    if args.prebind and not args.worker:
-        parser.error('--prebind requires --worker')
-    if args.restarts and not args.prebind:
-        parser.error('--restarts requires --prebind')
-    if args.snapshots and (not args.prebind or args.restarts):
-        parser.error('--snapshots requires --prebind and cannot be combined with --restarts')
+    if args.lazy and (not args.stream or not args.worker):
+        parser.error('--lazy requires --stream and --worker')
+    if args.rate_mbps is not None and not 5 <= args.rate_mbps <= 10000:
+        parser.error('--rate-mbps must be between 5 and 10000')
+    if (args.resident or args.snapshots or args.restarts) and (args.stream or not args.worker):
+        parser.error('resume and restart require a complete local stage disk')
+    if sum(bool(n) for n in (args.resident, args.snapshots, args.restarts)) > 1:
+        parser.error('choose one of --snapshots, --resident or --restarts')
     if not 1 <= args.pause_seconds <= 180:
         parser.error('--pause-seconds must be between 1 and 180')
     os.umask(0o077)
-    with tempfile.TemporaryDirectory(prefix='bridge-k3s-') as folder:
+    with tempfile.TemporaryDirectory(prefix='bridge-k3s-') as folder, ThreadPoolExecutor(max_workers=1) as pool:
         root = Path(folder).resolve()
-        exe = helper(root, bool(args.snapshots))
-        with (root / 'stage.raw').open('xb') as stage:
-            for path, digest in ((args.service, SERVICE), (args.worker, WORKER)):
-                if path:
-                    with checked(path, digest).open('rb') as src:
-                        shutil.copyfileobj(src, stage)
-            if args.prebind:
-                stage.write(b'bridge-lab-prebind-v1'.ljust(512, b'\0'))
+        exe = helper(root, bool(args.snapshots), args.stream, args.resident)
+        mode = args.lazy or ('full' if args.worker else 'service')
         started = time.monotonic()
-        restore(args.base, root / 'os.raw', args.sha256)
-        print('restore seconds', round(time.monotonic() - started, 3), flush=True)
+        base = args.base
+        if args.rate_mbps:
+            base = artifact(base, root, 'base.spz', args.rate_mbps, args.sha256)
+        total = base.stat().st_size
+        pipeline = Pipeline(root, args, pool, started) if args.stream else None
+        if pipeline:
+            pipeline.begin(mode)
+        else:
+            with (root / 'stage.raw').open('xb') as stage:
+                for path, digest, name in [(args.service, SERVICE, 'service.raw'), (args.worker, WORKER, 'worker.raw')]:
+                    if path:
+                        pack = artifact(path, root, name, args.rate_mbps, digest)
+                        with pack.open('rb') as src:
+                            shutil.copyfileobj(src, stage)
+                        total += pack.stat().st_size
+                stage.write(b'bridge-lab-prebind-v1'.ljust(512, b'\0'))
+        restoring = time.monotonic()
+        restore(base, root / 'os.raw', args.sha256)
+        extract_boot(root / 'os.raw', root)
+        print('restore seconds', round(time.monotonic() - restoring, 3), flush=True)
         config = setup(exe, root, args.memory_gib)
         ident = str(uuid.uuid4())
-        mode = 'prebound' if args.prebind else 'full' if args.worker else 'service-only'
-        saved = {} if args.snapshots else None
+        saved = {} if args.snapshots or args.resident else None
         for trial in range(args.restarts + args.snapshots + 1):
             if trial and args.snapshots:
                 time.sleep(args.pause_seconds)
-            elapsed = session(exe, root, ident, config, trial == 0, saved, trial < args.snapshots)
+            overhead = time.monotonic() - started
+            elapsed = session(exe, root, ident, config, trial == 0, saved, trial < args.snapshots,
+                              pipeline, args.resident, args.pause_seconds)
             if saved is None:
                 print('lab seconds', round(elapsed, 3), mode, 'restart' if trial else 'cold', flush=True)
+            if not trial:
+                print('total cold seconds', round(overhead + elapsed, 3), 'bytes', pipeline.total if pipeline else total,
+                      'Mbps', args.rate_mbps or 'local', flush=True)
 
 
 if __name__ == '__main__':

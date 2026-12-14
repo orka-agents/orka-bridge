@@ -13,17 +13,24 @@ def replace_once(source, old, new):
     return source.replace(old, new)
 
 
-def enable(native):
+def add_port(native, name):
     config = native / 'HelperConfiguration.swift'
     port = """        let verify = VZVirtioConsolePortConfiguration()
-        verify.name = "ai.orka.bridge.lab"
+        verify.name = "ai.orka.bridge.PORT"
         verify.isConsole = false
         verify.attachment = VZFileHandleSerialPortAttachment(fileHandleForReading: .standardInput,
                                                             fileHandleForWriting: .standardOutput)
         console.ports[1] = verify
 """
+    if name not in ('transfer', 'lab'):
+        raise ValueError('invalid lab port')
+    port = port.replace('.PORT', '.' + name)
     anchor = '        configuration.consoleDevices = [console]'
     config.write_text(replace_once(config.read_text(), anchor, port + anchor))
+
+
+def enable(native):
+    add_port(native, 'lab')
     driver = native / 'VirtualizationDriver.swift'
     source = replace_once(driver.read_text(), '        try configuration.validate()', """        try configuration.validate()
         guard #available(macOS 14, *) else { throw HelperConfigurationError.system }

@@ -2,6 +2,7 @@
 import errno
 import hashlib
 import json
+import mmap
 import os
 from pathlib import Path
 import shutil
@@ -9,6 +10,7 @@ import struct
 import subprocess
 import sys
 import time
+from contextlib import nullcontext
 from concurrent.futures import ThreadPoolExecutor
 
 ROOT = Path('/opt/bridge/k3s-lab')
@@ -53,29 +55,54 @@ def wait(label, ok, seconds=90):
     raise TimeoutError
 
 
-def fetch(rows, stage):
-    paths = []
-    with open('/dev/vdc', 'rb') as stream:
-        for row in rows:
-            if row['stage'] != stage:
-                continue
-            stream.seek(row['offset'])
-            path = DATA / (row['name'] + '.tar')
-            size = row['bytes']
-            h = hashlib.sha256()
-            with path.open('xb') as dst:
-                while size:
-                    block = stream.read(min(size, 1024 * 1024))
-                    if not block:
-                        raise ValueError('stage is truncated')
-                    size -= len(block)
-                    h.update(block)
-                    dst.write(block)
-            if h.hexdigest() != row['sha256']:
-                raise ValueError('stage identity mismatch')
-            paths.append((path, row))
+class StageReader:
+    def __init__(self, fd, buffer):
+        self.fd = fd
+        self.buffer = buffer
+
+    def read(self, count):
+        n = os.readv(self.fd, [memoryview(self.buffer)[:count]])
+        return self.buffer[:n]
+
+
+def receive(stream, row):
+    path = DATA / (row['name'] + '.tar')
+    size = row['bytes']
+    digest = hashlib.sha256()
+    with path.open('xb') as dst:
+        while size:
+            block = stream.read(min(size, 1024 * 1024))
+            if not block:
+                raise ValueError('stage is truncated')
+            size -= len(block)
+            digest.update(block)
+            dst.write(block)
+    if digest.hexdigest() != row['sha256']:
+        raise ValueError('stage identity mismatch')
+    return path, row
+
+
+def direct(path, flags):
+    return os.open(path, flags | os.O_DIRECT)
+
+
+def imports(pool, stream, rows, stage, streaming, runtime):
+    jobs = []
+    for row in rows:
+        if row['stage'] != stage:
+            continue
+        if streaming:
+            if stream.write(b'D') != 1:
+                raise ConnectionError('archive request failed')
+            if stream.read(1) != b'A':
+                raise ConnectionError('archive transfer failed')
+        with open('/dev/vdc', 'rb', buffering=0, opener=direct) as disk, mmap.mmap(-1, 1 << 20) as buf:
+            disk.seek(row['offset'])
+            item = receive(StageReader(disk.fileno(), buf), row)
+        runtime.result()
+        jobs.append(pool.submit(import_one, item))
     mark(stage + '-verified')
-    return paths
+    return jobs
 
 
 def import_one(pair):
@@ -123,13 +150,25 @@ def verify():
 
 def stage_mode(disk, service_bytes, total_bytes):
     size = disk.seek(0, os.SEEK_END)
-    if size in (service_bytes, total_bytes):
-        return size == total_bytes, False
+    disk.seek(max(size - 512, 0))
+    tag = disk.read(512)
     if size == total_bytes + 512:
-        disk.seek(total_bytes)
-        if disk.read(512) == b'bridge-lab-prebind-v1'.ljust(512, b'\0'):
-            return True, True
+        for kind in ('full', 'service', 'general', 'ai'):
+            if tag == ('bridge-stream-' + kind).encode().ljust(512, b'\0'):
+                return kind, True
+    if size in (service_bytes + 512, total_bytes + 512) and tag == b'bridge-lab-prebind-v1'.ljust(512, b'\0'):
+        return ('full' if size == total_bytes + 512 else 'service'), False
     raise ValueError('unknown stage disk layout')
+
+
+def selection(rows, mode):
+    if mode == 'service':
+        return [r for r in rows if r['stage'] == 'service']
+    if mode in ('general', 'ai'):
+        return [r for r in rows if not r['name'].endswith('-worker') or r['name'] == mode + '-worker']
+    if mode != 'full':
+        raise ValueError('invalid stage selection')
+    return rows
 
 
 def prepare_storage():
@@ -194,7 +233,7 @@ init = """      initContainers:
           args:
             - |
               for i in $(seq 1 40); do
-                wget -T 1 -q -O /dev/null http://orka-api-workspace-publisher:8080/v1/health && exit 0
+                timeout 1 wget -T 1 -q -O /dev/null http://orka-api-workspace-publisher.orka-system.svc.cluster.local.:8080/v1/health && exit 0
                 sleep 0.25
               done
               exit 1
@@ -248,7 +287,7 @@ def verify_restart(rows):
         verify()
         for check in checks:
             check.result()
-    mark('all-images-and-orka-ready')
+    mark('live-checks-passed')
 
 
 LAB_PORT = Path('/dev/virtio-ports/ai.orka.bridge.lab')
@@ -305,9 +344,10 @@ def main():
     service_bytes = sum(r['bytes'] for r in rows if r['stage'] == 'service')
     total_bytes = sum(r['bytes'] for r in rows)
     with open('/dev/vdc', 'rb') as disk:
-        full, prebind = stage_mode(disk, service_bytes, total_bytes)
+        mode, streaming = stage_mode(disk, service_bytes, total_bytes)
+    rows = selection(rows, mode)
     prepared = DATA / 'lab-installed'
-    restarting = prebind and prepared.is_file() and prepared.read_bytes() == b'prebind-v1'
+    restarting = mode == 'full' and not streaming and prepared.is_file() and prepared.read_bytes() == b'prebind-v1'
     if not restarting:
         DATA.mkdir(mode=0o700)
     LOG.write_text('')
@@ -320,49 +360,62 @@ def main():
     if not restarting:
         images.mkdir(parents=True)
         shutil.copyfile(ROOT / 'system.tar', images / 'system.tar')
-    options = ['--kube-controller-manager-arg=pvclaimbinder-sync-period=1s'] if prebind else []
+    options = ['--kube-controller-manager-arg=pvclaimbinder-sync-period=1s']
     run('systemd-run', '--unit=bridge-k3s-lab', '--property=Delegate=yes', '--property=StandardOutput=null',
         '--property=StandardError=null', K3S, 'server', '--node-name=bridge-lab', '--data-dir', str(DATA),
         '--write-kubeconfig', CONFIG, '--write-kubeconfig-mode=0600', '--node-ip=192.0.2.2',
         '--bind-address=192.0.2.2', '--advertise-address=192.0.2.2', '--flannel-iface=lab0',
-        '--flannel-backend=host-gw', '--disable=traefik,servicelb,metrics-server', '--disable-helm-controller', *options)
+        '--kube-proxy-arg=iptables-min-sync-period=0s',
+        '--flannel-backend=host-gw', '--disable=traefik,servicelb,metrics-server,local-storage', '--disable-helm-controller', *options)
     mark('server-started')
-    services = [] if restarting else fetch(rows, 'service')
-    wait('runtime', lambda: Path('/run/k3s/containerd/containerd.sock').exists() and
-         run(K3S,'crictl','info',check=False,timeout=4), 15)
-    with ThreadPoolExecutor(max_workers=2) as pool:
-        jobs = [pool.submit(import_one, item) for item in services]
+
+    def ready():
+        return Path('/run/k3s/containerd/containerd.sock').exists() and run(
+            K3S, 'crictl', 'info', check=False, timeout=4)
+
+    def provision():
         wait('kube-api', lambda: kube('get', '--raw=/readyz').strip() == b'ok', 60)
         if restarting:
+            return
+        prepare_storage()
+
+    def install():
+        storage.result()
+        mark('install-start')
+        run('helm', 'install', 'orka', str(ROOT / 'chart.tgz'), '--create-namespace', '-n', NS,
+            '--kubeconfig', CONFIG, '-f', str(ROOT / 'values.json'), *faster_checks(), timeout=100)
+        mark('installed')
+
+    transfer = Path('/dev/virtio-ports/ai.orka.bridge.transfer')
+    with ThreadPoolExecutor(max_workers=4) as pool, (
+            transfer.open('r+b', buffering=0) if streaming else nullcontext()) as channel:
+        runtime = pool.submit(wait, 'runtime', ready, 20)
+        storage = pool.submit(provision)
+        if restarting:
+            runtime.result()
+            storage.result()
             verify_restart(rows)
             return
-        if prebind:
-            prepare_storage()
-        else:
-            wait('node-ready', nodes_ready, 60)
-            for job in jobs:
+        services = imports(pool, channel, rows, 'service', streaming, runtime)
+        install()
+        wait('node-ready', nodes_ready, 60)
+        for job in services:
+            job.result()
+        if mode in ('general', 'ai'):
+            verify()
+            mark('service-ready')
+            if channel.write(b'R') != 1:
+                raise ConnectionError('service signal failed')
+        if mode != 'service':
+            for job in imports(pool, channel, rows, 'worker', streaming, runtime):
                 job.result()
-        mark('install-start')
-        overrides = faster_checks() if prebind else []
-        run('helm', 'install', 'orka', str(ROOT / 'chart.tgz'), '--create-namespace', '-n', NS,
-            '--kubeconfig', CONFIG, '-f', str(ROOT / 'values.json'), *overrides, timeout=100)
-        mark('installed')
-        if prebind:
-            wait('node-ready', nodes_ready, 60)
-            for job in jobs:
-                job.result()
-        jobs = []
-        if full:
-            jobs = [pool.submit(import_one, item) for item in fetch(rows, 'worker')]
         verify()
-        for j in jobs:
-            j.result()
-        if prebind:
+        if mode == 'full' and not streaming:
             prepared.write_bytes(b'prebind-v1')
             if LAB_PORT.is_char_device():
                 run('systemd-run', '--unit=bridge-lab-check', '--property=StandardOutput=null',
                     '--property=StandardError=null', '/usr/bin/python3', str(Path(__file__).resolve()), 'check-lab')
-        mark('all-images-and-orka-ready' if full else 'service-only')
+        mark('ready-' + mode)
 
 
 if __name__ == '__main__':
