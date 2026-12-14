@@ -270,16 +270,17 @@ fn lost(lost: Lost) -> &'static str {
         Lost::Disconnected => "disconnected",
     }
 }
-/// Why a result read on connection `read_on` no longer stands, if it doesn't: the place has a
-/// new connection, or its access was refused or revoked since.
+/// Why a result read on connection `read_on` no longer stands, if it doesn't: the place's
+/// access was refused or revoked since, or it has a new connection revision. A place that is
+/// readable again on a new revision reports the read as unavailable, to be read again.
 pub(crate) fn superseded(
     session: &ClusterSession,
     key: &str,
     read_on: Option<u64>,
 ) -> Option<&'static str> {
     match session.activity_connection(key) {
-        (now, _) if now != read_on => Some("revoked"),
         (_, Err(why @ (Lost::Denied | Lost::Revoked))) => Some(lost(why)),
+        (now, _) if now != read_on => Some("unavailable"),
         _ => None,
     }
 }

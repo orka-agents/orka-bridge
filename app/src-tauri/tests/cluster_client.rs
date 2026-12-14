@@ -698,7 +698,9 @@ async fn overview_places_report_access_and_connection_for_send_polls() {
     let key = first[0]["key"].as_str().unwrap().to_owned();
     let denied = reply(session.overview_one(&key).await);
     assert_eq!(denied[0]["access"], "denied");
-    assert_eq!(denied[0]["connection"], connection);
+    // A refusal starts a new revision, kept while the place is unreachable or readable again.
+    assert_ne!(denied[0]["connection"], connection);
+    let connection = denied[0]["connection"].as_u64().unwrap();
     *orka.fail.lock().unwrap() = Some(AccessOutcome::Unavailable);
     assert_eq!(
         reply(session.overview().await)[0]["access"],
@@ -1487,6 +1489,8 @@ struct OrkaFixture {
     tool_calls: Mutex<Vec<(String, u64)>>,
     // Task item replies in read order; the Task with UID `uid-<name>` once they run out.
     task_items: Mutex<std::collections::VecDeque<Result<Value, AccessOutcome>>>,
+    /// The bearer each event-page and item read sent, in order.
+    read_bearers: Mutex<Vec<String>>,
 }
 impl Default for OrkaFixture {
     fn default() -> Self {
@@ -1511,6 +1515,7 @@ impl Default for OrkaFixture {
             tool_pages: Mutex::default(),
             tool_calls: Mutex::default(),
             task_items: Mutex::default(),
+            read_bearers: Mutex::default(),
         }
     }
 }
@@ -1600,12 +1605,16 @@ impl OrkaRead for OrkaFixture {
         &'a self,
         _: &'a kube::Client,
         _: &'a TargetBinding,
-        _: &'a str,
+        bearer: &'a str,
         _: &'a str,
         stream: EventStream<'a>,
         after: u64,
     ) -> Pin<Box<dyn Future<Output = Result<Value, AccessOutcome>> + Send + 'a>> {
         Box::pin(async move {
+            self.read_bearers.lock().unwrap().push(bearer.into());
+            if self.rejected.lock().unwrap().iter().any(|b| b == bearer) {
+                return Err(failed(Check::Agents, CheckResult::AuthenticationRejected));
+            }
             assert_eq!(stream.kind(), EventKind::TaskToolCalls);
             assert_eq!(stream.types(), ["ToolCallCompleted", "ToolCallFailed"]);
             let mut calls = self.tool_calls.lock().unwrap();
@@ -1618,12 +1627,16 @@ impl OrkaRead for OrkaFixture {
         &'a self,
         _: &'a kube::Client,
         _: &'a TargetBinding,
-        _: &'a str,
+        bearer: &'a str,
         item: OrkaItem,
         namespace: &'a str,
         name: &'a str,
     ) -> Pin<Box<dyn Future<Output = Result<Value, AccessOutcome>> + Send + 'a>> {
         Box::pin(async move {
+            self.read_bearers.lock().unwrap().push(bearer.into());
+            if self.rejected.lock().unwrap().iter().any(|b| b == bearer) {
+                return Err(failed(Check::Agents, CheckResult::AuthenticationRejected));
+            }
             assert_eq!(item, OrkaItem::Task);
             self.task_items.lock().unwrap().pop_front().unwrap_or_else(|| {
                 Ok(json!({"metadata":{"name":name,"namespace":namespace,"uid":format!("uid-{name}")}}))
@@ -2878,6 +2891,41 @@ async fn connected_activity_session(
 }
 
 #[tokio::test]
+async fn a_refused_inventory_read_starts_a_new_connection_revision() {
+    let api = Arc::new(ApiFixture::default());
+    let orka = Arc::new(OrkaFixture::default());
+    let (session, _) = connected_activity_session(&api, &orka).await;
+    let place = || reply(session.places())["places"][0].clone();
+    let first = place()["connection"].as_u64().unwrap();
+    let read = reply(bridge_engine::overview_activity::read(&session).await);
+    assert_eq!(read["places"][0]["connection"], first);
+
+    *orka.fail_at.lock().unwrap() = Some((
+        OrkaResource::AgentInventory,
+        failed(Check::Agents, CheckResult::PermissionDenied),
+    ));
+    session.overview().await;
+    let refused = place();
+    assert_eq!(refused["access"], "denied");
+    let second = refused["connection"].as_u64().unwrap();
+    assert_ne!(second, first);
+    // A refusal that continues keeps the revision it started.
+    session.overview().await;
+    assert_eq!(place()["connection"], second);
+
+    // Readable again on the same access: the revision stays, so rows read before the refusal
+    // (on `first`) stay dropped until Activity reads the place again.
+    *orka.fail_at.lock().unwrap() = None;
+    session.overview().await;
+    let recovered = place();
+    assert_eq!(recovered["access"], "connected");
+    assert_eq!(recovered["connection"], second);
+    let read = reply(bridge_engine::overview_activity::read(&session).await);
+    assert_eq!(read["places"][0]["state"], "complete");
+    assert_eq!(read["places"][0]["connection"], second);
+}
+
+#[tokio::test]
 async fn activity_reads_every_task_page_and_shows_newest_first() {
     let api = Arc::new(ApiFixture::default());
     let orka = Arc::new(OrkaFixture::default());
@@ -3062,6 +3110,53 @@ async fn activity_reports_partial_denied_unavailable_and_disconnected_places() {
     let again = reply(bridge_engine::overview_activity::read(&session).await);
     assert_eq!(again["places"][0]["state"], "disconnected");
     assert_ne!(again["places"][0]["connection"].as_u64().unwrap(), old);
+}
+
+#[tokio::test]
+async fn tool_call_reads_renew_a_rejected_minted_token_once() {
+    let (_api, orka, session) = minted_then_rejected().await;
+    // The place is read once with the minted token, which Orka then rejects on a tool-call read.
+    let rejected = std::mem::take(&mut *orka.rejected.lock().unwrap());
+    assert!(!session.overview().await[0].stale);
+    *orka.rejected.lock().unwrap() = rejected;
+    let key = reply(session.places())["places"][0]["key"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    *orka.tool_pages.lock().unwrap() = vec![
+        json!({"namespace":"agents","streamType":"task","streamID":"run-1","afterSeq":0,"latestSeq":0,"events":[]}),
+    ];
+    let read = reply(
+        bridge_engine::overview_activity::tool_calls(&session, &key, "run-1", "uid-run-1").await,
+    );
+    assert_eq!(read["state"], "complete");
+    let sent = orka.read_bearers.lock().unwrap().clone();
+    assert_eq!(sent[..2], ["issued-fixture", "issued-fixture-2"]);
+    assert!(sent[2..].iter().all(|b| b == "issued-fixture-2"));
+    assert!(!session.places().access_lost);
+}
+
+#[tokio::test]
+async fn a_bearer_lost_on_a_tool_call_read_drops_the_place_and_asks_to_connect_again() {
+    let api = Arc::new(ApiFixture::default());
+    let orka = Arc::new(OrkaFixture::default());
+    let (session, _) = connected_activity_session(&api, &orka).await;
+    let key = reply(session.places())["places"][0]["key"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    // Orka rejects the kubeconfig token, which Bridge cannot renew.
+    orka.rejected.lock().unwrap().push("static-fixture".into());
+    let read = reply(
+        bridge_engine::overview_activity::tool_calls(&session, &key, "run-1", "uid-run-1").await,
+    );
+    assert_ne!(read["state"], "complete");
+    assert_eq!(reply(session.places())["places"][0]["access"], "revoked");
+    let calls = orka.calls.lock().unwrap().len();
+    let activity = reply(bridge_engine::overview_activity::read(&session).await);
+    assert_eq!(activity["places"][0]["state"], "revoked");
+    assert_eq!(activity["places"][0]["entries"], json!([]));
+    assert_eq!(orka.calls.lock().unwrap().len(), calls);
 }
 
 #[tokio::test]
