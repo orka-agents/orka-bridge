@@ -6,82 +6,73 @@
       "use": "package",
       "name": "debian-base",
       "version": "20261026-2643",
-      "path": "base/debian-13-genericcloud-amd64-20261026-2643.qcow2",
-      "url": "https://cloud.debian.org/images/cloud/trixie/20261026-2643/debian-13-genericcloud-amd64-20261026-2643.qcow2",
-      "bytes": 341114880,
-      "sha256": "dd7f5e92d879a983d757fc6acd8c5df0294abd9ba57137b29f8c863bb74a6904"
+      "path": "base/debian-12-genericcloud-amd64-20261026-2643.qcow2",
+      "url": "https://cloud.debian.org/images/cloud/bookworm/20261026-2643/debian-12-genericcloud-amd64-20261026-2643.qcow2",
+      "bytes": 349831168,
+      "sha256": "24036a8b79cbb11d809752c60f2f885b1a3b02b1d663faa0b648eb87bd7a256e"
     },
     {
       "use": "package",
       "name": "containerd",
-      "version": "1.7.24~ds1-6+deb13u1",
-      "path": "debs/containerd_1.7.24~ds1-6+deb13u1_amd64.deb",
-      "url": "https://snapshot.debian.org/file/b94e66123488675d2c7b132e483aff618b49d680/containerd_1.7.24~ds1-6%2Bdeb13u1_amd64.deb",
-      "bytes": 32784720,
-      "sha256": "ed708deb96fe476a3bce4efa5c0538dfbcf717ab9a7c7944ba7260342c25899c"
-    },
-    {
-      "use": "package",
-      "name": "docker-cli",
-      "version": "26.1.5+dfsg1-9+deb13u1",
-      "path": "debs/docker-cli_26.1.5+dfsg1-9+deb13u1_amd64.deb",
-      "url": "https://snapshot.debian.org/file/d9b02095dbc5852a13be358abd7a3803bbb9109b/docker-cli_26.1.5%2Bdfsg1-9%2Bdeb13u1_amd64.deb",
-      "bytes": 7337444,
-      "sha256": "e78ac35b7a21652546ca1a739f63e4f31fe52e4385a9baf7020be400c594f23d"
+      "version": "1.6.20~ds1-1+deb12u3",
+      "path": "debs/containerd_1.6.20~ds1-1+deb12u3_amd64.deb",
+      "url": "https://snapshot.debian.org/file/e02e060cfddc39750c77c0be214518335f8b82f1/containerd_1.6.20~ds1-1%2Bdeb12u3_amd64.deb",
+      "bytes": 25903404,
+      "sha256": "8669d264eeb0fcdb4a0b1ba436ab88ec5dafde4a66e1278ec279d830db4c2216"
     },
     {
       "use": "package",
       "name": "docker.io",
-      "version": "26.1.5+dfsg1-9+deb13u1",
-      "path": "debs/docker.io_26.1.5+dfsg1-9+deb13u1_amd64.deb",
-      "url": "https://snapshot.debian.org/file/452692208974097edebbc5d90d507ce1ba96deaa/docker.io_26.1.5%2Bdfsg1-9%2Bdeb13u1_amd64.deb",
-      "bytes": 23037844,
-      "sha256": "142fe32f839a20720b2e6074b8d28d883b01bc45345f7315586b0c2d348dae87"
+      "version": "20.10.24+dfsg1-1+deb12u1+b6",
+      "path": "debs/docker.io_20.10.24+dfsg1-1+deb12u1+b6_amd64.deb",
+      "url": "https://snapshot.debian.org/file/1aba04557d836d5f14c0d701b876d21d0df82b0f/docker.io_20.10.24%2Bdfsg1-1%2Bdeb12u1%2Bb6_amd64.deb",
+      "bytes": 36256664,
+      "sha256": "daf8ff8f7aa53e8533d38e386fcc2a11e8f3891210776fb78a84b98feb4eea0e"
     },
     {
       "use": "package",
       "name": "jq",
-      "version": "1.7.1-6+deb13u4",
-      "path": "debs/jq_1.7.1-6+deb13u4_amd64.deb",
-      "url": "https://snapshot.debian.org/file/1abd1c3cd80df560d8158085020843db31dd60c5/jq_1.7.1-6%2Bdeb13u4_amd64.deb",
-      "bytes": 78900,
-      "sha256": "7350392f700e20e46b7ae174a57f54e4ea106dd559753646d629b4e618bf2bff"
+      "version": "1.6-2.1+deb12u3",
+      "path": "debs/jq_1.6-2.1+deb12u3_amd64.deb",
+      "url": "https://snapshot.debian.org/file/d0e91f6f967992a3754f905777bbfc2b6695fdef/jq_1.6-2.1%2Bdeb12u3_amd64.deb",
+      "bytes": 64432,
+      "sha256": "c25f3fda201207ed98b1d63686f2d81b9dfeb99f1ab2d1d35fb3f7b6a1c107dc"
     },
     {
       "use": "package",
       "name": "libjq1",
-      "version": "1.7.1-6+deb13u4",
-      "path": "debs/libjq1_1.7.1-6+deb13u4_amd64.deb",
-      "url": "https://snapshot.debian.org/file/c1db16b6f4eec66701c884a7e528d14557939a80/libjq1_1.7.1-6%2Bdeb13u4_amd64.deb",
-      "bytes": 167808,
-      "sha256": "70bb2cbd66d5ada4349067ae9f61d0560b3b359d4203f2c051ca5773153ae0ba"
+      "version": "1.6-2.1+deb12u3",
+      "path": "debs/libjq1_1.6-2.1+deb12u3_amd64.deb",
+      "url": "https://snapshot.debian.org/file/51996293168e288eab6bda49dce2fce58bc68de7/libjq1_1.6-2.1%2Bdeb12u3_amd64.deb",
+      "bytes": 136460,
+      "sha256": "5e9a7081ba10ce826f6d3d103aa9b912170c5adc836e2561000733571995dd5b"
     },
     {
       "use": "package",
       "name": "libonig5",
-      "version": "6.9.9-1+b1",
-      "path": "debs/libonig5_6.9.9-1+b1_amd64.deb",
-      "url": "https://snapshot.debian.org/file/7a8e995387646dadeecbaa160a3585ee84b24705/libonig5_6.9.9-1%2Bb1_amd64.deb",
-      "bytes": 189396,
-      "sha256": "3abee130696244050500bcc7870e3b4cb82ddd87149ece3fd55010c3d4e1d18c"
+      "version": "6.9.8-1",
+      "path": "debs/libonig5_6.9.8-1_amd64.deb",
+      "url": "https://snapshot.debian.org/file/bf3d28afb705a09d553f20a2d6ef929e0c9855c4/libonig5_6.9.8-1_amd64.deb",
+      "bytes": 187828,
+      "sha256": "59ecfce6d88c7c4b09496ce182b3b8303e8e8477664e009b16ae83a09cd12be7"
     },
     {
       "use": "package",
       "name": "runc",
-      "version": "1.1.15+ds1-2+b4",
-      "path": "debs/runc_1.1.15+ds1-2+b4_amd64.deb",
-      "url": "https://snapshot.debian.org/file/a05f0eebacea67823ed84a5ef2c0c8b66fef9028/runc_1.1.15%2Bds1-2%2Bb4_amd64.deb",
-      "bytes": 3229748,
-      "sha256": "fad4f807a369677f0954bd4c61e56ddb2dd8b3f4aec30c3834c3165fc6d3c19f"
+      "version": "1.1.5+ds1-1+deb12u1",
+      "path": "debs/runc_1.1.5+ds1-1+deb12u1_amd64.deb",
+      "url": "https://snapshot.debian.org/file/85fff0ba110dadd9ffa540c5d2a81e89023718dc/runc_1.1.5%2Bds1-1%2Bdeb12u1_amd64.deb",
+      "bytes": 2709960,
+      "sha256": "a00351f8c0318de0b424ecf5cd0fdb69880a89f3511cae4f6fff7de3e57881c5"
     },
     {
       "use": "package",
       "name": "tini",
-      "version": "0.19.0-3+b8",
-      "path": "debs/tini_0.19.0-3+b8_amd64.deb",
-      "url": "https://snapshot.debian.org/file/810bcd6a3db0fab313c0b83b14037a82ea77a338/tini_0.19.0-3%2Bb8_amd64.deb",
-      "bytes": 280384,
-      "sha256": "a443b12107331f67836a64cb6efe1dd92d2765e15568eb4567dccb409a8cd2a0"
+      "version": "0.19.0-1+b3",
+      "path": "debs/tini_0.19.0-1+b3_amd64.deb",
+      "url": "https://snapshot.debian.org/file/0a25fe1427245a7cc22be690e397578f1eef5f75/tini_0.19.0-1%2Bb3_amd64.deb",
+      "bytes": 267204,
+      "sha256": "7d1947665fa40e55f218fefad773dc6de66458d0b39eaa292cdcadfc7c996632"
     },
     {
       "use": "tool",
