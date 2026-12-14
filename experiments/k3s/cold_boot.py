@@ -50,7 +50,7 @@ def wait(label, ok, seconds=90):
         if ok():
             mark(label)
             return
-        time.sleep(0.4)
+        time.sleep(0.15)
     mark('timeout-' + label)
     raise TimeoutError
 
@@ -260,34 +260,146 @@ sys.stdout.write(adjusted)
             '--post-renderer', str(renderer)]
 
 
-def current_workloads():
-    raw = run(K3S, 'crictl', 'ps', '-o', 'json', check=False, timeout=5)
-    active = {c['id'] for c in json.loads(raw or b'{}').get('containers', []) if c['state'] == 'CONTAINER_RUNNING'}
+FIELDS = {
+    'orka-api-acp-artifact-capability': ['capability-secret'],
+    'orka-api-workspace-publisher-auth': ['controller-token', 'operation-capability-secret'],
+    'orka-api-scm-egress-proxy-auth': ['token'],
+    'orka-api-agent-execution-snapshot': [],
+    'orka-api-webhook-tls': [],
+}
+
+
+def compile_plan(objects):
+    seen = set()
+    claims = set()
+    commands = set()
+    plan = []
+    for obj in objects:
+        kind, name = obj['kind'], obj['metadata']['name']
+        if kind == 'Secret':
+            fields = obj.pop('stringData', {})
+            if name in seen or obj.get('data') or sorted(fields) != FIELDS[name]:
+                raise ValueError('unexpected secret fields')
+            if any(not isinstance(v, str) or len(v) != 64 for v in fields.values()):
+                raise ValueError('unexpected field length')
+            seen.add(name)
+        elif kind == 'PersistentVolumeClaim':
+            claims.add(name)
+            continue
+        elif kind == 'Deployment':
+            commands.add(name)
+            if any(x in json.dumps(obj) for x in ('/orka-admission', '/provider-auth-proxy',
+                                                    '/compat-router', '/orka-host-agent')):
+                raise ValueError('profile requires extra roles')
+        plan.append(obj)
+    if seen != set(FIELDS) or claims != {'orka-api-store', 'orka-api-workspace-publisher'}:
+        raise ValueError('profile does not match the guest')
+    if commands != {name for ns, name in ROLLOUTS if ns == NS} or len(plan) != 93:
+        raise ValueError('deployment profile changed')
+    return plan
+
+
+def hydrate(plan):
+    import secrets
+    import string
+    alphabet = string.ascii_letters + string.digits
+    for obj in plan:
+        if obj['kind'] in ('ServiceAccount', 'Secret', 'Service', 'Deployment', 'NetworkPolicy', 'Role', 'RoleBinding'):
+            obj['metadata'].setdefault('namespace', NS)
+        if obj['kind'] == 'Secret':
+            if 'stringData' in obj or obj.get('data'):
+                raise ValueError('template contains materialized secrets')
+            fields = FIELDS[obj['metadata']['name']]
+            if fields:
+                obj['stringData'] = {key: ''.join(secrets.choice(alphabet) for _ in range(64)) for key in fields}
+    return dict(apiVersion='v1', kind='List', items=plan)
+
+
+def install_plan():
+    plan = json.loads((ROOT / 'install.json').read_bytes())
+    payload = json.dumps(hydrate(plan)).encode()
+    result = subprocess.run([K3S, 'kubectl', 'create', '-f', '-'], input=payload,
+                            env=ENV, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, timeout=100)
+    if result.returncode:
+        for reason in ('namespace', 'invalid', 'alreadyexists', 'notfound', 'forbidden', 'failed', 'refused', 'unknown',
+                       'policy', 'permissions', 'admission', 'certificate', 'conflict', 'validation'):
+            if reason.encode() in result.stderr.lower():
+                mark('install-error-' + reason)
+        raise ValueError('local profile install failed')
+
+
+def images_live(rows):
+    raw = run(K3S, 'crictl', 'images', '-o', 'json', check=False, timeout=5)
+    images = json.loads(raw or b'{}').get('images', [])
+    pairs = {(ref, item['id']) for item in images for ref in item.get('repoDigests', [])}
+    return all((r['reference'], r['config']) in pairs for r in rows)
+
+
+def resources_live(current, objects, active):
+    if not active:
+        return False
+    kinds = {}
+    for item in objects:
+        meta = item['metadata']
+        if meta.get('deletionTimestamp'):
+            continue
+        kinds.setdefault(item['kind'], {})[(meta.get('namespace'), meta['name'])] = item
+    nodes = kinds.get('Node', {})
+    if set(nodes) != {(None, 'bridge-lab')}:
+        return False
+    node = nodes[None, 'bridge-lab'].get('status', {})
+    if node.get('nodeInfo', {}).get('bootID') != current or not any(
+            c['type'] == 'Ready' and c['status'] == 'True' for c in node.get('conditions', [])):
+        return False
+    claims = {name: item for (ns, name), item in kinds.get('PersistentVolumeClaim', {}).items() if ns == NS}
+    if set(claims) != {'orka-api-store', 'orka-api-workspace-publisher'} or not all(
+            item.get('status', {}).get('phase') == 'Bound' for item in claims.values()):
+        return False
     for namespace, prefix in ROLLOUTS:
-        pods = json.loads(kube('-n', namespace, 'get', 'pods', '-o', 'json') or b'{}').get('items', [])
-        selected = [p for p in pods if p['metadata']['name'].startswith(prefix + '-')
-                    and not p['metadata'].get('deletionTimestamp')]
-        if not selected:
+        deploy = kinds.get('Deployment', {}).get((namespace, prefix))
+        if not deploy:
             return False
-        for pod in selected:
-            states = pod.get('status', {}).get('containerStatuses', [])
-            if not states or not all(c.get('ready') and c.get('containerID', '').removeprefix('containerd://') in active
-                                     for c in states):
+        status = deploy.get('status', {})
+        expected = deploy['spec'].get('replicas', 1)
+        if (expected < 1 or status.get('observedGeneration') != deploy['metadata']['generation'] or
+                any(status.get(k) != expected for k in ('replicas', 'updatedReplicas', 'readyReplicas', 'availableReplicas'))):
+            return False
+        pods = [pod for (ns, name), pod in kinds.get('Pod', {}).items()
+                if ns == namespace and name.startswith(prefix + '-')]
+        if len(pods) != expected:
+            return False
+        for pod in pods:
+            state = pod.get('status', {})
+            containers = state.get('containerStatuses', [])
+            if (state.get('phase') != 'Running' or not containers or
+                    len(containers) != len(pod['spec']['containers']) or
+                    not any(c['type'] == 'Ready' and c['status'] == 'True' for c in state.get('conditions', []))):
+                return False
+            if not all(c['ready'] and c.get('containerID', '').removeprefix('containerd://') in active
+                       for c in containers):
                 return False
     return True
 
 
+def live_round(pool, current, rows):
+    probes = [
+        pool.submit(kube, 'get', 'nodes,deployments,pods,persistentvolumeclaims', '-A', '-o', 'json'),
+        pool.submit(run, K3S, 'crictl', 'ps', '-o', 'json', check=False, timeout=5),
+        pool.submit(images_live, rows),
+        pool.submit(kube, 'get', '--raw=/readyz'),
+        pool.submit(orka_ready),
+    ]
+    objects, containers, images, ready, api = [f.result() for f in probes]
+    active = {c['id'] for c in json.loads(containers or b'{}').get('containers', []) if c['state'] == 'CONTAINER_RUNNING'}
+    return images and ready.strip() == b'ok' and api and resources_live(
+        current, json.loads(objects or b'{}').get('items', []), active)
+
+
 def verify_restart(rows):
-    current = Path('/proc/sys/kernel/random/boot_id').read_bytes().strip()
-    wait('node-ready', lambda: nodes_ready() and
-         kube('get', 'node', 'bridge-lab', '-o', 'jsonpath={.status.nodeInfo.bootID}').strip() == current, 55)
-    with ThreadPoolExecutor(max_workers=4) as pool:
-        checks = [pool.submit(check_image, row) for row in rows]
-        checks.append(pool.submit(wait, 'live-pods', current_workloads, 90))
-        verify()
-        for check in checks:
-            check.result()
-    mark('live-checks-passed')
+    current = Path('/proc/sys/kernel/random/boot_id').read_text().strip()
+    required = [*rows, json.loads((ROOT / 'dns-id.json').read_bytes())]
+    with ThreadPoolExecutor(max_workers=5) as pool:
+        wait('live-checks-passed', lambda: live_round(pool, current, required), 80)
 
 
 LAB_PORT = Path('/dev/virtio-ports/ai.orka.bridge.lab')
@@ -359,14 +471,16 @@ def main():
     images = DATA / 'agent/images'
     if not restarting:
         images.mkdir(parents=True)
-        shutil.copyfile(ROOT / 'system.tar', images / 'system.tar')
+        for archive in ('system.tar', 'dns.tar'):
+            shutil.copyfile(ROOT / archive, images / archive)
     options = ['--kube-controller-manager-arg=pvclaimbinder-sync-period=1s']
     run('systemd-run', '--unit=bridge-k3s-lab', '--property=Delegate=yes', '--property=StandardOutput=null',
         '--property=StandardError=null', K3S, 'server', '--node-name=bridge-lab', '--data-dir', str(DATA),
         '--write-kubeconfig', CONFIG, '--write-kubeconfig-mode=0600', '--node-ip=192.0.2.2',
         '--bind-address=192.0.2.2', '--advertise-address=192.0.2.2', '--flannel-iface=lab0',
-        '--kube-proxy-arg=iptables-min-sync-period=0s',
-        '--flannel-backend=host-gw', '--disable=traefik,servicelb,metrics-server,local-storage', '--disable-helm-controller', *options)
+        '--kube-proxy-arg=iptables-min-sync-period=0s', '--disable-cloud-controller',
+        '--kube-controller-manager-arg=concurrent-deployment-syncs=8',
+        '--flannel-backend=host-gw', '--disable=traefik,servicelb,metrics-server,local-storage,coredns', '--disable-helm-controller', *options)
     mark('server-started')
 
     def ready():
@@ -377,13 +491,14 @@ def main():
         wait('kube-api', lambda: kube('get', '--raw=/readyz').strip() == b'ok', 60)
         if restarting:
             return
+        run(K3S, 'kubectl', 'create', '-f', str(ROOT / 'dns.json'))
+        mark('dns-created')
         prepare_storage()
 
     def install():
         storage.result()
         mark('install-start')
-        run('helm', 'install', 'orka', str(ROOT / 'chart.tgz'), '--create-namespace', '-n', NS,
-            '--kubeconfig', CONFIG, '-f', str(ROOT / 'values.json'), *faster_checks(), timeout=100)
+        install_plan()
         mark('installed')
 
     transfer = Path('/dev/virtio-ports/ai.orka.bridge.transfer')
@@ -400,6 +515,7 @@ def main():
             return
         services = imports(pool, channel, rows, 'service', streaming, runtime)
         install()
+        check_image(json.loads((ROOT / 'dns-id.json').read_bytes()))
         wait('node-ready', nodes_ready, 60)
         for job in services:
             job.result()

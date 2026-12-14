@@ -19,8 +19,8 @@ from delivery import Pipeline, artifact
 from sparse import restore
 
 REPO = Path(__file__).resolve().parents[2]
-BASE = '5d555d5fec52f54f4611e2979224a5b873daa9d9701966cb5a2798e06f434467'
-SERVICE = '38f7802da725daac8676d0896d459c764ec34eb8a1b8e3780d49812113239066'
+BASE = '86e81ebabfe4f4f22aca9aef4706fcc48fc769b4920220debc476d5bb2378fe0'
+SERVICE = '104adc4ec98f836675b710644a74c48e566071d8d202a3257c10160fbb40f9f7'
 WORKER = '79a276e2122b0a52fdc99e5b5c5ad48efc521d1f5dd2593a340a8401ca453282'
 
 def helper(tmp, snapshots=False, streaming=False, resident=False):

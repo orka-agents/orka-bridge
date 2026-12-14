@@ -38,8 +38,9 @@ def system_images(target):
     with tarfile.open('/opt/bridge/k3s-lab/system.tar', 'r:') as src, tarfile.open(target, 'x:') as dst:
         index = json.load(src.extractfile('index.json'))
         index['manifests'] = [item for item in index['manifests']
-                              if '/local-path-provisioner:' not in item['annotations']['io.containerd.image.name']]
-        if len(index['manifests']) != 3:
+                              if not any(tag in item['annotations']['io.containerd.image.name']
+                                         for tag in ('/local-path-provisioner:', '/mirrored-coredns-coredns:'))]
+        if len(index['manifests']) != 2:
             raise ValueError('unexpected offline image set')
         seen = set()
         def visit(desc):
@@ -83,7 +84,13 @@ def assemble(root, inputs, lifecycle):
             if resolved.is_file():
                 copy(resolved)
         elif path.is_dir():
-            shutil.copytree(path, target, symlinks=True, ignore=shutil.ignore_patterns('__pycache__', '*.pyc'))
+            skip = ['__pycache__', '*.pyc']
+            if path == Path('/usr/lib/python3.11'):
+                skip.extend(['_test*', 'test', 'unittest', 'idlelib', 'dbm', 'sqlite3', 'asyncio', 'pydoc*',
+                             'distutils', 'venv', 'ensurepip', 'wsgiref', 'xmlrpc', 'turtledemo', 'ctypes',
+                             'curses', 'lib2to3', '_codecs_*', '_ctypes*', '_curses*', '_sqlite3*', '_dbm*',
+                             '_ssl.*', '_asyncio*', '_crypt.*', 'nis.*', 'xxlimited*', 'config-3.11*'])
+            shutil.copytree(path, target, symlinks=True, ignore=shutil.ignore_patterns(*skip))
         else:
             shutil.copy2(path, target)
 
@@ -129,10 +136,10 @@ def assemble(root, inputs, lifecycle):
                  '/usr/lib/udev/scsi_id', '/usr/lib/udev/path_id', '/usr/lib/udev/blkid'):
         if Path(path).exists():
             copy(path)
-    commands = ('sh dash bash ls cat mount umount mkdir chmod chown stat findmnt jq sleep grep tr head tail '
+    commands = ('sh dash ls cat mount umount mkdir chmod chown stat findmnt jq sleep grep tr head tail mkfs.ext4 switch_root '
                 'dirname basename readlink realpath cp mv rm ln ip systemctl systemd-run udevadm python3 python3.11 '
                 'dbus-daemon dbus-broker-launch id kmod modprobe depmod sysctl nsenter find df du ps hostname '
-                'which env true false date uname test sed awk sort cut touch sync gzip tar xz zstd blkid blockdev '
+                'env true false date uname test sed awk sort cut touch sync blkid blockdev '
                 'init iptables ip6tables iptables-save iptables-restore ip6tables-save ip6tables-restore '
                 'xtables-nft-multi xtables-legacy-multi nft mountpoint mknod ss unshare modinfo').split()
     for name in commands:
@@ -142,18 +149,18 @@ def assemble(root, inputs, lifecycle):
     for link in Path('/etc/alternatives').iterdir():
         if link.name.startswith(('iptables', 'ip6tables', 'awk', 'which')) and link.is_file():
             copy(link)
-    for path in ['k3s', 'chart.tgz']:
-        copy('/opt/bridge/k3s-lab/' + path)
-    copy('/opt/bridge/bundle/tools/helm')
-    copy('/usr/local/bin/helm')
+    copy('/opt/bridge/k3s-lab/k3s')
     system_images(root / 'opt/bridge/k3s-lab/system.tar')
     for name, pin in {
-        'images.json': '77acaea1969f75d6851dec3d8bcc5dbb9b0848dd9da8d9c88f1f5d81719f2f96',
-        'values.json': '5e4521151d43bb8418a8e6a6daf2a907b1256d506443fe494c6f5e22302dcba4',
+        'images.json': '296ee9fc161e5b40697f008d9715e503aba7917c14890083903774094db72b6e',
+        'install.json': 'fa87f4dfd3a7609e8f7d205216968d7227d192541b5fcb3b27d0738ec832b370',
+        'dns.tar': '861ea2d83f16ea15b1d88075baddcf1df9eed3fcda025498168c2085f6bb3e89',
+        'dns.json': '9a5d333f2ebe1dfb4358aa70f79facf9658cc8e2d4245ec3cc25d9c25bcec14c',
+        'dns-id.json': '20e919af088d68756a1de0f6d5f7c93761a70c5f7bf01adede99bf372c512e2f',
     }.items():
-        data = (inputs / name).read_bytes().rstrip()
+        data = (inputs / name).read_bytes()
         if hashlib.sha256(data).hexdigest() != pin:
-            raise ValueError('unexpected stripped profile')
+            raise ValueError('unexpected appliance input ' + name)
         (root / 'opt/bridge/k3s-lab' / name).write_bytes(data)
     shutil.copyfile(lifecycle, root / 'opt/bridge/guest/lifecycle.py')
     for directory in ('/usr/bin', '/usr/sbin', '/usr/lib/systemd', '/usr/lib/bridge', '/usr/lib/udev',
@@ -171,25 +178,6 @@ def assemble(root, inputs, lifecycle):
                     if part.startswith('/') and Path(part).is_file():
                         copy(Path(os.path.normpath(part)).as_posix().replace('/lib/', '/usr/lib/', 1)
                              if part.startswith('/lib/') else part)
-    modules = ('ipt_REJECT nf_conntrack_netlink nfnetlink_acct xt_nfacct virtio_rng configfs binfmt_misc '
-               'aes_ce_blk aes_ce_cipher crct10dif_ce ghash_ce polyval_ce sha1_ce sha2_ce sha3_ce sha512_ce '
-               'virtio_net virtio_blk virtio_console overlay ext4 crc32c_generic nf_tables nft_ct nft_compat '
-               'nft_fib_ipv4 nft_chain_nat nft_masq nft_reject nft_reject_ipv4 nft_nat nft_limit nft_counter '
-               'iptable_nat iptable_filter iptable_mangle iptable_raw ip6table_nat ip6table_filter ip6table_mangle '
-               'br_netfilter bridge veth dummy vxlan tun ip_set ip6_tables ip_tables nf_conntrack nf_nat '
-               'sch_fq_codel sch_ingress cls_bpf configs nfnetlink_log ip_vs ip_vs_rr ip_vs_wrr ip_vs_sh '
-               'xt_mark xt_MASQUERADE xt_conntrack xt_addrtype xt_comment xt_statistic xt_tcpudp xt_multiport '
-               'xt_physdev xt_REDIRECT xt_nat xt_limit xt_recent xt_CT xt_owner xt_REJECT xt_set xt_connmark').split()
-    for name in modules:
-        info = subprocess.run(['modprobe', '--show-depends', name], text=True, capture_output=True)
-        for line in info.stdout.splitlines():
-            if line.startswith('insmod '):
-                copy(Path(line.split()[1]).resolve())
-    module_root = Path('/usr/lib/modules') / KERNEL
-    for name in ('modules.order', 'modules.builtin', 'modules.builtin.modinfo'):
-        copy(module_root / name)
-    subprocess.run(['depmod', '-b', root, KERNEL], check=True)
-
 
 def build(output, inputs, script):
     if os.uname().release != KERNEL or os.geteuid() != 0 or not Path('/opt/bridge/k3s-lab/k3s').is_file():
@@ -213,8 +201,12 @@ def build(output, inputs, script):
         with output.open('xb') as disk:
             disk.truncate(BOOT)
         subprocess.run(['mkfs.ext4', '-q', '-F', '-m', '0', '-b', '4096', '-d', root, output], check=True)
-        kernel = Path('/boot/vmlinuz-' + KERNEL).read_bytes()
-        initrd = Path('/boot/initrd.img-' + KERNEL).read_bytes()
+        kernel = (inputs / 'Image').read_bytes()
+        if kernel[56:60] != b'ARMd' or not 1 << 20 < len(kernel) < 48 << 20:
+            raise ValueError('expected an uncompressed ARM64 Image')
+        initrd = (inputs / 'initrd').read_bytes()
+        if not initrd.startswith(b'070701') or len(initrd) > 2 << 20:
+            raise ValueError('expected a compact newc initramfs')
         if BOOT + HEADER.size + len(kernel) + len(initrd) > SIZE:
             raise ValueError('boot data too big')
         with output.open('r+b') as disk:

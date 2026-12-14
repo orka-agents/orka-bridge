@@ -178,23 +178,125 @@ class LabTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             slim.strip_elf(b'\x7fELF\x02\x01' + bytes(30), 'unused', self.root)
 
+    def live_sample(self):
+        ready = [dict(type='Ready', status='True')]
+        node = dict(kind='Node', metadata=dict(name='bridge-lab'),
+                    status=dict(conditions=ready, nodeInfo=dict(bootID='current')))
+        items = [node]
+        for name in ('orka-api-store', 'orka-api-workspace-publisher'):
+            items.append(dict(kind='PersistentVolumeClaim', metadata=dict(namespace=cold_boot.NS, name=name),
+                              status=dict(phase='Bound')))
+        active = set()
+        for namespace, prefix in cold_boot.ROLLOUTS:
+            active.add(prefix)
+            meta = dict(namespace=namespace, name=prefix, generation=2)
+            status = dict(observedGeneration=2, replicas=1, updatedReplicas=1, readyReplicas=1, availableReplicas=1)
+            items.append(dict(kind='Deployment', metadata=meta, status=status, spec=dict(replicas=1)))
+            containers = [dict(ready=True, containerID='containerd://' + prefix)]
+            items.append(dict(kind='Pod', metadata=dict(namespace=namespace, name=prefix + '-abc'),
+                              status=dict(phase='Running', conditions=ready, containerStatuses=containers),
+                              spec=dict(containers=[dict(name=prefix)])))
+        return items, active
+
     def test_restart_rejects_stale_and_absent_pods(self):
-        def status(ident):
-            return json.dumps(dict(containers=[dict(id=ident, state='CONTAINER_RUNNING')])).encode()
-        def pods(*args):
-            return json.dumps(dict(items=[
-                dict(metadata=dict(name=name + '-1'), status=dict(containerStatuses=[
-                    dict(ready=True, containerID='containerd://' + name)]))
-                for ns, name in cold_boot.ROLLOUTS if ns == args[1]])).encode()
-        current = json.dumps(dict(containers=[dict(id=name, state='CONTAINER_RUNNING')
-                                              for _, name in cold_boot.ROLLOUTS])).encode()
-        with patch.object(cold_boot, 'run', return_value=current) as runtime, patch.object(cold_boot, 'kube') as kube:
-            kube.return_value = b'{}'
-            self.assertFalse(cold_boot.current_workloads())
-            kube.side_effect = pods
-            self.assertTrue(cold_boot.current_workloads())
-            runtime.return_value = status('stale')
-            self.assertFalse(cold_boot.current_workloads())
+        resources, active = self.live_sample()
+        check = cold_boot.resources_live
+        self.assertTrue(check('current', resources, active))
+        self.assertFalse(check('older', resources, active))
+        self.assertFalse(check('current', resources, {'stale'}))
+        for idx in range(len(resources)):
+            self.assertFalse(check('current', resources[:idx] + resources[idx+1:], active))
+        for mutate in (
+                lambda items: items[-2]['status'].update(observedGeneration=1),
+                lambda items: items[-2]['status'].update(updatedReplicas=0),
+                lambda items: items[-2]['status'].update(availableReplicas=0),
+                lambda items: items[-1]['status'].update(phase='Pending'),
+                lambda items: items[-1]['status'].update(conditions=[]),
+                lambda items: items[-1]['status']['containerStatuses'][0].update(ready=False),
+                lambda items: items[-1]['metadata'].update(deletionTimestamp='now'),
+                lambda items: items[-1]['spec']['containers'].append(dict(name='unexpected')),
+                lambda items: items[0]['status'].update(conditions=[]),
+                lambda items: items[1]['status'].update(phase='Pending')):
+            resources, active = self.live_sample()
+            mutate(resources)
+            self.assertFalse(check('current', resources, active))
+
+    def test_live_image_id_and_digest_must_match_the_same_image(self):
+        rows = [dict(reference='a@one', config='sha256:one'), dict(reference='b@two', config='sha256:two')]
+        actual = [dict(id=r['config'], repoDigests=[r['reference']]) for r in rows]
+        with patch.object(cold_boot, 'run') as run:
+            run.return_value = json.dumps(dict(images=actual)).encode()
+            self.assertTrue(cold_boot.images_live(rows))
+            for images in [[], actual[1:], [dict(id='wrong', repoDigests=['a@one']), actual[1]],
+                           [dict(id='sha256:one', repoDigests=['b@two']), actual[1]]]:
+                run.return_value = json.dumps(dict(images=images)).encode()
+                self.assertFalse(cold_boot.images_live(rows))
+
+    def test_live_round_fails_on_unhealthy_cluster_or_orka(self):
+        from concurrent.futures import ThreadPoolExecutor
+        resources, active = self.live_sample()
+        pods = [dict(id=key, state='CONTAINER_RUNNING') for key in active]
+        with ThreadPoolExecutor(max_workers=5) as pool, patch.object(cold_boot, 'kube') as kube, \
+                patch.object(cold_boot, 'run', return_value=json.dumps(dict(containers=pods)).encode()), \
+                patch.object(cold_boot, 'images_live') as images, patch.object(cold_boot, 'orka_ready') as api:
+            for ready, serving, pinned in [(True, True, True), (False, True, True), (True, False, True), (True, True, False)]:
+                def read(*args):
+                    if '--raw=/readyz' in args:
+                        return b'ok' if ready else b'unhealthy'
+                    return json.dumps(dict(items=resources)).encode()
+                kube.side_effect = read
+                images.return_value = pinned
+                api.return_value = serving
+                self.assertEqual(cold_boot.live_round(pool, 'current', []), ready and serving and pinned)
+
+    def test_profile_contains_no_generated_material_and_boot_values_are_unique(self):
+        def template():
+            objects = [dict(kind='Secret', metadata=dict(name=name), stringData={k: 'x'*64 for k in keys})
+                       for name, keys in cold_boot.FIELDS.items()]
+            objects.extend(dict(kind='Deployment', metadata=dict(name=name))
+                           for ns, name in cold_boot.ROLLOUTS if ns == cold_boot.NS)
+            objects.extend(dict(kind='PersistentVolumeClaim', metadata=dict(name=name))
+                           for name in ('orka-api-store', 'orka-api-workspace-publisher'))
+            objects.extend(dict(kind='ConfigMap', metadata=dict(name=str(n))) for n in range(95-len(objects)))
+            return objects
+        objects = template()
+        plan = cold_boot.compile_plan(objects)
+        self.assertEqual(len(plan), 93)
+        self.assertNotIn('stringData', json.dumps(plan))
+        self.assertNotIn('x'*64, json.dumps(plan))
+        def boot():
+            fresh = cold_boot.hydrate(json.loads(json.dumps(plan)))['items']
+            self.assertTrue(all(obj['metadata']['namespace'] == cold_boot.NS for obj in fresh if obj['kind']=='Secret'))
+            return [v for obj in fresh for v in obj.get('stringData', {}).values()]
+        values = boot() + boot()
+        self.assertEqual(len(set(values)), 8)
+        self.assertTrue(all(len(v) == 64 and v.isalnum() for v in values))
+        for key in ['stringData', 'data']:
+            bad = template()
+            bad[0][key] = dict(unknown='x')
+            with self.assertRaises(ValueError):
+                cold_boot.compile_plan(bad)
+        plan[0]['data'] = dict(unexpected='x')
+        with self.assertRaises(ValueError):
+            cold_boot.hydrate(plan)
+
+    def test_profile_refuses_unshipped_commands(self):
+        doc = dict(kind='Deployment', metadata=dict(name='unavailable'), spec=dict(command=['/compat-router']))
+        with self.assertRaisesRegex(ValueError, 'extra roles'):
+            cold_boot.compile_plan([doc])
+
+    def test_compact_inputs_are_checked_before_writing(self):
+        import compact
+        import dns_image
+        (self.root / 'images.json').write_bytes(b'[]')
+        with self.assertRaises(ValueError):
+            compact.build(self.root, self.copy)
+        with self.assertRaises(ValueError):
+            list(compact.dependencies(b'wrong-architecture'))
+        self.disk.write_bytes(b'not-coredns')
+        with self.assertRaises(ValueError):
+            dns_image.build(self.disk, self.archive, self.copy)
+        self.assertFalse(self.copy.exists())
 
     def test_prebound_claims_match_volumes(self):
         with patch.object(cold_boot, 'DATA', self.root), patch.object(cold_boot, 'mark'), \

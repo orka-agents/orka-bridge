@@ -81,8 +81,8 @@ def artifact(path, root, name, rate, pin):
 
 
 ARCHIVES = {
-    'controller': (61388800, '4d3e18487cae964ba1ecb017884bd891a36c01c1407436b85d1a6ba519a652f1'),
-    'publisher': (36638720, 'ee3cd76a8dbb8672007f3a15a16b35f17b9128ef02ee23fb2d0a32e2055b6aea'),
+    'controller': (29624320, '15c2b53fbafc920a2ab68c0bd40bc035d91a7870f2b39ded394211ef9aee4405'),
+    'publisher': (14919680, '17590320c4493e27150bd6b1ff49598f603cad8258d4378bd9c4f22b44d8671b'),
     'ai-worker': (76267520, '4c178a25a5fe48567cfe7528b1b4bc92ecb30df040e11e04fe29c92ff589e5c5'),
     'general-worker': (15073280, 'b213bc0d89ca2db6b34043e582e01570e212df4642045e8473b87fb0c6464550'),
     'session-loader': (1914880, 'fbe7901f2ec65598ddb78d386ea020e4422bb699b129a3357d176e5ea82480df'),
