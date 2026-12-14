@@ -1,6 +1,6 @@
 # Running a real Orka container Task on the 248 MB Bridge guest
 
-The [preserved desktop lab](https://github.com/robert-cronin/orka-bridge/tree/adb1cf2232a9bd5d37182ae75f8df0577c235d2f/experiments/k3s) supplied the guest, helper and all seven workload images. The [test driver](qualify.py) builds a separate disposable base. It inserts a [fixed test](task_probe.py) that can run once, after the host has verified the live cluster. The stock lab has no task trigger. Both arms retain the same service and worker packs, k3s, CPU count, memory, imports, Orka deployment and readiness checks.
+The [preserved desktop lab](https://github.com/robert-cronin/orka-bridge/tree/ee73764c2cf4526bdd31f17e7e340370154cae7f/experiments/k3s) supplied the guest, helper and all seven workload images. The [test driver](qualify.py) builds a separate disposable base. It inserts a [fixed test](task_probe.py) that can run once, after the host has verified the live cluster. The stock lab has no task trigger. Both arms retain the same service and worker packs, k3s, CPU count, memory, imports, Orka deployment and readiness checks.
 
 **Six of six measured Tasks succeeded** on fresh Apple silicon VMs with four vCPUs and 2 GiB of RAM. Each run verified a new Task → Job → Pod chain, the running image digest, exit code zero and a second live cluster check. The guest already contained the required BusyBox image. No extra service or worker image was needed.
 

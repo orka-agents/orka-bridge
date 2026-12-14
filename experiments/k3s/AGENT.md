@@ -31,7 +31,7 @@ The [guest](live_guest.py) provisions an Orka Provider and Agent, submits a core
 
 **Local use requires no provider account.** Connect Copilot is a separate user action. It uses Bridge's native GitHub CLI account capture and model preflight. With a connected account, the Mac remains selected until the user explicitly picks a Copilot model. The prompt goes to GitHub only for a cloud run. The CLI credential stays on the Mac in the native process for this connection. Disconnect or quit drops it. The CLI remains signed in. Copilot chat support depends on the account and model. The local tests used no real GitHub account or Copilot quota. Live Copilot sign-in and cloud inference are unverified.
 
-This is an isolated Bridge desktop experiment on Clusters. Designer, Home, Send, tools, multi-turn conversations, production kmx ownership and upgrades, Windows and released sign-in parity remain separate work. Earlier desktop instructions apply to [the previous disposable build](https://github.com/robert-cronin/orka-bridge/blob/34b44acbed5083689fedd550ab78e26b896b2e0b/experiments/k3s/DESKTOP.md).
+This is an isolated Bridge desktop experiment on Clusters. Designer, Home, Send, tools, multi-turn conversations, production kmx ownership and upgrades, Windows and released sign-in parity remain separate work. Earlier desktop instructions apply to [the previous disposable build](DESKTOP.md).
 
 ## Final interactive check
 
