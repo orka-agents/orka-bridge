@@ -7,7 +7,7 @@
 mod tests;
 use crate::clusters::{commands::ClusterSession, ClusterError, OrkaItem, RemoteAccess};
 use crate::overview_activity::{
-    read_on, superseded, valid_task, with_access, within, PLACES_AT_ONCE, READ_LIMIT,
+    read_on, superseded, valid_task, within, PLACES_AT_ONCE, READ_LIMIT,
 };
 use serde::Serialize;
 use serde_json::Value;
@@ -167,7 +167,8 @@ pub struct Message {
     /// Orka's role, such as `user`, `assistant`, `tool` or `system`.
     pub role: String,
     pub text: String,
-    /// The text was longer than Bridge shows and was cut, or the content wasn't text and is left out.
+    /// The text was longer than Bridge shows and was cut, the content wasn't text and is left out,
+    /// or the message called more tools than are named.
     pub cut: bool,
     /// Names of the tools an assistant message called, the first `MESSAGE_TOOLS` of them.
     pub tools: Vec<String>,
@@ -188,17 +189,15 @@ fn bounded(text: &str) -> (String, bool) {
     }
     (text[..end].to_owned(), true)
 }
-fn tool_names(calls: &Value) -> Vec<String> {
-    calls
+/// The first `MESSAGE_TOOLS` tool names a message's calls carry, and whether any were left out.
+fn tool_names(calls: &Value) -> (Vec<String>, bool) {
+    let mut names = calls
         .as_array()
-        .map(|calls| {
-            calls
-                .iter()
-                .filter_map(|c| text(&c["name"], 256).or_else(|| text(&c["function"]["name"], 256)))
-                .take(MESSAGE_TOOLS)
-                .collect()
-        })
-        .unwrap_or_default()
+        .into_iter()
+        .flatten()
+        .filter_map(|c| text(&c["name"], 256).or_else(|| text(&c["function"]["name"], 256)));
+    let kept: Vec<String> = names.by_ref().take(MESSAGE_TOOLS).collect();
+    (kept, names.next().is_some())
 }
 /// A Session reply's transcript. The reply must be the requested Session in the namespace.
 /// Lines that do not parse are left out and make the transcript partial. Only the latest
@@ -234,6 +233,7 @@ pub(crate) fn transcript(
             Value::Null => (String::new(), false),
             _ => (String::new(), true),
         };
+        let (tools, more_tools) = tool_names(&message["toolCalls"]);
         if messages.len() == MAX_MESSAGES {
             messages.pop_front();
             complete = false;
@@ -241,8 +241,8 @@ pub(crate) fn transcript(
         messages.push_back(Message {
             role,
             text,
-            cut,
-            tools: tool_names(&message["toolCalls"]),
+            cut: cut || more_tools,
+            tools,
             at: millis(&message["ts"]),
         });
     }
@@ -372,12 +372,15 @@ pub struct Transcript {
     pub state: &'static str,
     pub messages: Vec<Message>,
 }
-/// The transcript of the Session named `name` that was created at `created_at`.
+/// The transcript of the Session named `name` that was created at `created_at`, as listed on
+/// the place's connection revision `connection`. A place now on another revision answers
+/// `unavailable`: the row it was listed under is about to be dropped.
 pub async fn read_transcript(
     session: &ClusterSession,
     key: &str,
     name: &str,
     created_at: u64,
+    connection: Option<u64>,
 ) -> Transcript {
     let mut view = Transcript {
         state: "disconnected",
@@ -388,11 +391,12 @@ pub async fn read_transcript(
         return view;
     }
     let name = name.to_owned();
-    match with_access(session, key, |access| async move {
+    let (read_on, read) = read_on(session, key, |access| async move {
         access.transcript(&name, created_at).await
     })
-    .await
-    {
+    .await;
+    match read {
+        Ok(_) if read_on != connection => view.state = "unavailable",
         Ok(None) => view.state = "replaced",
         Ok(Some(read)) => {
             view.state = if read.complete { "complete" } else { "partial" };

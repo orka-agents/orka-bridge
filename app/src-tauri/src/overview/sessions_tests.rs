@@ -198,6 +198,7 @@ fn transcript_keeps_roles_text_tools_and_the_latest_messages() {
     let read = transcript(&reply, "agents", "s").unwrap();
     assert_eq!(read.messages[0].tools.len(), MESSAGE_TOOLS);
     assert_eq!(read.messages[0].tools[0], "tool-0");
+    assert!(read.messages[0].cut);
 
     // An empty Session has no transcript text.
     let empty = json!({"name":"s","namespace":"agents","transcript":""});

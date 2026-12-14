@@ -3640,6 +3640,7 @@ async fn transcript_reads_only_the_named_session_on_a_connected_place() {
         .as_str()
         .unwrap()
         .to_string();
+    let connection = reply(session.places())["places"][0]["connection"].as_u64();
     let lines = [
         json!({"role":"user","content":"What changed?","ts":"2026-01-01T00:00:00Z"}).to_string(),
         json!({"role":"assistant","content":"Two files.","toolCalls":[{"name":"web_fetch","arguments":{"url":"https://example.com"}}],"ts":"2026-01-01T00:00:02Z"}).to_string(),
@@ -3655,6 +3656,7 @@ async fn transcript_reads_only_the_named_session_on_a_connected_place() {
             &key,
             "bridge-chat-1",
             CREATED_MS,
+            connection,
         )
         .await,
     );
@@ -3684,7 +3686,7 @@ async fn transcript_reads_only_the_named_session_on_a_connected_place() {
         );
         let read = reply(
             bridge_engine::overview_sessions::read_transcript(
-                &session, &key, "escaped", CREATED_MS,
+                &session, &key, "escaped", CREATED_MS, connection,
             )
             .await,
         );
@@ -3698,8 +3700,10 @@ async fn transcript_reads_only_the_named_session_on_a_connected_place() {
         Ok(json!({"name":"bridge-chat-1","namespace":"agents","transcript":"","createdAt":CREATED})),
     );
     let read = reply(
-        bridge_engine::overview_sessions::read_transcript(&session, &key, "other", CREATED_MS)
-            .await,
+        bridge_engine::overview_sessions::read_transcript(
+            &session, &key, "other", CREATED_MS, connection,
+        )
+        .await,
     );
     assert_eq!(read["state"], "unavailable");
 
@@ -3708,15 +3712,20 @@ async fn transcript_reads_only_the_named_session_on_a_connected_place() {
         Err(failed(Check::Agents, CheckResult::PermissionDenied)),
     );
     let read = reply(
-        bridge_engine::overview_sessions::read_transcript(&session, &key, "hidden", CREATED_MS)
-            .await,
+        bridge_engine::overview_sessions::read_transcript(
+            &session, &key, "hidden", CREATED_MS, connection,
+        )
+        .await,
     );
     assert_eq!(read["state"], "denied");
 
     // Path syntax and unknown places never reach Orka.
     let before = orka.item_calls.lock().unwrap().len();
     let read = reply(
-        bridge_engine::overview_sessions::read_transcript(&session, &key, "a/b", CREATED_MS).await,
+        bridge_engine::overview_sessions::read_transcript(
+            &session, &key, "a/b", CREATED_MS, connection,
+        )
+        .await,
     );
     assert_eq!(read["state"], "unavailable");
     let read = reply(
@@ -3725,11 +3734,26 @@ async fn transcript_reads_only_the_named_session_on_a_connected_place() {
             "no-such-place",
             "bridge-chat-1",
             CREATED_MS,
+            connection,
         )
         .await,
     );
     assert_eq!(read["state"], "disconnected");
     assert_eq!(orka.item_calls.lock().unwrap().len(), before);
+
+    // A row listed on another connection revision isn't read under the current one.
+    let read = reply(
+        bridge_engine::overview_sessions::read_transcript(
+            &session,
+            &key,
+            "bridge-chat-1",
+            CREATED_MS,
+            connection.map(|c| c + 1),
+        )
+        .await,
+    );
+    assert_eq!(read["state"], "unavailable");
+    assert_eq!(read["messages"], json!([]));
 
     // The Session now under the name was created at another time, or no Session has the name:
     // the listed conversation is gone, so nothing is shown under it.
@@ -3745,6 +3769,7 @@ async fn transcript_reads_only_the_named_session_on_a_connected_place() {
                 &key,
                 "bridge-chat-1",
                 CREATED_MS,
+                connection,
             )
             .await,
         );

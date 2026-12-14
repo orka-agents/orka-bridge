@@ -49,6 +49,7 @@ test('native payloads are accepted only when each state carries what it promises
   expect(isTranscript({ state: 'partial', messages: [{ role: 'user', text: 'hi', cut: false, tools: [], at: 1 }] })).toBe(true);
   expect(isTranscript({ state: 'denied', messages: [{ role: 'user', text: 'hi', cut: false, tools: [], at: 1 }] })).toBe(false);
   expect(isTranscript({ state: 'complete', messages: [{ role: '', text: 'hi', cut: false, tools: [], at: 1 }] })).toBe(false);
+  expect(isTranscript({ state: 'complete', messages: [{ role: 'assistant', text: '', cut: true, tools: Array.from({ length: 33 }, (_, i) => `t${i}`), at: 1 }] })).toBe(false);
 });
 
 test('each conversation names its place and counts, and a running Task names its agent', async () => {
@@ -83,7 +84,7 @@ test('opening a conversation reads only that Session and shows its messages', as
   expect(screen.getByText('Two files.…')).toBeTruthy();
   expect(screen.getByText('web_fetch')).toBeTruthy();
   expect(screen.getByText(/Showing the latest 2 messages/)).toBeTruthy();
-  expect(calls.filter(c => c[0] === 'overview_transcript').map(c => c[1])).toEqual([{ key: 'one', name: 'bridge-chat-1', createdAt: 1000 }]);
+  expect(calls.filter(c => c[0] === 'overview_transcript').map(c => c[1])).toEqual([{ key: 'one', name: 'bridge-chat-1', createdAt: 1000, connection: 1 }]);
 });
 
 test('a conversation whose Session was removed or replaced shows none of the new messages', async () => {
@@ -199,6 +200,21 @@ test('a refusal from a places poll stands through a later inventory read until c
   view.rerender(<SessionList onCheck={noop} active places={at({ access: 'connected', connection: 1 })} revision={next()} />);
   expect(await screen.findAllByRole('listitem')).toHaveLength(1);
   expect(screen.queryByText(/Can't list conversations on team-one/)).toBeNull();
+});
+
+test('a Sessions read that lands after a refusal started a new revision shows none of its rows, even once readable again', async () => {
+  let answer: (value: unknown) => void = () => {};
+  ipc(undefined);
+  mockIPC(command => command === 'overview_sessions' ? new Promise(resolve => { answer = resolve; }) : null);
+  const at = (over: object) => ({ ...places, places: [{ ...places.places[0], ...over }] });
+  const view = render(<SessionList onCheck={noop} active places={at({ access: 'connected', connection: 1 })} revision={rev} />);
+  await waitFor(() => expect(answer).not.toBe(undefined));
+  view.rerender(<SessionList onCheck={noop} active places={at({ stale: true, access: 'denied', connection: 2 })} revision={rev} />);
+  view.rerender(<SessionList onCheck={noop} active places={at({ access: 'connected', connection: 2 })} revision={rev} />);
+  answer({ places: [read('one', [entry('before-refusal')], { connection: 1 })] });
+  await new Promise(resolve => setTimeout(resolve, 20));
+  expect(screen.queryAllByRole('listitem')).toHaveLength(0);
+  expect(screen.queryByText('before-refusal')).toBeNull();
 });
 
 test('under StrictMode the first read still lands', async () => {

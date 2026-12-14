@@ -7,13 +7,13 @@ import { placeLabels, settle, withAccess } from './model';
 import { merge, type PlaceSessions, readSessions, readTranscript, roleLabel, type Row, type Sessions, type Transcript } from './sessions-api';
 
 /** An expanded conversation, read again whenever its place is read again. A new connection remounts it (see the row key). */
-function TranscriptView({ placeKey, name, createdAt, revision }: { placeKey: string; name: string; createdAt: number; revision: number | null }) {
+function TranscriptView({ placeKey, name, createdAt, connection, revision }: { placeKey: string; name: string; createdAt: number; connection: number | null; revision: number | null }) {
   const [transcript, setTranscript] = useState<Transcript>();
   useEffect(() => {
     let cancelled = false;
-    void readTranscript(placeKey, name, createdAt).then(value => { if (!cancelled) setTranscript(value); });
+    void readTranscript(placeKey, name, createdAt, connection).then(value => { if (!cancelled) setTranscript(value); });
     return () => { cancelled = true; };
-  }, [placeKey, name, createdAt, revision]);
+  }, [placeKey, name, createdAt, connection, revision]);
   if (!transcript) return <p className="overview-activity-meta" role="status">Reading the conversation…</p>;
   if (transcript.state === 'denied') return <p className="overview-activity-meta" role="status">This account can't read this conversation.</p>;
   if (transcript.state === 'revoked') return <p className="overview-activity-meta" role="status">Connect to this cluster again to read the conversation.</p>;
@@ -47,7 +47,7 @@ function Entry({ row, place }: { row: Row; place: string }) {
       <span className="overview-time"><RelativeTime value={row.updatedAt} /></span>
       <Disclosure label="Conversation" open={open} onOpenChange={setOpen} controls={id}>{null}</Disclosure>
     </div>
-    {open && <div id={id} className="overview-activity-details"><TranscriptView placeKey={row.placeKey} name={row.name} createdAt={row.createdAt} revision={row.readAt} /></div>}
+    {open && <div id={id} className="overview-activity-details"><TranscriptView placeKey={row.placeKey} name={row.name} createdAt={row.createdAt} connection={row.connection} revision={row.readAt} /></div>}
   </li>;
 }
 
@@ -130,6 +130,6 @@ export function SessionList({ active, places, revision, onCheck }: { active: boo
     {!sessions ? places && !failed && <p className="overview-note" role="status">Reading conversations…</p>
       : !connected.length ? <p className="overview-note">Connect a cluster to see its conversations here.</p>
       : !rows.length ? settled && <p className="overview-note">No conversations yet on connected clusters.</p>
-      : <ol className="overview-activity-list">{rows.map(row => <Entry key={`${row.placeKey}/${row.connection ?? ''}/${row.name}`} row={row} place={labels.get(row.placeKey)!} />)}</ol>}
+      : <ol className="overview-activity-list">{rows.map(row => <Entry key={`${row.placeKey}/${row.connection ?? ''}/${row.name}/${row.createdAt}`} row={row} place={labels.get(row.placeKey)!} />)}</ol>}
   </section>;
 }

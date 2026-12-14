@@ -233,8 +233,12 @@ async fn overview_transcript(
     key: String,
     name: String,
     created_at: u64,
+    connection: Option<u64>,
 ) -> Result<bridge_engine::overview_sessions::Transcript, &'static str> {
-    Ok(bridge_engine::overview_sessions::read_transcript(&session, &key, &name, created_at).await)
+    Ok(bridge_engine::overview_sessions::read_transcript(
+        &session, &key, &name, created_at, connection,
+    )
+    .await)
 }
 #[tauri::command]
 async fn overview_places(

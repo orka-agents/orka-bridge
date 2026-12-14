@@ -41,14 +41,15 @@ export function isTranscript(v: unknown): v is Transcript {
   return object(v) && (states.includes(v.state as PlaceState) || v.state === 'replaced') && Array.isArray(v.messages) && v.messages.length <= 200
     && (v.state === 'complete' || v.state === 'partial' || v.messages.length === 0)
     && v.messages.every(m => object(m) && text(m.role, 32) && typeof m.text === 'string' && m.text.length <= 16384 && typeof m.cut === 'boolean'
-      && Array.isArray(m.tools) && m.tools.every(t => text(t, 256)) && nullableCount(m.at));
+      && Array.isArray(m.tools) && m.tools.length <= 32 && m.tools.every(t => text(t, 256)) && nullableCount(m.at));
 }
 export async function readSessions(): Promise<Sessions | undefined> {
   if (isTauri()) { try { const v: unknown = await invoke('overview_sessions'); if (isSessions(v)) return v; } catch { /* No native diagnostics reach Overview. */ } }
 }
-/** The transcript of the Session named `name` that was created at `createdAt`, the time its row was listed with. */
-export async function readTranscript(key: string, name: string, createdAt: number): Promise<Transcript> {
-  if (isTauri()) { try { const v: unknown = await invoke('overview_transcript', { key, name, createdAt }); if (isTranscript(v)) return v; } catch { /* No native diagnostics reach Overview. */ } }
+/** The transcript of the Session named `name` that was created at `createdAt`, as listed on the place's connection
+ * revision `connection`; a place on another revision answers `unavailable`. */
+export async function readTranscript(key: string, name: string, createdAt: number, connection: number | null): Promise<Transcript> {
+  if (isTauri()) { try { const v: unknown = await invoke('overview_transcript', { key, name, createdAt, connection }); if (isTranscript(v)) return v; } catch { /* No native diagnostics reach Overview. */ } }
   return { state: 'unavailable', messages: [] };
 }
 
