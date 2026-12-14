@@ -173,6 +173,10 @@ class Apps(unittest.TestCase):
         self.assertEqual(self.publish(), 71)
         self.assertEqual(self.release["target_commitish"], "b" * 40)
         self.assertTrue(self.release["draft"] and self.release["prerelease"])
+        self.assertEqual(self.release["body"], c.APP_RELEASE_PAGE.read_text(encoding="utf-8"))
+        # A release body has no repository context, so relative links break.
+        links = re.findall(r"\]\(([^)]*)\)|^\s*\[[^\]]+\]:\s*(\S+)", self.release["body"], re.MULTILINE)
+        self.assertTrue(links and all((inline or reference).startswith("https://") for inline, reference in links))
         self.assertEqual(set(self.uploads), PUBLIC_FILES)
         self.assertEqual(set(self.downloads), {1, 2, 3})
         for name in PUBLIC_FILES:
@@ -188,9 +192,9 @@ class Apps(unittest.TestCase):
             self.assertEqual((evidence / ("manifest-" + target + ".json")).read_bytes(),
                              (c.MANIFESTS / (target + ".json")).read_bytes())
         pins = json.loads((evidence / "image-pins.json").read_bytes())
-        self.assertEqual(len(pins["assets"]), 11)
+        self.assertEqual(len(pins["assets"]), 9)
         self.assertEqual(pins["images"], self.policy["images"])
-        self.assertIn("/bridge-images-preview-43e73491-r2/", pins["assetBase"])
+        self.assertIn("/bridge-images-preview-3ba375ba/", pins["assetBase"])
         space = json.loads((evidence / "size-space.json").read_bytes())
         self.assertEqual(len(space["observations"]), 4)
         self.assertEqual(space["files"], {**{n: len(data) for n, data in self.payloads.items()},

@@ -205,6 +205,20 @@ fn serve_without_accepted_nonce() {
     assert!(Session::serve(Some(b)).is_err());
 }
 #[test]
+fn a_serving_guest_offers_the_navigator_family_and_an_early_one_does_not() {
+    let b = descriptor(StateCreation::New);
+    let early = Session::early();
+    assert!(serde_json::to_value(early.hello())
+        .unwrap()
+        .get("navigatorChat")
+        .is_none());
+    let serve = Session::serve(Some(b)).unwrap();
+    assert_eq!(
+        serde_json::to_value(serve.hello()).unwrap()["navigatorChat"],
+        true
+    );
+}
+#[test]
 fn early_serve_partial_frame() {
     let b = descriptor(StateCreation::New);
     let bytes = encode(&request(b.clone(), 1)).unwrap();
@@ -309,7 +323,8 @@ fn readiness_shutdown_and_no_execution_operations() {
     let (reply, stop) = bridge_guest::service::handle(&mut s, &b, &r);
     assert!(matches!(reply, ResultBody::Ready {}));
     assert!(stop);
-    assert_eq!(s.events, ["shutdown"]);
+    // Accepting selects poweroff; the serve loop requests it after replying.
+    assert!(s.events.is_empty());
     s.creds = false;
     r.body = RequestBody::Readiness {};
     let (reply, stop) = bridge_guest::service::handle(&mut s, &b, &r);

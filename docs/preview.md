@@ -8,6 +8,8 @@ No separate Kubernetes, Docker or Orka installation is needed.
 **Before connecting:** Bridge copies your GitHub CLI sign-in token into the
 VM for Copilot and saves its own copy in your operating system's credential
 store. This is your GitHub token, not a separate token limited to this preview.
+Before anything reaches the VM, Bridge also uses it from this computer to ask
+GitHub Copilot which models your account offers, so you can choose one.
 Only connect an account whose credentials you are comfortable giving to the VM.
 [Remove sign-in](#remove-bridge) clears Bridge's copies; it does not revoke the
 token or sign GitHub CLI out.
@@ -29,26 +31,36 @@ setup. The VM runs locally, but model requests go to Copilot over the internet.
   with an account that has Copilot access. In a terminal, run
   `gh auth login --hostname github.com`, then check the account with
   `gh auth status --hostname github.com`. Bridge doesn't sign you in itself.
+- Mac: if GitHub CLI isn't installed, download the `.pkg` from the
+  [GitHub CLI releases page](https://github.com/cli/cli/releases/latest).
+  macOS can't verify that installer either, so open it once, then choose
+  **Open Anyway** in **Privacy & Security**. On an account that isn't an
+  administrator, both that step and the install ask for an administrator's
+  name and password.
 - Internet access to GitHub downloads and Copilot. Images download anonymously
   from public GitHub assets; only model connection uses your token.
 
 ### Disk space
 
-Budget **60 GiB free on Windows** or **75 GiB on Mac** on the drive holding
+Budget **60 GiB free on Windows** or **65 GiB on Mac** on the drive holding
 your user profile. This includes room for the app, cached image, private VM
 copy, disk growth and working space. If you download the app to another drive,
 that drive also needs room for its archive and extraction.
+
+Setup itself checks for about 23 GiB free on a Mac, or 13 GiB on Windows,
+before it writes the image. The choice screen shows the figure for your build.
 
 Approximate sizes, rounded from measured packages:
 
 | Item | Windows | Mac |
 | --- | ---: | ---: |
 | Image download | 1.84 GiB | 2.23 GiB |
-| Image cache and private copy, before VM writes | 8.91 GiB | 34.30 GiB |
+| Image cache and private copy, before VM writes | 8.80 GiB | 6.52 GiB |
 | App archive / unpacked files | 53 / 425 MiB | 9 / 29 MiB |
 
 The sparse 32 GiB state disk grows as used. Windows's system disk can grow
-to 16 GiB; Mac's is already 16 GiB. Budgets allow for this growth.
+to 16 GiB. Mac's starts as a clone that shares the cached image's blocks and
+grows as the VM writes, up to 16 GiB. Budgets allow for this growth.
 Use the app release's budget if revised there.
 
 ## Open the app
@@ -79,6 +91,8 @@ you meant to download from this repository; keep system protections enabled.
 2. Open the app. If blocked as unidentified or unnotarized, open **System
    Settings > Privacy & Security**, find Bridge and choose **Open Anyway**.
    Confirm **Open** and authenticate if asked; wording varies by macOS version.
+   If your account isn't an administrator, macOS asks for an administrator's
+   name and password: ask whoever manages your Mac, or your IT team.
 3. If no exception is offered, or macOS reports malware or a damaged app,
    [ask for help](#report-a-problem). Don't remove quarantine or disable Gatekeeper.
 
@@ -88,8 +102,9 @@ describe these prompts.
 
 ## Set up and run the example
 
-1. Open **Clusters**. Choose **Get started** on the first visit, then
-   **Set up** on **This computer** and **Continue**.
+1. On a first launch Bridge opens on Welcome. Choose **Start with an example**, then
+   **Set up** on **This computer** and **Continue**. On a later launch, open
+   **Clusters** and choose **Set up** on **This computer**.
 2. Leave Bridge open while it downloads, verifies and installs the image,
    then starts the VM. You don't need to choose an image or download URL.
 3. Once ready, choose **Use GitHub sign-in** in the model section, having
@@ -120,13 +135,16 @@ its workspace and starts it automatically; **Use GitHub sign-in** reuses Bridge'
    section. Wait there for **Bridge no longer has a saved sign-in. GitHub CLI
    stays signed in.** This stops the model connection and clears the VM and
    OS-store copies. If it fails, retry the same button. If it still fails,
-   ask for help before deleting the VM or its metadata.
+   ask for help before deleting the VM or its metadata. If the workspace
+   keeps refusing, choose **Start a fresh workspace** there instead: Bridge
+   replaces the workspace and removes its saved sign-in, then you can quit.
 2. Choose **Quit Bridge**; closing a running workspace's window isn't enough.
 3. Delete the extracted Windows app folder, or move `Bridge.app` to Trash.
    Remove the downloaded archive too if you no longer need it.
 4. Open the following folder in File Explorer's address bar, or Finder's
-   **Go > Go to Folder**. Delete `local-vm-v1` and `image-cache-v1` inside it
-   to permanently remove the workspace disks and cached images:
+   **Go > Go to Folder**. Delete `local-vm-v1`, any `discarded-…` folders
+   left by **Start a fresh workspace**, and `image-cache-v1` inside it to
+   permanently remove the workspace disks and cached images:
 
    - Windows: `%LOCALAPPDATA%\ai.orka.bridge`
    - Mac: `~/Library/Application Support/ai.orka.bridge`

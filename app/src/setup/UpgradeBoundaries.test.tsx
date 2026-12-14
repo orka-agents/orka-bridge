@@ -76,6 +76,8 @@ test('slow upgrade status does not block or get superseded by recurring setup po
 test.each(['fresh', 'consumed'] as const)('Manage retains ordinary %s failure restart and details', async state => {
   const ipc = fixture(() => ({ ...current, state }), 'failed'); render(<App />); await openLocalSetup();
   const restart = await screen.findByRole('button', { name: 'Restart workspace' });
+  // A failed start keeps its raw details folded until Show details.
+  expect(screen.queryByText('Services did not start', { selector: 'pre' })).toBeNull();
   fireEvent.click(screen.getByRole('button', { name: 'Show details' }));
   expect(screen.getByText('Services did not start', { selector: 'pre' })).toBeTruthy();
   expect(screen.getByRole('button', { name: 'Restore previous workspace' })).toBeTruthy();
@@ -117,7 +119,9 @@ test.each(['starting', 'ready'] as const)('accepted ordinary restart retires the
   render(<Setup onOpenExample={() => {}} onStatus={observed} />);
   fireEvent.click(await screen.findByRole('button', { name: 'Set up new workspace' }));
   fireEvent.click(screen.getByRole('button', { name: 'Keep old workspace and set up new' }));
+  const reads = observed.mock.calls.length;
   fireEvent(window, new Event('focus'));
+  await waitFor(() => expect(observed.mock.calls.length).toBeGreaterThan(reads));
   fireEvent.click(await screen.findByRole('button', { name: 'Cancel update' }));
   await screen.findByText(/Cancellation requested/);
   phase = 'cancelled'; cached = fresh;

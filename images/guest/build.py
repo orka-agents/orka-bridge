@@ -47,7 +47,30 @@ ROOTFS_FILES = {
     "/etc/default/grub": "grub",
     "/etc/systemd/network/80-bridge.network": "80-bridge.network",
     "/etc/systemd/system.conf.d/bridge.conf": "system.conf",
+    "/etc/dpkg/dpkg.cfg.d/bridge-excludes": "dpkg-excludes",
 }
+# The same paths dpkg-excludes keeps out of selected packages, removed from the base too.
+UNREAD_PATHS = ("for d in /usr/share/man /usr/share/info; do if [ -d $d ]; then find $d -mindepth 1 -delete; fi; done; "
+                "if [ -d /usr/share/locale ]; then find /usr/share/locale -path '*/LC_MESSAGES/*.mo' -delete; fi")
+# Base-image packages nothing in the guest runs: editors, manuals, locales, cloud-init and its Python
+# libraries, netplan and dhclient (networkd owns the link), remote login, sudo, fetchers, debugging
+# and reporting tools. Nothing left depends on them; dpkg refuses the purge rather than break one.
+UNUSED_PACKAGES = (
+    "apt-listchanges", "bash-completion", "bind9-host", "bind9-libs", "cloud-guest-utils", "cloud-image-utils",
+    "cloud-init", "cloud-initramfs-growroot", "cloud-utils", "eject", "file", "genisoimage", "groff-base",
+    "isc-dhcp-client", "libicu72", "libmagic-mgc", "libmagic1", "libnetplan0", "libpci3", "libxml2", "locales",
+    "man-db", "manpages", "nano", "netplan.io", "openssh-client", "openssh-server", "openssh-sftp-server",
+    "pci.ids", "pciutils", "python3-apt", "python3-attr", "python3-blinker", "python3-certifi",
+    "python3-cffi-backend", "python3-chardet", "python3-charset-normalizer", "python3-configobj",
+    "python3-cryptography", "python3-dbus", "python3-debconf", "python3-debian", "python3-debianbts",
+    "python3-distro", "python3-distro-info", "python3-httplib2", "python3-idna", "python3-jinja2",
+    "python3-json-pointer", "python3-jsonpatch", "python3-jsonschema", "python3-jwt", "python3-markdown-it",
+    "python3-markupsafe", "python3-mdurl", "python3-netifaces", "python3-oauthlib", "python3-pkg-resources",
+    "python3-pycurl", "python3-pygments", "python3-pyparsing", "python3-pyrsistent", "python3-pysimplesoap",
+    "python3-reportbug", "python3-requests", "python3-rich", "python3-serial", "python3-six", "python3-urllib3",
+    "python3-yaml", "qemu-utils", "reportbug", "screen", "ssh-import-id", "sudo", "tcpdump", "traceroute",
+    "unattended-upgrades", "vim", "vim-common", "vim-runtime", "vim-tiny", "wget",
+)
 
 
 def encoded(value):
@@ -104,12 +127,15 @@ def stage_rootfs(lock, *, source, out):
         target.write_bytes(data)
         target.chmod(0o755 if name == "check-state" or name.startswith("initramfs/") else 0o644)
         hashes[dest] = file_hash(target)
+    native = any(t["name"] == "kmx-offline-manifest" for t in lock["tools"])
     target = out / "usr/local/bin/kind"
     target.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copyfile(inputs["tools"]["kind"], target)
-    target.chmod(0o755)
-    expected = next(t["sha256"] for t in lock["tools"] if t["name"] == "kind")
-    require(file_hash(target) == expected, "kind changed during staging")
+    if not native:
+        # A native bundle carries kind once, under tools/, and links it like kmx, kubectl and helm.
+        shutil.copyfile(inputs["tools"]["kind"], target)
+        target.chmod(0o755)
+        expected = next(t["sha256"] for t in lock["tools"] if t["name"] == "kind")
+        require(file_hash(target) == expected, "kind changed during staging")
     for name, dest in (("bridge-guest", "usr/lib/bridge/bridge-guest"), ("bridge-guest-provenance", "usr/share/doc/bridge-guest/provenance.json")):
         target = out / dest
         target.parent.mkdir(parents=True, exist_ok=True)
@@ -129,7 +155,7 @@ def stage_rootfs(lock, *, source, out):
     enabled = out / "etc/systemd/system/multi-user.target.wants"
     enabled.mkdir(parents=True)
     (enabled / "bridge-guest.service").symlink_to("../bridge-guest.service")
-    if any(t['name'] == 'kmx-offline-manifest' for t in lock['tools']):
+    if native:
         bundle = out / 'opt/bridge/bundle'
         hashes.update({'/opt/bridge/bundle/' + name: digest for name, digest in stage_bundle(lock, source=source, out=bundle).items()})
         modules = out / 'opt/bridge/guest'
@@ -139,7 +165,8 @@ def stage_rootfs(lock, *, source, out):
             shutil.copyfile(Path(__file__).with_name(name), target)
             target.chmod(0o644)
             hashes['/opt/bridge/guest/' + name] = file_hash(target)
-        for name in ('kmx', 'kubectl', 'helm'):
+        # Each boot hashes these bundle copies before running anything, so the hashed bytes are the ones run.
+        for name in ('kind', 'kmx', 'kubectl', 'helm'):
             (out / 'usr/local/bin' / name).symlink_to('/opt/bridge/bundle/tools/' + name)
         unit = out / 'etc/systemd/system/bridge-infrastructure.service'
         shutil.copyfile(Path(__file__).with_name('rootfs') / unit.name, unit)
@@ -201,7 +228,10 @@ def customize_commands(packages, architecture):
     commands += [
         "run-command printf '#!/bin/sh\\nexit 101\\n' > /usr/sbin/policy-rc.d; chmod 755 /usr/sbin/policy-rc.d",
         "run-command DEBIAN_FRONTEND=noninteractive dpkg --force-confold -i /var/cache/bridge-packages/*.deb",
+        # sudo's pre-removal script refuses when root has no password unless told the removal is intended.
+        "run-command DEBIAN_FRONTEND=noninteractive SUDO_FORCE_REMOVE=yes dpkg --purge " + " ".join(UNUSED_PACKAGES),
         "run-command rm /usr/sbin/policy-rc.d; rm -rf /var/cache/bridge-packages",
+        "run-command " + UNREAD_PATHS,
         "run-command systemctl mask cloud-init-main.service cloud-init-network.service cloud-init.service cloud-init-local.service cloud-config.service cloud-final.service ssh.service ssh.socket serial-getty@.service getty@.service swap.target systemd-hibernate.service systemd-hybrid-sleep.service systemd-coredump.socket systemd-machine-id-commit.service systemd-suspend-then-hibernate.service",
         "run-command sed -i '/[[:space:]]swap[[:space:]]/d' /etc/fstab; : > /etc/machine-id; rm -f /var/lib/dbus/machine-id /var/lib/systemd/random-seed /etc/ssh/ssh_host_*",
         "touch /etc/growroot-disabled",
@@ -210,6 +240,15 @@ def customize_commands(packages, architecture):
         "run-command update-grub",
     ]
     return commands
+
+
+def trim_free_space(raw, root):
+    """Discard the root filesystem's free blocks so deleted package files and old initrds do not ship.
+
+    Assembly writes and deletes files (the uploaded packages, the base's documentation, replaced
+    initrds); their blocks stay in the raw disk until discarded. fstrim punches them out of the raw
+    file, so qemu-img and the package's compressor see holes instead of stale bytes."""
+    run(["guestfish", "--", "add-drive", raw, "format:raw", "discard:enable", ":", "run", ":", "mount", root, "/", ":", "fstrim", "/"])
 
 
 def build(lock, out, *, source):
@@ -271,6 +310,7 @@ def build(lock, out, *, source):
         run(["virt-customize", "--no-network", "--format", "raw", "-a", raw, "--commands-from-file", commands])
     efi = "BOOTAA64.EFI" if lock["architecture"] == "arm64" else "BOOTX64.EFI"
     require(run(["guestfish", "--ro", "-a", raw, "-i", "is-file", "/boot/efi/EFI/BOOT/" + efi]) == "true", "missing removable EFI loader")
+    trim_free_space(raw, new_root)
     payload = raw
     if lock["architecture"] == "amd64":
         payload = out / "os.qcow2"
