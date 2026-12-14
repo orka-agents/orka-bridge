@@ -1,5 +1,7 @@
 # Bridge direct-boot ARM64 lab
 
+[Offline Orka Task results](TASKS.md) cover six measured fresh boots, the transfer replay and the evidence for each Task. The original desktop and guest measurements below retain their earlier scope.
+
 This experiment boots a fresh, local, single-node k3s cluster under Apple Virtualization. It uses a custom Linux kernel and a pre-rendered Orka chart. The [previous automatic guest](https://github.com/robert-cronin/orka-bridge/tree/b595b93b9410711e28f747f7c1ae23d17c12bd83/experiments/k3s) remains a separate fallback. Guest images, helpers and pack identities must match their revision.
 
 **Lab only.** No installed VM, host directories, model credentials or real tasks are used. The Bridge bootstrap journal stays absent. The lab bypasses kmx, ownership checks and desktop readiness. Only the release helper's temporary copy changes. There is no release signature, Windows support, signed update chain or recovery path. Do not distribute initialized disks, saved memory or the symbols as part of an install.

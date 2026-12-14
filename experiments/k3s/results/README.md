@@ -1,5 +1,7 @@
 # Bridge startup measurements · 14 December 2026
 
+[Offline Orka Task results](../TASKS.md) cover six measured fresh boots, the transfer replay and the evidence for each Task. The original desktop and guest measurements below retain their earlier scope.
+
 ## Summary for the PR
 
 Bridge's ARM64 preview delivered 1,236.2 MB. The new guest and all seven workload images total 247,952,653 bytes, about 80% smaller. Both include local Kubernetes. The lab uses a single-node k3s VM and an offline chart plan. Its disposable local cluster does not cover the production setup, sign-in, task execution, ownership or upgrade contracts. Keep those gates before rollout.
