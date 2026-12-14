@@ -11,6 +11,8 @@ struct Fake {
     last: Mutex<Option<Uuid>>,
     /// The boot a restart leaves once a request has answered.
     restart: Option<Option<Uuid>>,
+    /// How long each request takes to answer.
+    delay: Option<Duration>,
 }
 impl Fake {
     fn new(answers: Vec<Answer>) -> Self {
@@ -41,7 +43,13 @@ impl LocalSessions for Fake {
         if let Ok((boot, _)) = &answer {
             *self.last.lock().unwrap() = self.restart.unwrap_or(Some(*boot));
         }
-        async move { answer }
+        let delay = self.delay;
+        async move {
+            if let Some(delay) = delay {
+                tokio::time::sleep(delay).await;
+            }
+            answer
+        }
     }
 }
 const BOOT: Uuid = Uuid::from_u128(0x0102_0304_0506_0708_0000_0000_0000_0001);
@@ -330,13 +338,38 @@ async fn a_transcript_for_a_row_from_another_boot_or_session_is_not_shown() {
     let vm = Fake::new(vec![ok(body("2026-01-01T00:00:00Z"))]);
     let view = read_transcript(&vm, "a", CREATED_MS, Some(SHOWN_BOOT + 1)).await;
     assert_eq!((view.state, view.messages.len()), ("unavailable", 0));
-    // The Session under the name was created at another time, or the guest gave no time.
-    for reply in [
-        body("2026-01-02T00:00:00Z"),
-        json!({"name":"a","namespace":ORKA_NAMESPACE,"transcript":"","transcriptCut":false}),
+    // The Session under the name was created at another time; a guest that gives no time
+    // predates the check and needs a newer image.
+    for (reply, state) in [
+        (body("2026-01-02T00:00:00Z"), "replaced"),
+        (
+            json!({"name":"a","namespace":ORKA_NAMESPACE,"transcript":"","transcriptCut":false}),
+            "outdated",
+        ),
     ] {
         let vm = Fake::new(vec![ok(reply)]);
         let view = read_transcript(&vm, "a", CREATED_MS, Some(SHOWN_BOOT)).await;
-        assert_eq!((view.state, view.messages.len()), ("replaced", 0));
+        assert_eq!((view.state, view.messages.len()), (state, 0));
     }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_slow_local_read_waits_for_the_page_it_asked_for_and_asks_no_more_past_the_limit() {
+    let pages = (0..3)
+        .map(|p| {
+            let items = vec![listed(&format!("s{p}"), "2026-01-02T00:00:00Z")];
+            ok(page(items, Some(&format!("c{p}"))))
+        })
+        .collect();
+    let vm = Fake {
+        delay: Some(Duration::from_secs(20)),
+        ..Fake::new(pages)
+    };
+    let started = tokio::time::Instant::now();
+    let view = read(&vm).await;
+    // The second page was asked for before the limit, so the read waits for its answer rather
+    // than leaving the request holding the workspace; no third page is asked for.
+    assert_eq!(vm.actions().len(), 2);
+    assert_eq!(started.elapsed(), Duration::from_secs(40));
+    assert_eq!((view.state, view.entries.len()), ("partial", 2));
 }

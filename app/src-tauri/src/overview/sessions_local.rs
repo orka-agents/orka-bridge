@@ -20,7 +20,9 @@ use std::{collections::HashSet, future::Future, io, time::Duration};
 
 /// The place key for this computer's workspace.
 pub const LOCAL: &str = "local";
-/// One whole local read, every page included.
+/// Time after which a local read starts no further page. A page already asked for is waited for:
+/// the guest request holds the workspace session until its own deadline and cannot be cancelled,
+/// so abandoning it would leave the workspace busy for other requests.
 const LOCAL_LIMIT: Duration = Duration::from_secs(30);
 
 /// The workspace seam.
@@ -79,14 +81,23 @@ async fn call(vm: &impl LocalSessions, action: EngineActionWire) -> Result<(u64,
         Err(_) => Err((Some(boot), "unavailable")),
     }
 }
-async fn list(vm: &impl LocalSessions) -> Result<(u64, SessionList), Failure> {
+async fn list(
+    vm: &impl LocalSessions,
+    deadline: tokio::time::Instant,
+) -> Result<(u64, SessionList), Failure> {
     let mut entries = Vec::new();
     let mut after: Option<String> = None;
     let mut cursors = HashSet::new();
     let mut names = HashSet::new();
     let mut unsupported = 0;
     let mut boot = None;
-    for _ in 0..MAX_SESSIONS.div_ceil(SESSION_PAGE) {
+    for page_number in 0..MAX_SESSIONS.div_ceil(SESSION_PAGE) {
+        // Past the limit, what earlier pages listed is returned as partial.
+        if page_number > 0 && tokio::time::Instant::now() >= deadline {
+            if let Some(boot) = boot {
+                return Ok((boot, newest(entries, false, unsupported)));
+            }
+        }
         let (answered, page) = call(
             vm,
             EngineActionWire::SessionList {
@@ -146,10 +157,7 @@ pub async fn read(vm: &impl LocalSessions) -> PlaceSessions {
         connection: None,
         unsupported: 0,
     };
-    match tokio::time::timeout(LOCAL_LIMIT, list(vm))
-        .await
-        .unwrap_or_else(|_| Err((vm.last_boot().map(connection), "unavailable")))
-    {
+    match list(vm, tokio::time::Instant::now() + LOCAL_LIMIT).await {
         Ok((boot, list)) => {
             view.state = if list.complete { "complete" } else { "partial" };
             view.observed_at = Some(crate::overview::now());
@@ -193,15 +201,15 @@ pub async fn read_transcript(
         return view;
     }
     let action = EngineActionWire::SessionRead { name: name.into() };
-    match tokio::time::timeout(LOCAL_LIMIT, call(vm, action))
-        .await
-        .unwrap_or(Err((None, "unavailable")))
-    {
+    // One request, bounded by the guest's own deadline.
+    match call(vm, action).await {
         // A restart while the answer was on its way, or a row listed on another boot: that
         // boot's messages are not shown.
         Ok((answered, _))
             if vm.last_boot().map(connection) != Some(answered) || listed_on != Some(answered) => {}
         Ok((_, body)) => match transcript(&body, ORKA_NAMESPACE, name) {
+            // A guest that predates creation times can't say which Session answered.
+            Ok(_) if created(&body).is_none() => view.state = "outdated",
             Ok(_) if created(&body) != Some(created_at) => view.state = "replaced",
             Ok(read) => {
                 view.state = if read.complete { "complete" } else { "partial" };
