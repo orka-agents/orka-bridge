@@ -4,6 +4,10 @@ The macOS lab opens the real Tauri and React application with a dedicated app id
 
 This is an experimental integration with the Bridge window. The isolated Clusters page replaces the normal setup wizard and keeps the guest separate from the production workspace. Sign-in, task execution, the Bridge readiness journal, upgrades, crash recovery and the Windows backend remain unqualified. Other pages still use the regular workspace contracts. They cannot run jobs against this guest.
 
+## Startup and recovery
+
+The window reports elapsed time while the runner verifies the base, boots the VM, serves the seven archive requests, waits for Orka services and checks the live cluster. Each VM gets 75 seconds from helper launch to live verification. A startup timeout or a failed protocol check discards that temporary guest and retries once. The elapsed timer includes the first attempt and cleanup. The deadline is disabled before handing control to the window. A failed check after startup never silently substitutes another cluster. If both attempts fail, note the stage shown, quit the lab and reopen it. No sign-in or external model calls are needed.
+
 ## Build
 
 Use a clean checkout on Apple silicon. Install the repository's pinned Node 26.5.0, npm 11.17.0, Rust 1.98.1 and Apple development tools, plus Homebrew Python 3.14 at `/opt/homebrew/bin/python3.14`. Build the [matching unbooted artifacts](README.md). Set `FILES` to the directory containing `base.spz`, `service.raw` and `worker.raw`. Use the matching reviewed digests and a new output path.

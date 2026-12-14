@@ -31,3 +31,17 @@ test('the live cluster displays actual measurements and issues bounded actions',
   fireEvent.click(screen.getByRole('button', { name: 'Test wake' }));
   expect(request.mock.calls).toEqual([['check'], ['wake']]);
 });
+
+test('startup shows elapsed time, a retry and the last failed stage', () => {
+  vi.stubGlobal('requestAnimationFrame', () => 1);
+  vi.stubGlobal('cancelAnimationFrame', () => {});
+  const request = vi.fn();
+  const view = render(<BridgeLab state={{ phase: 'services', elapsed: 14 }} title="Starting" request={request} />);
+  expect(screen.getByText('14 s elapsed')).toBeTruthy();
+  view.rerender(<BridgeLab state={{ phase: 'booting', retry: true }} title="Retry" request={request} />);
+  expect(screen.getByText(/Trying once more/)).toBeTruthy();
+  view.rerender(<BridgeLab state={{ phase: 'timeout', stage: 'services' }} title="Timed out" request={request} />);
+  expect(screen.getByText(/Waiting for Orka services/)).toBeTruthy();
+  expect(screen.getByText('Incomplete')).toBeTruthy();
+  expect(screen.queryByText(/passed their live checks/)).toBeNull();
+});

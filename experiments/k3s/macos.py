@@ -95,7 +95,8 @@ def resident_checks(supervisor, verify, count, delay):
     return sequence
 
 
-def session(exe, root, ident, config, first, saved=None, save_next=False, pipeline=None, resident=0, delay=5, hold=None):
+def session(exe, root, ident, config, first, saved=None, save_next=False, pipeline=None, resident=0, delay=5, hold=None,
+            progress=None):
     resuming = saved is not None and not first
     (root / 'config').write_text(json.dumps(dict(config, createEFI=first)))
     supervisor, child_s = socket.socketpair()
@@ -137,6 +138,8 @@ def session(exe, root, ident, config, first, saved=None, save_next=False, pipeli
             return result['body']
 
         try:
+            if progress:
+                progress('booting')
             require(supervisor.recv(5, socket.MSG_WAITALL) == b'BRVM\x01')
             if resuming:
                 (root / 'paused.vz').unlink()
@@ -147,8 +150,12 @@ def session(exe, root, ident, config, first, saved=None, save_next=False, pipeli
                 require(hello['stage'] == stage and hello.get('acceptedBootNonce') == (None if i == 1 else boot['bootNonce']))
                 require(send(i, 'boot', boot if i == 1 else dict(boot, stateCreation='existing'))['op'] == 'ready')
             if pipeline:
+                if progress:
+                    progress('images')
                 pipeline.transfer(verify)
                 verify.settimeout(40)
+            if progress:
+                progress('services')
             while time.monotonic() - started < 1200:
                 i += 1
                 result = send(i, 'readiness')
@@ -160,6 +167,8 @@ def session(exe, root, ident, config, first, saved=None, save_next=False, pipeli
             else:
                 state = 'timeout'
             elapsed = time.monotonic() - started
+            if progress and state == 'ready':
+                progress('verifying')
             if state == 'ready' and saved is not None:
                 if first:
                     require(verify.recv(1) == b'V')

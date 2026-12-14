@@ -27,3 +27,34 @@ class DesktopTests(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 desktop.hold('vm', 'health', 0)
             self.assertEqual(report.call_count, 1)
+
+    def test_deadline_retries_only_once_and_keeps_the_failed_stage(self):
+        def stalled(started, progress, connected):
+            progress('booting')
+            progress('services')
+            desktop.expired(None, None)
+
+        with (patch.object(desktop, 'attempt', side_effect=stalled) as attempt,
+              patch.object(desktop.select, 'select', return_value=([], [], [])),
+              patch.object(desktop.signal, 'alarm', create=True) as alarm,
+              patch.object(desktop, 'report') as report):
+            with self.assertRaises(TimeoutError):
+                desktop.run()
+            self.assertEqual(attempt.call_count, 2)
+            self.assertEqual(alarm.call_args_list, [call(75), call(0), call(75), call(0)])
+            self.assertEqual([r.args[0] for r in report.call_args_list],
+                             ['booting', 'services', 'retrying', 'booting', 'services', 'timeout'])
+
+    def test_an_already_verified_guest_is_never_replaced(self):
+        with (patch.object(desktop, 'attempt', side_effect=lambda start, stage, ready: ready(None, None)) as attempt,
+              patch.object(desktop.signal, 'alarm', create=True),
+              patch.object(desktop, 'hold', side_effect=RuntimeError)):
+            with self.assertRaises(RuntimeError):
+                desktop.run()
+            self.assertEqual(attempt.call_count, 1)
+
+    def test_window_closing_during_boot_cancels_another_attempt(self):
+        with (patch.object(desktop, 'attempt', side_effect=EOFError) as attempt,
+              patch.object(desktop.signal, 'alarm', create=True)):
+            desktop.run()
+            self.assertEqual(attempt.call_count, 1)

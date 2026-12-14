@@ -11,6 +11,9 @@ use std::{
 pub struct Status {
     phase: String,
     cold: Option<u64>,
+    elapsed: u64,
+    retry: bool,
+    stage: String,
     wake: Option<u64>,
     check: Option<u64>,
 }
@@ -58,7 +61,9 @@ pub fn start(root: &Path, origin: Instant) -> Lab {
         let success = child.wait().is_ok_and(|exit| exit.success());
         if let Ok(mut guard) = handle.lock() {
             guard.input = None;
-            guard.status.phase = if success { "stopped" } else { "failed" }.into();
+            if guard.status.phase != "timeout" {
+                guard.status.phase = if success { "stopped" } else { "failed" }.into();
+            }
         }
     });
     state
@@ -74,7 +79,20 @@ impl Session {
             return;
         };
         match *label {
-            "restoring" | "booting" => self.status.phase = (*label).into(),
+            "restoring" | "booting" | "images" | "services" | "verifying"
+                if self.status.cold.is_none() =>
+            {
+                self.status.phase = (*label).into();
+                self.status.stage = (*label).into();
+            }
+            "retrying" => {
+                self.status.retry = true;
+                self.status.phase = "retrying".into();
+            }
+            "timeout" | "failed" => {
+                self.status.phase = (*label).into();
+                return;
+            }
             "ready" => self.status.cold = Some(ms),
             "checked" => self.status.check = Some(ms),
             "woke" => self.status.wake = Some(ms),
@@ -92,11 +110,16 @@ impl Session {
                 if let Some(origin) = self.origin {
                     if !self.visible {
                         self.visible = true;
-                        println!("bridge-lab visible {}", origin.elapsed().as_millis());
+                        let _ = writeln!(
+                            std::io::stdout(),
+                            "bridge-lab visible {}",
+                            origin.elapsed().as_millis()
+                        );
                     }
                     if action == "painted" && self.status.phase == "ready" && !self.painted {
                         self.painted = true;
-                        println!(
+                        let _ = writeln!(
+                            std::io::stdout(),
                             "bridge-lab painted {} guest {}",
                             origin.elapsed().as_millis(),
                             self.status.cold.unwrap_or_default()
@@ -110,6 +133,9 @@ impl Session {
             }
             _ => return Err(()),
         }
+        if self.status.cold.is_none() {
+            self.status.elapsed = self.origin.map_or(0, |origin| origin.elapsed().as_secs());
+        }
         Ok(self.status.clone())
     }
 }
@@ -117,6 +143,28 @@ impl Session {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn retries_preserve_the_failed_stage_without_granting_access() {
+        let mut session = Session::default();
+        for phase in [
+            "booting",
+            "images",
+            "services",
+            "retrying",
+            "booting",
+            "verifying",
+            "timeout",
+        ] {
+            session.record(&format!("lab {phase} 0"));
+            assert!(session.request("check").is_err());
+        }
+        let status = session.request("status").unwrap();
+        assert!(status.retry);
+        assert_eq!(status.stage, "verifying");
+        assert_eq!(status.phase, "timeout");
+        assert!(status.cold.is_none());
+    }
 
     #[test]
     fn only_verified_milestones_can_show_ready() {

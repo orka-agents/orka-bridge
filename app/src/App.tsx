@@ -598,11 +598,11 @@ export default function App() {
         </OrkaSwitcher>}
         {!desktopLab && <span className="status-lines">{footer.map((part, index) => <span key={index}>{index > 0 && <span aria-hidden="true"> · </span>}<span aria-live={index > 0 ? 'polite' : undefined}>{part}</span></span>)}
 </span>}
-        {checks && <span className="checks-status">{checks}</span>}
-        <span className="sr-only" role="status" aria-atomic="true">{[
+        {!desktopLab && checks && <span className="checks-status">{checks}</span>}
+        {!desktopLab && <span className="sr-only" role="status" aria-atomic="true">{[
           page !== 'Clusters' || !localSetupView ? `Workspace: ${setupDetail === setupLine ? setupLine : `${setupLine} · ${setupDetail}`}` : undefined,
           page !== 'Designer' && checks ? `Checks: ${checks}` : undefined,
-        ].filter(Boolean).join(' · ')}</span>
+        ].filter(Boolean).join(' · ')}</span>}
       </footer>
     </div>
   );
