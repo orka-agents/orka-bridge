@@ -1,0 +1,161 @@
+"""Synthetic K3s packaging and local-only rehearsal. No boot or publication."""
+import copy
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+
+import jsonschema
+
+from guest.tests.test_k3s_offline import k3s_inputs, tool
+from guest.tests.test_offline import SYNTHETIC_PROFILE
+from guest.tests.test_runtime import runtime_inputs
+from images import candidate, package, qualify
+from images.guest import build, lock
+from images.test_package import BoundedStream, boot_inputs, metadata, sha
+
+
+class K3sPackageTests(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.enterContext(patch.object(qualify, "gh", side_effect=AssertionError("unexpected release request")))
+        self.enterContext(patch.object(candidate, "anonymous", side_effect=AssertionError("unexpected download")))
+        self.pins = lock.k3s_policy()
+        models = {}
+        self.meta = {}
+        for platform, arch in (("macos", "arm64"), ("windows", "amd64")):
+            directory = self.root / platform
+            directory.mkdir()
+            meta = metadata(directory, platform)
+            inputs, _, pins, config = k3s_inputs(directory, arch)
+            runtime_inputs(directory, inputs)
+            self.pins["platforms"][arch] = config["platforms"][arch]
+            self.pins["localKmx"].update(config["localKmx"])
+            for role, item in pins[SYNTHETIC_PROFILE["kmxSourceCommit"]].items():
+                models.setdefault(role, {}).update(item)
+            meta.update(componentLock=inputs, stateCompatibilityId=package.K3S_STATE)
+            self.meta[platform] = meta
+        self.enterContext(patch.dict(lock.VERSIONS, {"sourceOfflineProfile": SYNTHETIC_PROFILE}))
+        self.enterContext(patch.object(lock, "MODEL_IMAGES", {SYNTHETIC_PROFILE["kmxSourceCommit"]: models}))
+        self.enterContext(patch.object(lock, "k3s_policy", return_value=self.pins))
+
+    def make(self, platform, change=None):
+        root = self.root / platform
+        meta = self.meta[platform]
+        staged = build.stage_rootfs(meta["componentLock"], source=root, out=root / "overlay")
+        payload = b"synthetic-nonbootable-" + platform.encode()
+        inputs = boot_inputs(root / "boot", meta, payload)
+        build_record = package.read_json(inputs["build_receipt"])
+        boot = package.read_json(inputs["boot_receipt"])
+        endpoint = tool(meta["componentLock"], "bridge-guest")["sha256"]
+        build_record["runtime"].update(binarySha256=endpoint, binaryBytes=64)
+        boot["endpointSha256"] = endpoint
+        build_record["recipeFiles"].update({p: v for p, v in staged["files"].items()
+                                             if p.startswith(("/opt/bridge/", "/etc/systemd/"))})
+        if change:
+            change(build_record["recipeFiles"])
+        inputs["build_receipt"].write_bytes(package.canonical(build_record))
+        boot["buildReceiptSha256"] = sha(inputs["build_receipt"].read_bytes())
+        inputs["boot_receipt"].write_bytes(package.canonical(boot))
+        out = root / "package"
+        manifest = package.create(BoundedStream(payload), meta, out, 17, **inputs)
+        return out, manifest
+
+    def test_rehearsal_retains_frozen_contract_and_checks_both_payloads(self):
+        schema = package.read_json(Path(package.__file__).with_name("manifest.schema.json"))
+        dirs = []
+        for platform, launch in (("macos", "uefi"), ("windows", "linux-direct")):
+            directory, manifest = self.make(platform)
+            dirs.append(directory)
+            jsonschema.validate(manifest, schema)
+            self.assertEqual(launch, manifest["defaultLaunch"])
+            self.assertEqual(package.K3S_STATE, manifest["stateCompatibilityId"])
+            c = manifest["components"]
+            self.assertEqual(self.pins["version"], c["kubernetes"]["version"])
+            self.assertEqual(self.pins["platforms"][manifest["target"]["architecture"]]["kindSha256"], c["kind"]["sha256"])
+            self.assertNotEqual(package.version_policy("kind")[1], c["versionPolicySha256"])
+            self.assertFalse(manifest["publicationReady"])
+            self.assertEqual(manifest, package.verify(directory / "manifest.json"))
+        out = self.root / "report.json"
+        candidate.rehearse_k3s(dirs, out)
+        report = package.read_json(out)
+        self.assertFalse(report["publicationReady"] or report["bootVerified"])
+        self.assertEqual({"macos-arm64", "windows-amd64"}, set(report["targets"]))
+        with self.assertRaises(FileExistsError):
+            candidate.rehearse_k3s(dirs, out)
+        partial = self.root / "partial.json"
+        for subset in (dirs[:1], [dirs[0], dirs[0]]):
+            with self.assertRaises(ValueError):
+                candidate.rehearse_k3s(subset, partial)
+        next(dirs[1].glob("*.part-000000")).write_bytes(b"corrupt")
+        with self.assertRaises(ValueError):
+            candidate.rehearse_k3s(dirs, partial)
+        self.assertFalse(partial.exists())
+
+    def test_neither_engine_can_claim_the_other_state(self):
+        for bad in ("engineering-3ba375ba", "bridge-k3s-host-v2"):
+            with self.assertRaises(ValueError):
+                package.validate_metadata(dict(self.meta["macos"], stateCompatibilityId=bad))
+        original = metadata(self.root)
+        self.assertEqual("kind", package.image_engine(package.validate_metadata(original)))
+        with self.assertRaises(ValueError):
+            package.validate_metadata(dict(original, stateCompatibilityId=package.K3S_STATE))
+
+    def test_independent_manifest_validation_rejects_drift(self):
+        _, manifest = self.make("windows")
+        for key in ("k3s", "k3s-airgap", "kind", "kmx", "state", "version", "policy", "vekil", "chart", "missing"):
+            with self.subTest(key=key):
+                changed = copy.deepcopy(manifest)
+                c = changed["components"]
+                if key == "state":
+                    changed["stateCompatibilityId"] = "engineering-3ba375ba"
+                elif key == "version":
+                    c["kubernetes"]["version"] = lock.VERSIONS["kubernetes"]
+                elif key == "policy":
+                    c["versionPolicySha256"] = package.version_policy("kind")[1]
+                elif key == "vekil":
+                    c["vekil"]["manifestDigest"] = "sha256:" + "c" * 64
+                elif key == "chart":
+                    c["orka"]["chartSha256"] = "2" * 64
+                elif key == "missing":
+                    c["tools"].remove(tool(c, "k3s-airgap"))
+                else:
+                    tool(c, key)["sha256"] = "5" * 64
+                    if key == "kind":
+                        c["kind"]["sha256"] = "5" * 64
+                with self.assertRaises(ValueError):
+                    package.validate_manifest(changed)
+
+    def test_refuses_forged_staged_recipe_even_if_receipt_hashes_match(self):
+        with self.assertRaisesRegex(ValueError, "staged tool mismatch"):
+            self.make("windows", lambda files: files.pop("/opt/bridge/bundle/tools/k3s"))
+        with self.assertRaisesRegex(ValueError, "kind payload"):
+            self.make("macos", lambda files: files.update({"/opt/bridge/bundle/node.docker.tar": "f" * 64}))
+
+    def test_rehearsal_rejects_cross_build_pair(self):
+        self.meta["windows"]["imageId"] = "another-build"
+        dirs = [self.make(p)[0] for p in self.meta]
+        out = self.root / "report.json"
+        with self.assertRaisesRegex(ValueError, "paired K3s build"):
+            candidate.rehearse_k3s(dirs, out)
+        self.assertFalse(out.exists())
+
+    def test_local_manifest_cannot_reach_a_draft(self):
+        directory, manifest = self.make("macos")
+        meta = self.meta["macos"]
+        path = directory / "manifest.json"
+        checksum = qualify.file_hash(path)
+        with self.assertRaisesRegex(ValueError, "local only"):
+            qualify.draft({}, directory, checksum)
+        with self.assertRaisesRegex(ValueError, "local only"):
+            qualify.bind_metadata({}, meta)
+        policy = candidate.load_policy()
+        target = "macos-arm64"
+        policy["images"][target]["manifestSha256"] = checksum
+        (self.root / (target + ".json")).write_bytes(path.read_bytes())
+        with patch.object(candidate, "MANIFESTS", self.root), self.assertRaisesRegex(ValueError, "local only"):
+            candidate.inventory(policy)
+        inputs = meta["componentLock"]
+        previews = {inputs["sourceCommit"]: {"arm64": manifest["components"]["inputIdentity"]}}
+        with self.assertRaises(ValueError):
+            lock.validate_lock(inputs, production=True, source_previews=previews)
