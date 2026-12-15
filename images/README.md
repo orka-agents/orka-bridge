@@ -180,6 +180,45 @@ only receipts and boot assets are extracted privately. It never runs downloaded
 code. Plan for input ZIP plus compressed packages, then full compressed readback
 plus 1 GiB headroom. Sampled free space is not a measured peak.
 
+## Local K3s package rehearsal
+
+For a K3s source guest, use the reviewed stock inputs described in
+`guest/K3S-INPUTS.md`. Populate both local kmx pins before building either
+image. The checked-in policy intentionally admits no local kmx builds.
+Set `stateCompatibilityId` to `bridge-k3s-host-v1` on **both** packages.
+Never attach an existing kind state disk to this cohort.
+
+The frozen `bridge-image/v2` schema stays unchanged. Kind keeps its existing
+version-policy hash. K3s binds the canonical JSON object with `versionsSha256`
+(the existing policy hash) and `k3s` (the complete K3s policy object), including
+the terminal newline. Its `kubernetes.version` carries the stock K3s version.
+The genuine kind CLI remains a build-only compatibility input. The guest
+recipe must prove the staged K3s binary, airgap archive, kmx install manifest,
+runtime tools, selected guest modules and services. It rejects kind layers and
+the kind executable in the bundle.
+
+Use `images/package.py` with the per-target disk, build receipt, boot receipt,
+kernel, initrd and metadata from the same build. Keep the resulting package
+directories separate. Run the local check from the repository root.
+
+```sh
+python3 images/candidate.py rehearse-k3s \
+  --files local/macos-arm64 local/windows-amd64 --out local/pair.json
+```
+
+The check reads and verifies both packages and writes a new local receipt.
+It requires one macOS arm64 UEFI image and one Windows amd64 Linux direct
+boot image with matching build, Orka, kmx and state identities. The receipt
+cannot authorize a draft or attest to a boot.
+
+Production validation, paired release inventory and direct draft qualification
+reject local K3s inputs. Before changing that gate, review clean kmx binaries,
+Orka release or source-preview admission, per-architecture input identities,
+independent native boot and persistence evidence, pinned build and boot
+receipts, disk and boot asset hashes, and redistribution obligations. Repin
+the approved paired manifests and producer evidence through the existing
+protected image workflow. Local rehearsal leaves all release pins unchanged.
+
 ## Paired candidate operations (operator only)
 
 The **Image assets** workflow (`images.yml`) has explicit `stage` choices:

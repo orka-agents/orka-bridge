@@ -75,6 +75,23 @@ def verify_files(direct, architecture, kernel, initrd):
     require(initrd_compression(measured(initrd, direct["initrd"])) == direct["initrd"]["compression"], "initrd compression mismatch")
 
 
+def verify_k3s_recipe(inputs, tools, recipe):
+    root = Path(lock.__file__).parent
+    files = {"/opt/bridge/guest/" + name: root / name for name in
+             ("versions.json", "k3s-versions.json", "lock.py", "k3s_host.py", "lifecycle.py")}
+    files["/etc/systemd/system/bridge-k3s.service"] = root / "rootfs/bridge-k3s.service"
+    files["/etc/systemd/system/bridge-infrastructure.service"] = root / "rootfs/bridge-infrastructure-k3s.service"
+    require(all(recipe.get(path) == lock.file_hash(source) for path, source in files.items()), "K3s guest recipe mismatch")
+    bundle = "/opt/bridge/bundle/"
+    selected = {"tools/" + n: n for n in lock.guest_tool_names(inputs)}
+    selected["k3s/k3s-airgap-images-" + inputs["architecture"] + ".tar.zst"] = "k3s-airgap"
+    selected["install.json"] = "kmx-offline-manifest"
+    require(all(recipe.get(bundle + path) == tools[name]["sha256"] for path, name in selected.items()),
+            "K3s staged tool mismatch")
+    require(all(bundle + path not in recipe for path in ("tools/kind", "node.docker.tar", "components/kind-node.oci.tar")),
+            "K3s recipe contains kind payload")
+
+
 def consume(metadata, build_receipt, boot_receipt, kernel, initrd):
     # Parse and hash the same bounded bytes, preserving producer serialization.
     raw_build, raw_boot = {}, {}
@@ -109,6 +126,8 @@ def consume(metadata, build_receipt, boot_receipt, kernel, initrd):
     # build.py embeds the complete hash-bound producer record, including toolchain/ELF evidence.
     require(isinstance(runtime, dict), "invalid runtime provenance")
     require(isinstance(build.get("recipeFiles"), dict), "invalid build recipe provenance")
+    if lock.guest_engine(metadata["componentLock"]) == "k3s-host":
+        verify_k3s_recipe(metadata["componentLock"], selected, build["recipeFiles"])
     require(runtime.get("schemaVersion") == "bridge-guest-binary/v1"
             and runtime.get("sourceCommit") == metadata["buildSourceCommit"]
             and all(selected.get(n, {}).get("version") == metadata["buildSourceCommit"] for n in ("bridge-guest", "bridge-guest-provenance"))
