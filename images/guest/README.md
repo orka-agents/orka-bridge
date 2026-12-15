@@ -386,8 +386,9 @@ installation: `cluster up --step cluster --offline-bundle` and
 installer. Cluster/context are installation-specific; kubeconfig and kmx state
 live on the state disk. The minimal child environment contains no inherited
 provider credentials. The lifecycle imports application OCI archives into the
-owned node's k8s.io store and requires exact CRI references/config IDs before kmx
-can install. API, CoreDNS, kmx rollout and PVC checks precede infrastructure-ready.
+owned node's k8s.io store, largest first, with up to three imports at a time.
+Every import must finish and prove its exact CRI reference and config ID before
+kmx can install. API, CoreDNS, kmx rollout and PVC checks precede infrastructure-ready.
 Rollout checks read Deployment status that survives a restart, so the lifecycle then
 polls for 600 s until CoreDNS and the three Orka Deployments have pods the kubelet
 reported Ready after the node container last started, and Orka's API answers
