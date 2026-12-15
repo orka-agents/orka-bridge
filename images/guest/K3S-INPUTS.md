@@ -19,3 +19,39 @@ From the repository root run `PYTHONPATH=images python3.13 -m unittest guest.tes
 The local profile stages stock K3s and its offline images. The builder still verifies the selected input package hashes but omits the separate Debian docker.io, containerd and runc packages on this engine. K3s supplies its own runtime. Legacy mount targets remain for the unchanged early boot contract. Reject a base carrying prior Kubernetes, Rancher or CNI state. Check the state identity, current boot, one node and its CA binding before handing control to kmx. The K3s daemon uses 0022 to allow non-root image entrypoints to traverse their root filesystem. The credential mount, descriptor, selected kubeconfig and infrastructure unit retain their private modes.
 
 The stock CoreDNS deployment can appear after the node first reports Ready. Wait for creation before kmx checks its rollout. After a successful import, allow up to one second of delays for the local CRI index to catch up before repeating a large import. A mismatch never grants readiness. Use the normal kmx installer and require its real Helm release, volumes, exact images, workloads and Orka readiness on reuse.
+
+## Reproduce the paired inputs
+
+Use CPython 3.14.2 with Zstandard 1.5.7. The proof includes the compression
+library version. Run the following from the checkout root with the stock
+airgap archives in `$ASSETS` and a new output directory for each architecture.
+
+```sh
+for arch in arm64 amd64
+do
+  for action in build verify
+  do
+    python3.14 images/guest/select_airgap.py "$action" --prebound \
+      --arch "$arch" --assets "$ASSETS" --pins images/guest/k3s-versions.json \
+      --out "$OUTPUT/$arch"
+  done
+done
+```
+
+Use the reviewed catalog digest from an independent source. The paired
+kmx test fixture can exercise the proposal format. It grants no install
+permission. Each identity file records the clean revision, version and
+SHA-256 of its corresponding Linux executable.
+
+```sh
+python3.14 images/guest/prebound_policy.py \
+  --catalog "$CATALOG" --catalog-sha256 "$REVIEWED_SHA256" \
+  --build arm64 "$INPUTS/kmx-arm64.json" "$INPUTS/kmx-arm64" \
+  --build amd64 "$INPUTS/kmx-amd64.json" "$INPUTS/kmx-amd64" \
+  --out "$OUTPUT/proposal.json"
+```
+
+The proposal does not modify the trusted policy. Review the release catalog,
+both binaries, Helm artifacts and platform image identities together before
+changing that policy. Rebuild the matching guest and requalify existing
+workspaces whenever one of these inputs changes.

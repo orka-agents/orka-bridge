@@ -78,8 +78,9 @@ def verify_files(direct, architecture, kernel, initrd):
 def verify_k3s_recipe(inputs, tools, recipe):
     root = Path(lock.__file__).parent
     files = {"/opt/bridge/guest/" + name: root / name for name in
-             ("versions.json", "k3s-versions.json", "lock.py", "k3s_host.py", "lifecycle.py")}
-    files["/etc/systemd/system/bridge-k3s.service"] = root / "rootfs/bridge-k3s.service"
+             ("versions.json", "k3s-versions.json", "lock.py", "cache.py", "k3s_host.py", "lifecycle.py")}
+    unit = lock.airgap_service(lock.k3s_policy(), inputs["architecture"], tools["k3s-airgap"])
+    files["/etc/systemd/system/bridge-k3s.service"] = root / "rootfs" / unit
     files["/etc/systemd/system/bridge-infrastructure.service"] = root / "rootfs/bridge-infrastructure-k3s.service"
     require(all(recipe.get(path) == lock.file_hash(source) for path, source in files.items()), "K3s guest recipe mismatch")
     bundle = "/opt/bridge/bundle/"
