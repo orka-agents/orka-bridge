@@ -189,10 +189,43 @@ impl VerifiedWindowsInputs {
         if names != inventory(&self.paths.runtime)? {
             return Err(invalid());
         }
-        self.inventory
-            .iter()
-            .map(|r| checked(&self.paths.runtime.join(&r.name), r.bytes, &r.sha256))
-            .collect()
+        let verify = |r: &FilePin| checked(&self.paths.runtime.join(&r.name), r.bytes, &r.sha256);
+        let workers = std::thread::available_parallelism()
+            .map_or(1, usize::from)
+            .min(6)
+            .min(self.inventory.len());
+        if workers <= 1 || self.inventory.len() < 16 {
+            return self.inventory.iter().map(verify).collect();
+        }
+        let mut jobs: Vec<_> = self.inventory.iter().enumerate().collect();
+        jobs.sort_unstable_by_key(|(_, row)| std::cmp::Reverse(row.bytes));
+        let mut batches = vec![(0u64, Vec::new()); workers];
+        for job in jobs {
+            let (size, batch) = batches
+                .iter_mut()
+                .min_by_key(|(size, batch)| (*size, batch.len()))
+                .ok_or_else(invalid)?;
+            *size = size.saturating_add(job.1.bytes);
+            batch.push(job);
+        }
+        std::thread::scope(|scope| {
+            let mut handles = Vec::with_capacity(workers);
+            for (_, batch) in batches {
+                let task = std::thread::Builder::new().spawn_scoped(scope, move || {
+                    batch
+                        .into_iter()
+                        .map(|(i, row)| verify(row).map(|file| (i, file)))
+                        .collect::<Result<Vec<_>, RuntimeError>>()
+                })?;
+                handles.push(task);
+            }
+            let mut files = Vec::with_capacity(self.inventory.len());
+            for handle in handles {
+                files.extend(handle.join().map_err(|_| invalid())??);
+            }
+            files.sort_unstable_by_key(|(i, _)| *i);
+            Ok(files.into_iter().map(|(_, file)| file).collect())
+        })
     }
 }
 pub fn verify_windows_inputs(
