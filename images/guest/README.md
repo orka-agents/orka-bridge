@@ -202,7 +202,10 @@ Assembly also purges the base image's packages that nothing in the guest runs
 (`UNUSED_PACKAGES` in `build.py`): editors, manual tooling, `locales` (C.UTF-8
 comes with libc), cloud-init with its Python libraries, netplan and `dhclient`
 (systemd-networkd configures the link), SSH, `sudo`, fetchers, and debugging and
-bug-reporting tools. The guest's Python lifecycle uses only the standard library.
+bug-reporting tools. The ARM64 factory also drops Git, needrestart, binutils and
+their unused Perl dependencies. The base system retains `perl-base`. This affects
+the outer guest only. The kind node and workload images keep their own tools.
+The guest's Python lifecycle uses only the standard library.
 The purge runs under the install's `policy-rc.d`, before the initramfs is rebuilt,
 and without `--force`, so dpkg refuses it if any remaining package depends on one.
 
@@ -233,8 +236,9 @@ This integration is not a production-ready laptop VM release.
 ## Export final boot assets
 
 ARM64 assembly requires the exact kernel package and hashes in
-`versions.json.arm64Kernel`. It retains the old installed kernel but selects
-`console=hvc0`; AMD64 keeps its existing kernel selection and
+`versions.json.arm64Kernel`. It checks the pinned kernel hash and requires a nonempty
+initrd and module dependency map before purging the base kernel and its metapackage.
+ARM64 selects `console=hvc0`. AMD64 keeps its existing kernel selection and
 `console=ttyS0,115200n8`. The selected endpoint must create credentials as
 root:65532 mode 0750 on tmpfs with nosuid, nodev and noexec. The per-start guard
 checks those properties and keeps the private runtime parent root:root mode 0700;
@@ -382,8 +386,9 @@ installation: `cluster up --step cluster --offline-bundle` and
 installer. Cluster/context are installation-specific; kubeconfig and kmx state
 live on the state disk. The minimal child environment contains no inherited
 provider credentials. The lifecycle imports application OCI archives into the
-owned node's k8s.io store and requires exact CRI references/config IDs before kmx
-can install. API, CoreDNS, kmx rollout and PVC checks precede infrastructure-ready.
+owned node's k8s.io store, largest first, with up to three imports at a time.
+Every import must finish and prove its exact CRI reference and config ID before
+kmx can install. API, CoreDNS, kmx rollout and PVC checks precede infrastructure-ready.
 Rollout checks read Deployment status that survives a restart, so the lifecycle then
 polls for 600 s until CoreDNS and the three Orka Deployments have pods the kubelet
 reported Ready after the node container last started, and Orka's API answers
@@ -397,6 +402,30 @@ Freshness compares kubelet and Docker timestamps, so it relies on the guest cloc
 early endpoint sets from the host.
 This marker is not authority on its own: every run rechecks ownership, and a run that
 reuses the cluster rechecks its identity and health, not its caches or kmx's install checks.
+
+The lifecycle writes a root-owned, mode 0600 `/var/lib/bridge/cluster.json` under
+the bootstrap lock. A matching old kind workspace without one receives it after
+the usual installation and node ownership checks. The lifecycle refuses an
+existing file that disagrees with the image profile or installation. Keep the
+descriptor with the workspace. It contains no credentials or command names.
+
+| Field | kind | k3s-host |
+| --- | --- | --- |
+| schemaVersion | bridge-cluster/v1 | bridge-cluster/v1 |
+| installationId | canonical lowercase UUID | canonical lowercase UUID |
+| backend | kind | k3s-host |
+| context | kind-bridge-`ID` | k3s-bridge-`ID` |
+| nodeName | bridge-`ID`-control-plane | bridge-`ID` |
+| kubeconfig | /var/lib/bridge/kubeconfig | /var/lib/bridge/kubeconfig |
+| runtimeSocket | /var/run/docker.sock | /run/k3s/containerd/containerd.sock |
+
+`ID` denotes the same UUID without hyphens. The serving guest starts before
+infrastructure setup, so it binds the descriptor on the first cluster operation
+and shares that binding across Run, Chat, model management and agent listing.
+Version checks need no cluster. Older desktop builds pass the installation's
+kind selector for Overview. The guest validates that selector and uses the bound
+context. The k3s-host contract passes `KMX_CLUSTER_DESCRIPTOR` to kmx and omits
+Docker settings. The kind image still produces and accepts only the kind profile.
 
 The fsynced journal records identity-prepared, cluster-ready, cache-verified,
 orka-ready and infrastructure-ready observations. A nonblocking per-state lock

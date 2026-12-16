@@ -343,11 +343,11 @@ pub struct GuestRunner {
     pub catalog_provider: Option<(String, Option<ModelVendor>)>,
 }
 impl GuestRunner {
-    pub fn new(installation: Uuid) -> Self {
+    pub fn new(target: crate::cluster::Target) -> Self {
         Self {
             kmx: Kmx,
-            orka: crate::orka::Orka::new(installation),
-            chat: crate::orka::Orka::new_chat(installation),
+            orka: crate::orka::Orka::new(target.clone()),
+            chat: crate::orka::Orka::new_chat(target),
             catalog_provider: None,
         }
     }
@@ -367,7 +367,7 @@ impl Runner for GuestRunner {
                     has_diagnostics: false,
                 })
             }
-            _ => self.kmx.execute(action),
+            _ => self.kmx.execute(action, &self.orka.target),
         }
     }
 }
@@ -397,11 +397,13 @@ pub fn argv(action: &EngineActionWire) -> io::Result<Vec<String>> {
     })
 }
 impl Kmx {
-    fn command(action: &EngineActionWire) -> io::Result<std::process::Command> {
+    fn command(
+        action: &EngineActionWire,
+        target: &crate::cluster::Target,
+    ) -> io::Result<std::process::Command> {
         use std::{os::unix::process::CommandExt, process::Stdio};
         let mut command = std::process::Command::new("/usr/local/bin/kmx");
         command
-            .args(argv(action)?)
             .env_clear()
             .env("PATH", "/usr/local/bin:/usr/bin:/bin")
             .env("HOME", "/root")
@@ -412,17 +414,27 @@ impl Kmx {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .process_group(0);
-        if matches!(action, EngineActionWire::ListAgents { .. }) {
-            command
-                .env("KUBECONFIG", "/var/lib/bridge/kubeconfig")
-                .env("KMX_HOME", "/var/lib/bridge/kmx");
+        if let EngineActionWire::ListAgents { context, namespace } = action {
+            let cluster = target.get()?;
+            if !cluster.accepts(context) || namespace != ORKA_NAMESPACE {
+                return Err(invalid());
+            }
+            cluster.kmx(&mut command, false);
+            command.args(argv(&EngineActionWire::ListAgents {
+                context: cluster.context.clone(),
+                namespace: namespace.clone(),
+            })?);
+        } else {
+            command.args(argv(action)?);
         }
         Ok(command)
     }
-}
-impl Runner for Kmx {
-    fn execute(&mut self, action: &EngineActionWire) -> io::Result<EngineResult> {
-        let child = Self::command(action)?.spawn()?;
+    fn execute(
+        &mut self,
+        action: &EngineActionWire,
+        target: &crate::cluster::Target,
+    ) -> io::Result<EngineResult> {
+        let child = Self::command(action, target)?.spawn()?;
         collect(child, std::time::Duration::from_secs(60))
     }
 }
@@ -566,9 +578,34 @@ mod driver_tests {
             .unwrap()
     }
     #[test]
+    fn list_agents_resolves_only_the_bound_installation() {
+        let id = Uuid::new_v4();
+        let target = crate::cluster::Target::fixture(id, crate::cluster::Backend::K3sHost);
+        let list = |context: String, namespace: &str| EngineActionWire::ListAgents {
+            context,
+            namespace: namespace.into(),
+        };
+        let legacy = format!("kind-bridge-{}", id.simple());
+        let selected = format!("k3s-bridge-{}", id.simple());
+        for context in [legacy.clone(), selected.clone()] {
+            let command = Kmx::command(&list(context, ORKA_NAMESPACE), &target).unwrap();
+            assert_eq!(command.get_args().nth(4).unwrap(), selected.as_str());
+            assert!(command
+                .get_envs()
+                .any(|(k, v)| k == "KMX_CLUSTER_DESCRIPTOR"
+                    && v.unwrap() == "/var/lib/bridge/cluster.json"));
+        }
+        assert!(Kmx::command(&list(legacy, "other"), &target).is_err());
+        assert!(Kmx::command(&list("other".into(), ORKA_NAMESPACE), &target).is_err());
+        let kind = crate::cluster::Target::fixture(id, crate::cluster::Backend::Kind);
+        assert!(Kmx::command(&list(selected, ORKA_NAMESPACE), &kind).is_err());
+    }
+
+    #[test]
     fn list_agents_uses_bootstrap_state_and_version_keeps_its_environment() {
+        let target = crate::cluster::Target::fixture(Uuid::new_v4(), crate::cluster::Backend::Kind);
         let list = EngineActionWire::ListAgents {
-            context: "kind-bridge-fixture".into(),
+            context: target.get().unwrap().context.clone(),
             namespace: "orka-system".into(),
         };
         for (action, kubeconfig, kmx_home) in [
@@ -579,7 +616,7 @@ mod driver_tests {
             ),
             (EngineActionWire::Version {}, "/root/.kube/config", None),
         ] {
-            let command = Kmx::command(&action).unwrap();
+            let command = Kmx::command(&action, &target).unwrap();
             assert_eq!(command.get_program(), "/usr/local/bin/kmx");
             assert_eq!(command.get_current_dir(), Some(std::path::Path::new("/")));
             let mut expected = std::collections::BTreeMap::from([

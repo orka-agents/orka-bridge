@@ -4,10 +4,13 @@ import fcntl
 import json
 import os
 import re
+import stat
 import subprocess
 import sys
+import tempfile
 import time
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
@@ -117,12 +120,64 @@ def save(state, journal):
         os.close(directory)
 
 
-def environment(state, installation):
-    cluster = 'bridge-' + uuid.UUID(installation).hex
-    return {'PATH': '/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin', 'HOME': '/root', 'LANG': 'C.UTF-8',
-            'KIND_CLUSTER': cluster, 'CONTAINER_ENGINE': 'docker', 'KIND_EXPERIMENTAL_PROVIDER': 'docker',
-            'KMX_HOME': str(state / 'kmx'), 'KUBECONFIG': str(state / 'kubeconfig'),
-            'DOCKER_HOST': 'unix:///var/run/docker.sock'}
+def cluster_descriptor(state, installation, backend):
+    require(backend in ('kind', 'k3s-host'), 'unsupported cluster backend')
+    identity = uuid.UUID(installation)
+    require(identity.int and str(identity) == installation, 'invalid cluster installation')
+    cluster = 'bridge-' + identity.hex
+    kind = backend == 'kind'
+    return {'schemaVersion': 'bridge-cluster/v1', 'installationId': installation, 'backend': backend,
+            'context': ('kind-' if kind else 'k3s-') + cluster, 'kubeconfig': str(state / 'kubeconfig'),
+            'runtimeSocket': '/var/run/docker.sock' if kind else '/run/k3s/containerd/containerd.sock',
+            'nodeName': cluster + '-control-plane' if kind else cluster}
+
+
+def existing_cluster(state, expected):
+    meta = state.lstat()
+    require(stat.S_ISDIR(meta.st_mode) and meta.st_uid == os.geteuid() and not meta.st_mode & 0o022,
+            'unsafe cluster directory')
+    try:
+        fd = os.open(state / 'cluster.json', os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_NOCTTY)
+    except FileNotFoundError:
+        return None
+    with os.fdopen(fd, 'rb') as source:
+        meta = os.fstat(fd)
+        require(stat.S_ISREG(meta.st_mode) and meta.st_uid == os.geteuid() and meta.st_nlink == 1
+                and stat.S_IMODE(meta.st_mode) == 0o600, 'unsafe cluster descriptor')
+        raw = source.read(4097)
+    require(len(raw) <= 4096, 'oversized cluster descriptor')
+    descriptor = read_json(raw.decode('utf-8'))
+    require(descriptor == expected, 'invalid cluster descriptor')
+    return descriptor
+
+
+def publish_cluster(state, descriptor):
+    fd, name = tempfile.mkstemp(dir=state, prefix='.cluster-')
+    temporary = Path(name)
+    try:
+        with os.fdopen(fd, 'wb') as stream:
+            stream.write(encoded(descriptor) + b'\n')
+            stream.flush()
+            os.fsync(stream.fileno())
+        temporary.replace(state / 'cluster.json')
+        directory = os.open(state, os.O_DIRECTORY)
+        try:
+            os.fsync(directory)
+        finally:
+            os.close(directory)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
+def environment(state, descriptor):
+    env = {'PATH': '/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin', 'HOME': '/root', 'LANG': 'C.UTF-8',
+           'KMX_HOME': str(state / 'kmx'), 'KUBECONFIG': descriptor['kubeconfig']}
+    if descriptor['backend'] == 'kind':
+        env.update(KIND_CLUSTER=descriptor['context'].removeprefix('kind-'), CONTAINER_ENGINE='docker',
+                   KIND_EXPERIMENTAL_PROVIDER='docker', DOCKER_HOST='unix://' + descriptor['runtimeSocket'])
+    else:
+        env['KMX_CLUSTER_DESCRIPTOR'] = str(state / 'cluster.json')
+    return env
 
 
 def node_inventory(env, manifest):
@@ -224,6 +279,13 @@ def runtime_answers(env, node):
         time.sleep(1)
 
 
+def run_image_jobs(items, operation):
+    with ThreadPoolExecutor(max_workers=3) as workers:
+        jobs = [workers.submit(operation, item) for item in items]
+        for job in jobs:
+            job.result()
+
+
 def import_image(env, node, name, archive, row):
     """Import one archive into the node and prove the exact image, trying again a bounded number of times.
 
@@ -276,8 +338,7 @@ def not_reusable(kubectl, env, since, node, images):
     if (reason := not_serving(kubectl, env, since, rollout=True)) is not None:
         return reason
     # Serving pods show the node's CRI is up, so a missing image is not still starting.
-    for row in images:
-        exact_image(env, node, row, timeout=5)
+    run_image_jobs(images, lambda row: exact_image(env, node, row, timeout=5))
     return None
 
 
@@ -357,7 +418,10 @@ def initialize(lock, state, *, require_existing):
     reusable = journal['phase'] == 'infrastructure-ready'
     if not reusable:
         verified_archives(lock, tools, manifest, components)
-    env = environment(state, installation)
+    expected_cluster = cluster_descriptor(state, installation, 'kind')
+    saved_cluster = existing_cluster(state, expected_cluster)
+    cluster = saved_cluster or expected_cluster
+    env = environment(state, cluster)
     execute(['/usr/lib/bridge/check-state'], env=env)
     (state / 'kmx').mkdir(mode=0o700, exist_ok=True)
     nodes = node_inventory(env, manifest)
@@ -372,7 +436,9 @@ def initialize(lock, state, *, require_existing):
     for node in nodes:
         if not node['State']['Running']:
             execute(['docker', 'start', node['Id']], env=env)
-    context = 'kind-' + env['KIND_CLUSTER']
+    if saved_cluster is None:
+        publish_cluster(state, cluster)
+    context = cluster['context']
     kmx = ['kmx', '--context', context, 'cluster']
     kubectl = ['kubectl', '--context', context]
     # Select at creation; kmx validates existing mounts on resume, never repairs them.
@@ -406,10 +472,13 @@ def initialize(lock, state, *, require_existing):
     (state / 'cluster-create.intent').unlink(missing_ok=True)
     if (reason := runtime_answers(env, journal['nodeIds'][0])) is not None:
         raise ValueError('node runtime not answering: ' + reason)
-    for name, row in images:
-        node = journal['nodeIds'][0]
-        component = components[name]
-        import_image(env, node, name, BUNDLE / component['archive'], row)
+
+    def load(item):
+        name, row = item
+        import_image(env, journal['nodeIds'][0], name, BUNDLE / components[name]['archive'], row)
+
+    images.sort(key=lambda item: (BUNDLE / components[item[0]]['archive']).stat().st_size, reverse=True)
+    run_image_jobs(images, load)
     journal['phase'] = 'cache-verified'
     save(state, journal)
     execute([*kmx, 'orka', 'install', '--provider', '-', '--offline-bundle', str(BUNDLE)], env=env)
