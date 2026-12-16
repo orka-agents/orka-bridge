@@ -1582,6 +1582,9 @@ for character in "Changed fixture instructions.".utf16 {
 }
 Thread.sleep(forTimeInterval: 1)
 require((attribute(editor, "AXValue") as? String)?.contains("Changed fixture instructions.") == true, "Native keystrokes did not edit Instructions")
+// The reply-tool loop leaves the compact size, where the collapsed sidebar clips the footer's status text.
+// Widen for the save wait, then return to the compact size for the screenshot.
+localSize(1280, 800)
 // The save starts 500 ms after the last keystroke, so a fixed one-second wait leaves a slow runner little margin.
 let saveDeadline = Date().addingTimeInterval(10)
 let saveLabels = ["Saved", "Not saved", "Saving…", "Unsaved changes"]
@@ -1612,6 +1615,7 @@ repeat {
     Thread.sleep(forTimeInterval: min(0.1, max(0, saveDeadline.timeIntervalSinceNow)))
 } while true
 require(saveLabel == "Saved", "A completed edit/save must acknowledge Saved; showing \(saveLabel)")
+localSize(540, 900)
 // Focusing Instructions scrolls below the compact test card; return to its start.
 scroll(4000)
 _ = try seek("Not run since your edit", -250)

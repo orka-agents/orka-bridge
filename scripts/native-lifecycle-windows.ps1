@@ -266,11 +266,12 @@ function Assert-BridgeRunning([string]$Stage) {
 # Tauri builds the configured window, including WebView2's environment and
 # controller, before the setup hook writes `ready`. With a new WebView2 profile
 # on a hosted runner that has taken 6-35 s; with an existing profile, under 1 s.
-# Bound native readiness on its own, so the first Clusters wait still
-# measures only the frontend after native setup.
-function Wait-NativeReady([int]$TimeoutMs = 60000) {
+# Native readiness and the first Clusters lookup share one launch budget, in
+# Wait-For's 100 ms attempts, so each phase reports its own failure without
+# extending the startup deadline.
+function Wait-NativeReady {
     Write-StartupEvent 'native-ready-wait-begin'
-    $clock = [Diagnostics.Stopwatch]::StartNew()
+    $budget = $script:startupAttempts
     while ($true) {
         # Read the marker before the exit state, so a ready-then-exit launch fails here too.
         $ready = Test-NativeReady
@@ -279,14 +280,16 @@ function Wait-NativeReady([int]$TimeoutMs = 60000) {
             Assert-BridgeRunning $(if ($ready) { 'after native startup was ready' } else { 'before native startup was ready' })
         }
         if ($ready) { break }
-        if ($clock.ElapsedMilliseconds -ge $TimeoutMs) {
+        if ($script:startupAttempts -le 0) {
             Write-StartupEvent 'native-ready-wait-failed'
-            throw "Native startup was not ready within $($TimeoutMs / 1000) s"
+            throw "Native startup was not ready within the $($budget / 10) s launch budget"
         }
         Start-Sleep -Milliseconds 100
+        $script:startupAttempts--
     }
     Write-StartupEvent 'native-ready-wait-ended'
 }
+function Get-StartupAttempts { [Math]::Max(1, $script:startupAttempts) }
 function Find-BridgeFrame {
     Assert-BridgeRunning 'before its main window appeared'
     $h = [IntPtr]::Zero
@@ -297,7 +300,7 @@ function Find-BridgeFrame {
         if ($owner -eq $script:app.Id -and [NativeWalk]::IsWindowVisible($h)) { return $h }
     }
 }
-function Start-Bridge {
+function Start-Bridge([int]$StartupAttempts = 100) {
     if ((Test-Path $selected) -or (Test-Path $vmData)) { throw 'Saved local selection or VM data appeared; refusing to resume a VM' }
     $script:window = $null
     $script:desktop = $null
@@ -316,6 +319,7 @@ function Start-Bridge {
     $script:hwnd = Wait-For 'Main native window did not appear' { Find-BridgeFrame }
     # This is first observation of the frame, not its producer-side creation time.
     Write-StartupEvent 'frame-observed'
+    $script:startupAttempts = $StartupAttempts
     Wait-NativeReady
 }
 function Find-ReadyClusters {
@@ -465,11 +469,11 @@ try {
         New-Item -ItemType Directory -Force $script:themeOutput | Out-Null
         foreach ($name in $prior.Keys) { Set-ItemProperty $personalize $name ([int]($theme -eq 'light')) }
         Broadcast-Theme
-        Start-Bridge
+        Start-Bridge 600
         $script:originalPid = $script:app.Id
         Write-StartupEvent 'clusters-wait-begin'
         try {
-            $clusters = Wait-For 'Clusters button missing' { Find-ReadyClusters } 300
+            $clusters = Wait-For 'Clusters button missing' { Find-ReadyClusters } (Get-StartupAttempts)
             Write-StartupEvent 'clusters-found'
         } catch {
             Write-StartupEvent 'clusters-wait-failed'
@@ -679,7 +683,7 @@ assertions: []
         Press $commands[1]; Wait-Exit
         # Idle Close is terminal: this launch has no saved selection or native Ready.
         Start-Bridge
-        Wait-For 'Clusters button missing after idle relaunch' { Find-ReadyClusters } | Out-Null
+        Wait-For 'Clusters button missing after idle relaunch' { Find-ReadyClusters } (Get-StartupAttempts) | Out-Null
         [NativeWalk]::PostMessage($script:hwnd, 0x112, [IntPtr]0xf060, [IntPtr]::Zero) | Out-Null
         Wait-Exit
         $afterNoticeMarker = if (Test-Path $noticeMarker) { [Convert]::ToBase64String([IO.File]::ReadAllBytes($noticeMarker)) } else { $null }

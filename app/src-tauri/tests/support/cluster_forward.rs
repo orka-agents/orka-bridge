@@ -837,6 +837,10 @@ fn forward_stays_open_while_the_client_is_idle() {
     let wire = Wire::default();
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let mut client = std::net::TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+    // Fail on a missing handshake or reply without waiting for the server's idle backstop.
+    client
+        .set_read_timeout(Some(Duration::from_secs(10)))
+        .unwrap();
     let (server, _) = listener.accept().unwrap();
     // ApiFixture bounds reading each HTTP request; shrink that bound so idling past it is quick.
     server
