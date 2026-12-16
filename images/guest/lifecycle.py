@@ -8,6 +8,7 @@ import subprocess
 import sys
 import time
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
@@ -224,6 +225,13 @@ def runtime_answers(env, node):
         time.sleep(1)
 
 
+def run_image_jobs(items, operation):
+    with ThreadPoolExecutor(max_workers=3) as workers:
+        jobs = [workers.submit(operation, item) for item in items]
+        for job in jobs:
+            job.result()
+
+
 def import_image(env, node, name, archive, row):
     """Import one archive into the node and prove the exact image, trying again a bounded number of times.
 
@@ -276,8 +284,7 @@ def not_reusable(kubectl, env, since, node, images):
     if (reason := not_serving(kubectl, env, since, rollout=True)) is not None:
         return reason
     # Serving pods show the node's CRI is up, so a missing image is not still starting.
-    for row in images:
-        exact_image(env, node, row, timeout=5)
+    run_image_jobs(images, lambda row: exact_image(env, node, row, timeout=5))
     return None
 
 
@@ -406,10 +413,13 @@ def initialize(lock, state, *, require_existing):
     (state / 'cluster-create.intent').unlink(missing_ok=True)
     if (reason := runtime_answers(env, journal['nodeIds'][0])) is not None:
         raise ValueError('node runtime not answering: ' + reason)
-    for name, row in images:
-        node = journal['nodeIds'][0]
-        component = components[name]
-        import_image(env, node, name, BUNDLE / component['archive'], row)
+
+    def load(item):
+        name, row = item
+        import_image(env, journal['nodeIds'][0], name, BUNDLE / components[name]['archive'], row)
+
+    images.sort(key=lambda item: (BUNDLE / components[item[0]]['archive']).stat().st_size, reverse=True)
+    run_image_jobs(images, load)
     journal['phase'] = 'cache-verified'
     save(state, journal)
     execute([*kmx, 'orka', 'install', '--provider', '-', '--offline-bundle', str(BUNDLE)], env=env)
