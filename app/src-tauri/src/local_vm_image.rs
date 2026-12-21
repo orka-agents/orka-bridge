@@ -125,6 +125,17 @@ fn k3s_components(c: &serde_json::Value, arch: &str, pins: &serde_json::Value) -
             && selected["sha256"] == archive["sha256"]
     };
     let kmx = if archive["sha256"] == *upstream || reduced("localFour") {
+        let selected = &base["sourceOfflineProfile"];
+        if !selected["profileSha256"].is_string()
+            || c["kmxProfileSha256"] != selected["profileSha256"]
+            || !selected["chartSha256"].is_string()
+            || c["orka"]["chartSha256"] != selected["chartSha256"]
+            || !tool("orka-images").is_some_and(|row| {
+                row["sha256"].is_string() && row["sha256"] == selected["artifactsSha256"]
+            })
+        {
+            return false;
+        }
         &pins["localKmx"][arch]
     } else if reduced("localThree") {
         let selected = &pins["prebound"];
@@ -930,7 +941,23 @@ mod engine_catalog_tests {
                 stock["localKmx"][arch] = kmx.clone();
                 let mut stock_components = c.clone();
                 stock_components["versionPolicySha256"] = policy_digest(&stock).unwrap().into();
+                assert!(
+                    !k3s_components(&stock_components, arch, &stock),
+                    "{key}: prebound profile on a source-offline selection"
+                );
+                let base: Value =
+                    serde_json::from_slice(include_bytes!("../../../images/guest/versions.json"))
+                        .unwrap();
+                let source = &base["sourceOfflineProfile"];
+                stock_components["kmxProfileSha256"] = source["profileSha256"].clone();
+                stock_components["orka"]["chartSha256"] = source["chartSha256"].clone();
+                stock_components["tools"][4]["sha256"] = source["artifactsSha256"].clone();
                 assert!(k3s_components(&stock_components, arch, &stock));
+                for field in ["/kmxProfileSha256", "/orka/chartSha256", "/tools/4/sha256"] {
+                    let mut changed = stock_components.clone();
+                    *changed.pointer_mut(field).unwrap() = json!("0".repeat(64));
+                    assert!(!k3s_components(&changed, arch, &stock), "{key}: {field}");
+                }
             }
         }
     }

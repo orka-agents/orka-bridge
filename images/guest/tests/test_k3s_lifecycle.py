@@ -414,6 +414,11 @@ class HostBindingTests(unittest.TestCase):
         if owned:
             self.enterContext(patch.object(host, 'verify_state', return_value={
                 'current-context': descriptor['context'], 'clusters': config['clusters']}))
+        real = host.private_file
+        self.enterContext(patch.object(host, 'private_file', side_effect=lambda path, *a, **kw:
+                                       b'unit' if Path(path).name == host.UNIT else real(path, *a, **kw)))
+        self.enterContext(patch.object(host, 'check_airgap_service'))
+        self.enterContext(patch.object(host, 'configure_shutdown'))
         mounts = self.mounts(calls)
         def execute(argv, **kwargs):
             if argv[0] == 'systemctl':
@@ -456,8 +461,7 @@ class HostBindingTests(unittest.TestCase):
             state = self.layout(root)
             calls = []
             descriptor, run = self.start(root, state, owned=False, calls=calls)
-            with patch.object(host, 'private_file', wraps=host.private_file):
-                run()
+            run()
             archive = state / 'k3s/agent/images/k3s-airgap.tar'
             self.assertIn(['mount', '--bind', str(root / 'bundle/k3s-airgap.tar'), str(archive)], calls)
             self.assertIn(['mount', '-o', 'remount,bind,ro', str(archive)], calls)
