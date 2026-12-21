@@ -338,7 +338,7 @@ def import_image(env, node, name, archive, row):
                     try:
                         exact_image(env, node, row, timeout=5, explain=True)
                         return
-                    except ValueError:
+                    except (ValueError, subprocess.TimeoutExpired):
                         time.sleep(delay)
             exact_image(env, node, row, explain=True)
             return

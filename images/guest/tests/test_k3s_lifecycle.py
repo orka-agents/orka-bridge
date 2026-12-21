@@ -1,7 +1,10 @@
 import base64
+import hashlib
 import json
+import os
 from pathlib import Path
 import tempfile
+import subprocess
 import unittest
 import uuid
 from unittest.mock import patch
@@ -123,6 +126,15 @@ class K3sLifecycleTests(unittest.TestCase):
         self.assertEqual(check.call_count, 2)
         self.assertEqual(sum('import' in a for a, _ in h.calls), 1)
 
+    def test_probe_timeout_is_pending_visibility_and_does_not_repeat_import(self):
+        h = self.setup_guest()
+        env = {'KMX_CLUSTER_DESCRIPTOR': 'test'}
+        timeout = subprocess.TimeoutExpired(['crictl'], 5)
+        with patch.object(lifecycle.time, 'sleep'), patch.object(lifecycle, 'exact_image', side_effect=[timeout, ValueError('pending'), None]) as check:
+            lifecycle.import_image(env, h.node_id, 'controller', h.bundle, {})
+        self.assertEqual(check.call_count, 3)
+        self.assertEqual(sum('import' in a for a, _ in h.calls), 1)
+
     def test_refuse_replacement(self):
         h = self.setup_guest()
         lifecycle.bootstrap(h.lock, h.state)
@@ -200,6 +212,137 @@ class HostBindingTests(unittest.TestCase):
             database.symlink_to(ca)
             with self.assertRaisesRegex(ValueError, 'redirected'):
                 host.verify_state(state, descriptor)
+
+    def layout(self, root):
+        self.addCleanup(os.umask, os.umask(0o022))
+        state = root / 'state'
+        state.mkdir()
+        self.enterContext(patch.object(host, 'DATA', root / 'rancher'))
+        self.enterContext(patch.object(host, 'KUBELET', root / 'kubelet'))
+        self.enterContext(patch.object(host, 'NODE', root / 'node'))
+        self.enterContext(patch.object(host, 'RUN', root))
+        return state
+
+    def mounts(self, calls):
+        def execute(argv, **kwargs):
+            calls.append(argv)
+            if argv[:2] == ['mount', '--bind']:
+                target = Path(argv[3])
+                (target.rmdir if target.is_dir() else target.unlink)()
+                target.symlink_to(argv[2])
+            return ''
+        return execute
+
+    def test_first_start_binds_every_state_directory(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            state = self.layout(root)
+            calls = []
+            host.bind_state(state, self.mounts(calls), {})
+            self.assertEqual([['mount', '--bind', str(state / name), str(root / target)] for name, target in
+                              (('k3s', 'rancher'), ('kubelet', 'kubelet'), ('node', 'node'))], calls)
+            for name in ('k3s', 'kubelet', 'node'):
+                self.assertEqual((state / name).stat().st_mode & 0o777, 0o700)
+
+    def test_owned_reuse_of_already_bound_state_mounts_nothing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            state = self.layout(root)
+            for name, constant in (('k3s', 'DATA'), ('kubelet', 'KUBELET'), ('node', 'NODE')):
+                self.enterContext(patch.object(host, constant, state / name))
+            calls = []
+            host.bind_state(state, self.mounts(calls), {})
+            self.assertEqual([], calls)
+
+    def test_foreign_or_nonempty_bind_targets_are_refused_before_mounting(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            state = self.layout(root)
+            (root / 'kubelet').mkdir()
+            (root / 'kubelet/pods').write_text('foreign')
+            calls = []
+            with self.assertRaisesRegex(ValueError, 'foreign k3s bind target'):
+                host.bind_state(state, self.mounts(calls), {})
+            self.assertNotIn('kubelet', ' '.join(' '.join(call) for call in calls))
+
+    def start(self, root, state, *, owned, calls):
+        bundle = root / 'bundle'
+        bundle.mkdir(exist_ok=True)
+        archive = bundle / 'k3s-airgap.tar'
+        archive.write_bytes(b'images')
+        tool = {'path': archive.name, 'sha256': hashlib.sha256(b'images').hexdigest()}
+        descriptor = lifecycle.cluster_descriptor(state, str(uuid.uuid4()), 'k3s-host')
+        ca = b'authority'
+        # The state directory is the data directory, as when it is already bound.
+        self.enterContext(patch.object(host, 'DATA', state / 'k3s'))
+        config = {'apiVersion': 'v1', 'kind': 'Config', 'current-context': 'default',
+                  'clusters': [{'name': 'default', 'cluster': {'server': host.ENDPOINT, 'certificate-authority-data': base64.b64encode(ca).decode()}}],
+                  'users': [{'name': 'default', 'user': {'client-certificate-data': 'x', 'client-key-data': 'y'}}],
+                  'contexts': [{'name': 'default', 'context': {'cluster': 'default', 'user': 'default'}}]}
+        if owned:
+            self.enterContext(patch.object(host, 'verify_state', return_value={
+                'current-context': descriptor['context'], 'clusters': config['clusters']}))
+        mounts = self.mounts(calls)
+        def execute(argv, **kwargs):
+            if argv[0] == 'systemctl':
+                calls.append(argv)
+                (state / 'k3s/server/tls').mkdir(parents=True, exist_ok=True)
+                host.write_private(state / 'k3s/server/tls/server-ca.crt', ca)
+                host.write_private(root / 'k3s.yaml', b'{}')
+                os.chmod(root / 'k3s.yaml', 0o600)
+                return ''
+            if argv[0] == 'kubectl':
+                return encoded(config).decode()
+            return mounts(argv, **kwargs)
+        return descriptor, lambda: host.start(state, descriptor, bundle, tool, owned, execute, {})
+
+    def test_first_start_refuses_existing_state_and_an_extra_image_file(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            state = self.layout(root)
+            (state / 'k3s').mkdir()
+            calls = []
+            _, run = self.start(root, state, owned=False, calls=calls)
+            with self.assertRaisesRegex(ValueError, 'unjournaled k3s state'):
+                run()
+            self.assertEqual([], calls)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            state = self.layout(root)
+            calls = []
+            _, run = self.start(root, state, owned=True, calls=calls)
+            images = state / 'k3s/agent/images'
+            images.mkdir(parents=True)
+            (images / 'extra.tar').write_bytes(b'x')
+            with self.assertRaisesRegex(ValueError, 'unverified k3s images'):
+                run()
+            self.assertNotIn(['systemctl', 'start', host.UNIT], calls)
+
+    def test_start_binds_the_archive_read_only_and_writes_the_selected_kubeconfig(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            state = self.layout(root)
+            calls = []
+            descriptor, run = self.start(root, state, owned=False, calls=calls)
+            with patch.object(host, 'private_file', wraps=host.private_file):
+                run()
+            archive = state / 'k3s/agent/images/k3s-airgap.tar'
+            self.assertIn(['mount', '--bind', str(root / 'bundle/k3s-airgap.tar'), str(archive)], calls)
+            self.assertIn(['mount', '-o', 'remount,bind,ro', str(archive)], calls)
+            self.assertLess(calls.index(['mount', '-o', 'remount,bind,ro', str(archive)]), calls.index(['systemctl', 'start', host.UNIT]))
+            self.assertEqual(json.loads((state / 'kubeconfig').read_bytes())['current-context'], descriptor['context'])
+
+    def test_a_nonempty_archive_target_is_refused(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            state = self.layout(root)
+            calls = []
+            _, run = self.start(root, state, owned=True, calls=calls)
+            images = state / 'k3s/agent/images'
+            images.mkdir(parents=True)
+            (images / 'k3s-airgap.tar').write_bytes(b'foreign')
+            with self.assertRaisesRegex(ValueError, 'unexpected k3s archive target'):
+                run()
 
     def test_exact_loopback_config_and_single_context(self):
         ca = b'synthetic authority'
