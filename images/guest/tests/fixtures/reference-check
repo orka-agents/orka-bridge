@@ -29,6 +29,7 @@ k3s-host)
         [ "$(systemctl show -p LoadState --value "$unit")" = masked ]
         [ "$(systemctl show -p ActiveState --value "$unit")" = inactive ]
     done
+    [ "$(systemctl show -p LoadState --value bridge-infrastructure.service)" = masked ] || systemctl is-active --quiet bridge-infrastructure.service
     systemctl is-active --quiet bridge-k3s.service
     for target in /var/lib/rancher/k3s /var/lib/kubelet /etc/rancher/node; do
         [ "$(findmnt -rn -M "$target" -o UUID)" = "$id" ]

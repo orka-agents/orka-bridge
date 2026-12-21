@@ -83,6 +83,10 @@ class K3sPackageTests(unittest.TestCase):
         self.assertEqual({"macos-arm64", "windows-amd64"}, set(report["targets"]))
         with self.assertRaises(FileExistsError):
             candidate.rehearse_k3s(dirs, out)
+        for inside in (dirs[0] / "pair.json", dirs[1] / "nested" / "pair.json"):
+            with self.assertRaisesRegex(ValueError, "outside the package directories"):
+                candidate.rehearse_k3s(dirs, inside)
+            self.assertFalse(inside.exists())
         partial = self.root / "partial.json"
         for subset in (dirs[:1], [dirs[0], dirs[0]]):
             with self.assertRaises(ValueError):
@@ -131,6 +135,12 @@ class K3sPackageTests(unittest.TestCase):
             self.make("windows", lambda files: files.pop("/opt/bridge/bundle/tools/k3s"))
         with self.assertRaisesRegex(ValueError, "kind payload"):
             self.make("macos", lambda files: files.update({"/opt/bridge/bundle/node.docker.tar": "f" * 64}))
+
+    def test_refuses_recipe_without_the_guest_cache_or_the_staged_runtime_lock(self):
+        with self.assertRaisesRegex(ValueError, "runtime lock missing"):
+            self.make("windows", lambda files: files.pop("/opt/bridge/bundle/inputs.json"))
+        with self.assertRaisesRegex(ValueError, "guest recipe mismatch"):
+            self.make("macos", lambda files: files.pop("/opt/bridge/guest/cache.py"))
 
     def test_rehearsal_rejects_cross_build_pair(self):
         self.meta["windows"]["imageId"] = "another-build"

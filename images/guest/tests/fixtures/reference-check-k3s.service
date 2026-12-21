@@ -1,6 +1,7 @@
 [Unit]
 Description=Disposable reference case
-Requires=bridge-state.service bridge-guest.service bridge-infrastructure.service
+Requires=bridge-state.service bridge-guest.service
+Wants=bridge-infrastructure.service
 After=bridge-state.service bridge-guest.service bridge-infrastructure.service
 
 [Service]
