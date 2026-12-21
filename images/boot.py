@@ -84,6 +84,7 @@ def verify_k3s_recipe(inputs, tools, recipe):
     files["/etc/systemd/system/bridge-infrastructure.service"] = root / "rootfs/bridge-infrastructure-k3s.service"
     require(all(recipe.get(path) == lock.file_hash(source) for path, source in files.items()), "K3s guest recipe mismatch")
     bundle = "/opt/bridge/bundle/"
+    require(matches(recipe.get(bundle + "inputs.json"), lock.HEX), "K3s staged runtime lock missing")
     selected = {"tools/" + n: n for n in lock.guest_tool_names(inputs)}
     selected["k3s/k3s-airgap-images-" + inputs["architecture"] + ".tar.zst"] = "k3s-airgap"
     selected["install.json"] = "kmx-offline-manifest"

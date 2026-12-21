@@ -173,7 +173,8 @@ def base(image, lock_path, out):
             from infrastructure_test import network_evidence
         for case, name in ((first, 'new'), (second, 'replacement')):
             traffic = network_evidence(out / name / 'network.pcap')
-            require(not traffic['externalIpv4TcpPackets'] and not traffic['dnsQueries'], 'K3s base attempted external traffic')
+            require(not traffic['externalIpv4TcpPackets'] and not traffic['externalIpv4Packets'] and not traffic['externalIpv6Packets']
+                    and not traffic['dnsQueries'], 'K3s base attempted external traffic')
             case['network'] = traffic
     for case in (first, second):
         require(len(case["runtimeFrames"]) == 6 and case["runtimeFrames"][-1]["body"]["body"]["op"] == "ready", "native runtime handoff incomplete")

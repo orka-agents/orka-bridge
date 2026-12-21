@@ -347,7 +347,7 @@ def build(lock, out, *, source):
     # Reject initialized installations rather than attempting to sanitize one.
     protected = ("/etc/kubernetes", "/var/lib/kubelet", "/var/lib/bridge")
     if guest_engine(lock) == "k3s-host":
-        protected += ("/var/lib/rancher/k3s", "/etc/rancher", "/var/lib/cni")
+        protected += ("/var/lib/rancher/k3s", "/etc/rancher", "/etc/cni/net.d", "/var/lib/cni")
     for path in protected:
         require(run(["guestfish", "--ro", "-a", inputs["base"], "-i", "is-dir", path]) == "false", "base contains installation state")
     root = run(["guestfish", "--ro", "-a", inputs["base"], "run", ":", "inspect-os"]).splitlines()
