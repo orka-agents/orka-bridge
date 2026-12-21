@@ -6,7 +6,7 @@ import tempfile
 import unittest
 import uuid
 from pathlib import Path
-from threading import Barrier, Event, Lock
+from threading import Barrier, Event, Lock, Timer
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -582,6 +582,21 @@ class LifecycleTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'image refused'):
             self.api.run_image_jobs(['first', 'second'], work)
         self.assertTrue(finished.is_set())
+
+    def test_a_failed_image_job_starts_no_queued_job(self):
+        barrier = Barrier(3, timeout=5)
+        release = Event()
+        started = []
+        def work(name):
+            started.append(name)
+            barrier.wait()
+            if name == 'first':
+                raise ValueError('image refused')
+            release.wait(5)
+        Timer(0.5, release.set).start()
+        with self.assertRaisesRegex(ValueError, 'image refused'):
+            self.api.run_image_jobs(['first', 'second', 'third', 'fourth'], work)
+        self.assertCountEqual(['first', 'second', 'third'], started)
 
     def test_the_full_path_waits_for_the_node_runtime_before_importing(self):
         self.runtime_failures = 4

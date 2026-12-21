@@ -8,7 +8,7 @@ import subprocess
 import sys
 import time
 import uuid
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
@@ -226,10 +226,26 @@ def runtime_answers(env, node):
 
 
 def run_image_jobs(items, operation):
+    """Run `operation` over `items`, at most three at a time.
+
+    After a job fails, no queued item starts; jobs already running finish, and the first failure is raised."""
+    pending = iter(items)
+    running, failure = set(), None
     with ThreadPoolExecutor(max_workers=3) as workers:
-        jobs = [workers.submit(operation, item) for item in items]
-        for job in jobs:
-            job.result()
+        while True:
+            while failure is None and len(running) < 3:
+                try:
+                    running.add(workers.submit(operation, next(pending)))
+                except StopIteration:
+                    break
+            if not running:
+                break
+            done, running = wait(running, return_when=FIRST_COMPLETED)
+            for job in done:
+                if failure is None:
+                    failure = job.exception()
+    if failure is not None:
+        raise failure
 
 
 def import_image(env, node, name, archive, row):
