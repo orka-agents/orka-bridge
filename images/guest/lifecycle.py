@@ -10,11 +10,10 @@ import sys
 import tempfile
 import time
 import uuid
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
-from threading import Event
 from typing import TYPE_CHECKING
 
 if __package__ or TYPE_CHECKING:
@@ -281,22 +280,26 @@ def runtime_answers(env, node):
 
 
 def run_image_jobs(items, operation):
-    """Run the jobs three at a time. After one fails, queued jobs are skipped and running ones finish."""
-    failed = Event()
+    """Run `operation` over `items`, at most three at a time.
 
-    def guarded(item):
-        if failed.is_set():
-            return
-        try:
-            operation(item)
-        except BaseException:
-            failed.set()
-            raise
-
+    After a job fails, no queued item starts; jobs already running finish, and the first failure is raised."""
+    pending = iter(items)
+    running, failure = set(), None
     with ThreadPoolExecutor(max_workers=3) as workers:
-        jobs = [workers.submit(guarded, item) for item in items]
-    for job in jobs:
-        job.result()
+        while True:
+            while failure is None and len(running) < 3:
+                try:
+                    running.add(workers.submit(operation, next(pending)))
+                except StopIteration:
+                    break
+            if not running:
+                break
+            done, running = wait(running, return_when=FIRST_COMPLETED)
+            for job in done:
+                if failure is None:
+                    failure = job.exception()
+    if failure is not None:
+        raise failure
 
 
 def import_image(env, node, name, archive, row):
