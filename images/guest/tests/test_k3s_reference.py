@@ -142,7 +142,7 @@ class K3sReferenceTests(unittest.TestCase):
                 with patch.object(api, 'load_lock', return_value=lock), \
                         patch.object(api, 'image_info', return_value={'virtual-size': 16 * 1024**3}), \
                         patch.object(api, 'boot_case', side_effect=boot), \
-                        patch.object(api, 'network_evidence', return_value={'externalIpv4TcpPackets': 0, 'dnsQueries': []}):
+                        patch.object(api, 'network_evidence', return_value={'externalIpv4TcpPackets': 0, 'externalIpv4Packets': 0, 'externalIpv6Packets': 0, 'dnsQueries': []}):
                     return api.infrastructure(image, root / 'lock', root / target, case)
 
             self.assertFalse(run('restart', 'reopen', first)['publicationReady'])

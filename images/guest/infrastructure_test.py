@@ -17,7 +17,7 @@ else:
 
 
 def network_evidence(path):
-    packets = external_tcp = 0
+    packets = external_tcp = external_ipv4 = external_ipv6 = 0
     queries = set()
     with path.open('rb') as stream:
         header = stream.read(24)
@@ -31,10 +31,19 @@ def network_evidence(path):
             frame = stream.read(size)
             require(len(frame) == size, 'truncated packet')
             packets += 1
+            if len(frame) >= 54 and frame[12:14] == b'\x86\xdd':
+                # Router and neighbor discovery stay on the link; anything else leaves the guest network.
+                target = ipaddress.ip_address(frame[38:54])
+                if not (target.is_multicast or target.is_link_local or target.is_site_local or target.is_unspecified):
+                    external_ipv6 += 1
+                continue
             if len(frame) < 34 or frame[12:14] != b'\x08\x00':
                 continue
             ihl = (frame[14] & 15) * 4
             destination = ipaddress.ip_address(frame[30:34])
+            if (destination not in ipaddress.ip_network('10.0.2.0/24') and not destination.is_multicast
+                    and not destination.is_link_local and destination != ipaddress.ip_address('255.255.255.255')):
+                external_ipv4 += 1
             if frame[23] == 6 and destination != ipaddress.ip_address('10.0.2.15') and not destination.is_multicast:
                 external_tcp += 1
             udp = 14 + ihl
@@ -47,7 +56,7 @@ def network_evidence(path):
                     offset += length
                 if labels:
                     queries.add('.'.join(labels))
-    return {'captureSha256': file_hash(path), 'packets': packets, 'externalIpv4TcpPackets': external_tcp, 'dnsQueries': sorted(queries), 'qemuRestrictedUserNet': True}
+    return {'captureSha256': file_hash(path), 'packets': packets, 'externalIpv4TcpPackets': external_tcp, 'externalIpv4Packets': external_ipv4, 'externalIpv6Packets': external_ipv6, 'dnsQueries': sorted(queries), 'qemuRestrictedUserNet': True}
 
 
 K3S_DIGESTS = ('snapshotDataSha256', 'server-ca.crt', 'client-ca.crt', 'request-header-ca.crt', 'jwksSha256')
@@ -125,6 +134,7 @@ def infrastructure(image, lock_path, out, case_name, fixture=None, from_receipt=
     first = boot_case(image, out / 'new', installation, 'existing' if prior else 'new', existing, case_name=case_name, fixture=fixture, engine=engine)
     first['network'] = network_evidence(out / 'new/network.pcap')
     require(first['network']['externalIpv4TcpPackets'] == 0, 'external HTTP traffic attempted')
+    require(first['network']['externalIpv4Packets'] == 0 and first['network']['externalIpv6Packets'] == 0, 'external network traffic attempted')
     require(not first['network']['dnsQueries'], 'external DNS traffic attempted')
     serial = first.pop('serial')
     base = parse_result(serial, installation, engine)
@@ -149,6 +159,7 @@ def infrastructure(image, lock_path, out, case_name, fixture=None, from_receipt=
                            engine=engine, prior=out / 'new/state.qcow2' if case_name == 'infrastructure' else None)
         second['network'] = network_evidence(out / 'second/network.pcap')
         require(second['network']['externalIpv4TcpPackets'] == 0, 'external HTTP traffic attempted')
+        require(second['network']['externalIpv4Packets'] == 0 and second['network']['externalIpv6Packets'] == 0, 'external network traffic attempted')
         require(not second['network']['dnsQueries'], 'external DNS traffic attempted')
         serial = second.pop('serial')
         second['baseResult'] = parse_result(serial, second_id, engine)

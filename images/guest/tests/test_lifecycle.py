@@ -4,6 +4,7 @@ import os
 import re
 import subprocess
 import tempfile
+import time
 import unittest
 import uuid
 from pathlib import Path
@@ -660,6 +661,19 @@ class LifecycleTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'image refused'):
             self.api.run_image_jobs(['first', 'second'], work)
         self.assertTrue(finished.is_set())
+
+    def test_failed_image_job_skips_the_queued_jobs(self):
+        barrier = Barrier(3, timeout=5)
+        started = []
+        def work(name):
+            started.append(name)
+            barrier.wait()
+            if name == 'a':
+                raise ValueError('image refused')
+            time.sleep(0.3)
+        with self.assertRaisesRegex(ValueError, 'image refused'):
+            self.api.run_image_jobs(['a', 'b', 'c', 'd', 'e', 'f'], work)
+        self.assertCountEqual(['a', 'b', 'c'], started)
 
     def test_the_full_path_waits_for_the_node_runtime_before_importing(self):
         self.runtime_failures = 4
