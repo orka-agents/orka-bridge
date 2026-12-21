@@ -40,6 +40,9 @@ def load_policy():
 
 def rehearse_k3s(directories, out):
     require(len(directories) == 2, "two local K3s package directories required")
+    destination = out.resolve()
+    require(not any(d.resolve() == destination.parent or d.resolve() in destination.parents for d in directories),
+            "receipt must be written outside the package directories")
     targets = {}
     common = None
     for directory in directories:

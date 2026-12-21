@@ -16,6 +16,8 @@ else:
 
 RUN = Path('/run/bridge')
 DATA = Path('/var/lib/rancher/k3s')
+KUBELET = Path('/var/lib/kubelet')
+NODE = Path('/etc/rancher/node')
 BOOT = Path('/proc/sys/kernel/random/boot_id')
 RUNTIME = '/run/k3s/containerd/containerd.sock'
 UNIT = 'bridge-k3s.service'
@@ -71,7 +73,7 @@ def kubeconfig(raw, context, authority):
 
 
 def bind_state(state, execute, env):
-    for name, target in (('k3s', DATA), ('kubelet', Path('/var/lib/kubelet')), ('node', Path('/etc/rancher/node'))):
+    for name, target in (('k3s', DATA), ('kubelet', KUBELET), ('node', NODE)):
         origin = state / name
         origin.mkdir(mode=0o700, exist_ok=True)
         target.mkdir(mode=0o700, parents=True, exist_ok=True)

@@ -147,6 +147,11 @@ impl ReleaseImage {
         }
         Err(ImageError::WorkspaceVersionUnsupported)
     }
+    #[cfg(any(
+        test,
+        all(windows, target_arch = "x86_64"),
+        all(target_os = "macos", target_arch = "aarch64")
+    ))]
     fn route_installed(
         &mut self,
         image: &crate::runtime::image_install::InstalledImageSet,
