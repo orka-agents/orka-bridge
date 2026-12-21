@@ -14,6 +14,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
+from threading import Event
 from typing import TYPE_CHECKING
 
 if __package__ or TYPE_CHECKING:
@@ -302,10 +303,22 @@ def runtime_answers(env, node):
 
 
 def run_image_jobs(items, operation):
+    """Run the jobs three at a time. After one fails, queued jobs are skipped and running ones finish."""
+    failed = Event()
+
+    def guarded(item):
+        if failed.is_set():
+            return
+        try:
+            operation(item)
+        except BaseException:
+            failed.set()
+            raise
+
     with ThreadPoolExecutor(max_workers=3) as workers:
-        jobs = [workers.submit(operation, item) for item in items]
-        for job in jobs:
-            job.result()
+        jobs = [workers.submit(guarded, item) for item in items]
+    for job in jobs:
+        job.result()
 
 
 def import_image(env, node, name, archive, row):
