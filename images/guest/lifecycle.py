@@ -452,8 +452,6 @@ def initialize(lock, state, *, require_existing):
     for node in nodes:
         if not node['State']['Running']:
             execute(['docker', 'start', node['Id']], env=env)
-    if saved_cluster is None:
-        publish_cluster(state, cluster)
     context = cluster['context']
     kmx = ['kmx', '--context', context, 'cluster']
     kubectl = ['kubectl', '--context', context]
@@ -464,11 +462,14 @@ def initialize(lock, state, *, require_existing):
     if reusable:
         try:
             reuse(kmx, mount, kubectl, env, manifest, [row for _, row in images], journal)
-            print('guest infrastructure: reused the cluster the last full run left ready', file=sys.stderr, flush=True)
-            return journal
         except (ValueError, LookupError, TypeError, OSError, subprocess.SubprocessError) as error:
             reason = str(error) if type(error) is ValueError else type(error).__name__
             print('guest infrastructure: running every check again: ' + reason, file=sys.stderr, flush=True)
+        else:
+            if saved_cluster is None:
+                publish_cluster(state, cluster)
+            print('guest infrastructure: reused the cluster the last full run left ready', file=sys.stderr, flush=True)
+            return journal
         # Withdraw the claim before the full path; only its own success restores it.
         journal['phase'] = 'cluster-ready'
         save(state, journal)
@@ -485,6 +486,9 @@ def initialize(lock, state, *, require_existing):
     require(not journal['nodeIds'] or journal['nodeIds'] == [nodes[0]['Id']], 'node identity changed')
     journal.update(nodeIds=[nodes[0]['Id']], phase='cluster-ready')
     save(state, journal)
+    # The guest caches this descriptor, so it appears only once kmx and the node identity check have accepted the cluster.
+    if saved_cluster is None:
+        publish_cluster(state, cluster)
     (state / 'cluster-create.intent').unlink(missing_ok=True)
     if (reason := runtime_answers(env, journal['nodeIds'][0])) is not None:
         raise ValueError('node runtime not answering: ' + reason)
