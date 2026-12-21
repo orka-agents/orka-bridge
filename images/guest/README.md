@@ -202,7 +202,10 @@ Assembly also purges the base image's packages that nothing in the guest runs
 (`UNUSED_PACKAGES` in `build.py`): editors, manual tooling, `locales` (C.UTF-8
 comes with libc), cloud-init with its Python libraries, netplan and `dhclient`
 (systemd-networkd configures the link), SSH, `sudo`, fetchers, and debugging and
-bug-reporting tools. The guest's Python lifecycle uses only the standard library.
+bug-reporting tools. The ARM64 factory also drops Git, needrestart, binutils and
+their unused Perl dependencies. The base system retains `perl-base`. This affects
+the outer guest only. The kind node and workload images keep their own tools.
+The guest's Python lifecycle uses only the standard library.
 The purge runs under the install's `policy-rc.d`, before the initramfs is rebuilt,
 and without `--force`, so dpkg refuses it if any remaining package depends on one.
 
@@ -233,8 +236,9 @@ This integration is not a production-ready laptop VM release.
 ## Export final boot assets
 
 ARM64 assembly requires the exact kernel package and hashes in
-`versions.json.arm64Kernel`. It retains the old installed kernel but selects
-`console=hvc0`; AMD64 keeps its existing kernel selection and
+`versions.json.arm64Kernel`. It checks the pinned kernel hash and requires a nonempty
+initrd and module dependency map before purging the base kernel and its metapackage.
+ARM64 selects `console=hvc0`. AMD64 keeps its existing kernel selection and
 `console=ttyS0,115200n8`. The selected endpoint must create credentials as
 root:65532 mode 0750 on tmpfs with nosuid, nodev and noexec. The per-start guard
 checks those properties and keeps the private runtime parent root:root mode 0700;
@@ -333,6 +337,46 @@ native offline inputs below, OS assembly stages no application archives.
 Source-fixture metadata cannot qualify Orka. Native platform boots and real-model
 quality remain separate work. Every build and boot keeps `publicationReady: false`.
 
+## CI reference boot
+
+`.github/workflows/guest-boot.yml` runs the base case on a GitHub-hosted
+`ubuntu-24.04` runner when guest or endpoint sources change. Pull requests check
+out GitHub's merge of the head into the base branch as it stands when the run
+starts; no required check, strict up-to-date rule or merge queue backs that
+result. A networked step fetches the files pinned in
+`ci/sources.json` and checks each file's size and SHA-256: the dated Debian
+cloud image from cloud.debian.org, the package closure from snapshot.debian.org,
+kind from its GitHub release and kmx's install fixture at the pinned commit,
+which retains the exact profile chart. The endpoint and its provenance are built
+from the commit under test, not taken from another run's artifact. Pull requests
+use neither cache: they fetch every input and build the builder image on each
+run, so one revision cannot leave files or an executable image for a later
+revision to use. Other runs cache downloads under the hash of `ci/sources.json`
+and check them again after restore, and cache a newly built builder under the
+hash of `ci/Dockerfile` only after a passing run; a restored one is trusted as
+this repository's cache content, not checked against a pin, and is rebuilt if it
+fails to load. A restored entry is never overwritten. A download that fails its
+check is fetched again and reported as `replaced`, and a builder that fails to
+load is rebuilt with a warning naming its cache key, on every run until that
+cache entry is deleted.
+
+Locking, assembly and the boot run in the `ci/Dockerfile` builder with
+`docker run --network none`, adding `--device /dev/kvm` for assembly and the
+boot. The builder installs from the current trixie mirror on a digest-pinned base
+and is rebuilt when its cache entry expires, so it is not a durable input; each
+run uploads its image ID and package list with the receipts, and
+`ci_inputs.py lock` records its tool hashes and exact versions. The base
+case stages no application archives, so its lock uses the legacy
+`bridge-guest-inputs/v1` nine-role closure with no model images, a null kmx
+profile and `localhost/bridge-ci-unused/*` component rows that name no files;
+anything that reads one fails on the missing file. These are test inputs, not a
+release candidate. To reproduce the job on a Linux AMD64 host with KVM, Docker,
+readelf and Rust 1.98.1 with the `x86_64-unknown-linux-musl` target, run the
+workflow's commands in order from a clean, committed checkout, with `WORK` set to
+a new directory outside it: `runtime/artifact.py` refuses a modified checkout.
+Skip the runner preparation step: it changes the host's udev rules and, when free
+space is low, deletes preinstalled toolchains.
+
 ## Native offline infrastructure
 
 To enable the native six-role profile, select additional hash-locked tools `kmx`,
@@ -382,8 +426,9 @@ installation: `cluster up --step cluster --offline-bundle` and
 installer. Cluster/context are installation-specific; kubeconfig and kmx state
 live on the state disk. The minimal child environment contains no inherited
 provider credentials. The lifecycle imports application OCI archives into the
-owned node's k8s.io store and requires exact CRI references/config IDs before kmx
-can install. API, CoreDNS, kmx rollout and PVC checks precede infrastructure-ready.
+owned node's k8s.io store, largest first, with up to three imports at a time.
+Every import must finish and prove its exact CRI reference and config ID before
+kmx can install. API, CoreDNS, kmx rollout and PVC checks precede infrastructure-ready.
 Rollout checks read Deployment status that survives a restart, so the lifecycle then
 polls for 600 s until CoreDNS and the three Orka Deployments have pods the kubelet
 reported Ready after the node container last started, and Orka's API answers
