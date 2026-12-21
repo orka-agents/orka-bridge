@@ -337,8 +337,9 @@ quality remain separate work. Every build and boot keeps `publicationReady: fals
 
 `.github/workflows/guest-boot.yml` runs the base case on a GitHub-hosted
 `ubuntu-24.04` runner when guest or endpoint sources change. Pull requests check
-out GitHub's merge of the head into the base branch, so the job tests the result
-that would be merged. A networked step fetches the files pinned in
+out GitHub's merge of the head into the base branch as it stands when the run
+starts; no required check, strict up-to-date rule or merge queue backs that
+result. A networked step fetches the files pinned in
 `ci/sources.json` and checks each file's size and SHA-256: the dated Debian
 cloud image from cloud.debian.org, the package closure from snapshot.debian.org,
 kind from its GitHub release and kmx's install fixture at the pinned commit,
