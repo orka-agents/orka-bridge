@@ -163,6 +163,8 @@ impl ReleaseImage {
         host: &HostTarget,
     ) -> Result<(), ImageError> {
         if self.pin.manifest_sha256 != image.identity().manifest_sha256 {
+            // An unreviewed selection must not open, even as the other engine's reviewed image.
+            self.validate_host(host)?;
             let other = if LocalEngine::Kind.matches(self) {
                 LocalEngine::K3s
             } else if LocalEngine::K3s.matches(self) {

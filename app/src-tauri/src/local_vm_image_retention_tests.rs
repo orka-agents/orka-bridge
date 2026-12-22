@@ -171,6 +171,12 @@ impl Scene {
         }
     }
 
+    fn other_k3s(&self) -> ReleaseImage {
+        let path = self._temp.path().join("other-k3s");
+        let target = self.selected.pin.target;
+        profile(&verified(&path, target, LocalEngine::K3s, "other-image"))
+    }
+
     fn refuses(&self, selected: &ReleaseImage) -> ImageError {
         let mut source = self.source(selected);
         let error = match open_selected(&mut source, &self.journal) {
@@ -237,6 +243,25 @@ fn a_tampered_binding_is_refused_before_the_profile_changes() {
             fs::write(&path, &original).unwrap();
             assert!(open_selected(&mut s.source(&s.selected), &s.journal).is_ok());
         }
+    }
+}
+
+#[test]
+fn an_unreviewed_k3s_selection_does_not_open_a_retained_kind_image() {
+    for target in TARGETS {
+        let s = Scene::new(target, LocalEngine::Kind);
+        let unlisted = Listed::new(&[(LocalEngine::Kind, &s.retained)]);
+        assert!(matches!(
+            s.refuses(&s.selected),
+            ImageError::WorkspaceVersionUnsupported
+        ));
+        drop(unlisted);
+        // Another K3s image is reviewed, but not this one.
+        let _listed = Listed::new(&[
+            (LocalEngine::Kind, &s.retained),
+            (LocalEngine::K3s, &s.other_k3s()),
+        ]);
+        assert!(matches!(s.refuses(&s.selected), ImageError::Integrity));
     }
 }
 

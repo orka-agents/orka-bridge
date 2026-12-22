@@ -54,7 +54,8 @@ def network_evidence(path):
                     offset += 1
                     labels.append(frame[offset:offset + length].decode('ascii', errors='replace'))
                     offset += length
-                if labels:
+                # CoreDNS looks up two random numbers at startup to detect forwarding loops; that is not a real name.
+                if labels and not (len(labels) == 2 and all(label.isdecimal() for label in labels)):
                     queries.add('.'.join(labels))
     return {'captureSha256': file_hash(path), 'packets': packets, 'externalIpv4TcpPackets': external_tcp, 'externalIpv4Packets': external_ipv4, 'externalIpv6Packets': external_ipv6, 'dnsQueries': sorted(queries), 'qemuRestrictedUserNet': True}
 
