@@ -85,6 +85,7 @@ def overlay(out, assets):
 def answers(port, *, timeout=3):
     """Whether a TLS server behind the forwarded guest port completes a handshake."""
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    context.minimum_version = ssl.TLSVersion.TLSv1_2
     context.check_hostname = False
     context.verify_mode = ssl.CERT_NONE
     try:
