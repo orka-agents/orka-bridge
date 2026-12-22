@@ -77,7 +77,12 @@ impl LocalEngine {
 }
 
 pub(super) fn for_engine(target: ImageTarget, engine: LocalEngine) -> Option<ReleaseImage> {
+    #[cfg(test)]
+    let fixture = retention_tests::catalog(target, engine);
+    #[cfg(not(test))]
+    let fixture = None;
     let candidate = match engine {
+        _ if fixture.is_some() => fixture,
         LocalEngine::Kind => kind_image(target),
         LocalEngine::K3s => None,
     }?;
@@ -683,6 +688,10 @@ pub(super) fn native_host_target(target: ImageTarget) -> Result<HostTarget, Imag
         Err(ImageError::Unsupported)
     }
 }
+
+#[cfg(test)]
+#[path = "local_vm_image_retention_tests.rs"]
+mod retention_tests;
 
 #[cfg(test)]
 mod engine_catalog_tests {

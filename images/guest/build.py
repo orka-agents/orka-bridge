@@ -57,6 +57,12 @@ ROOTFS_FILES = {
     "/etc/systemd/system.conf.d/bridge.conf": "system.conf",
     "/etc/dpkg/dpkg.cfg.d/bridge-excludes": "dpkg-excludes",
 }
+K3S_ROOTFS_FILES = {
+    "/etc/systemd/system/bridge-k3s.service": "bridge-k3s.service",
+    "/etc/systemd/system/bridge-infrastructure.service": "bridge-infrastructure-k3s.service",
+    "/etc/rancher/k3s/registries.yaml": "k3s-registries.yaml",
+    "/usr/lib/bridge/k3s-listeners": "k3s-listeners",
+}
 # The same paths dpkg-excludes keeps out of selected packages, removed from the base too.
 UNREAD_PATHS = ("for d in /usr/share/man /usr/share/info; do if [ -d $d ]; then find $d -mindepth 1 -delete; fi; done; "
                 "if [ -d /usr/share/locale ]; then find /usr/share/locale -path '*/LC_MESSAGES/*.mo' -delete; fi")
@@ -134,6 +140,20 @@ def verify_os_inputs(lock, *, source):
             "componentCacheVerified": False, "publicationReady": False}
 
 
+def stage_k3s_host(out, service="bridge-k3s.service"):
+    """The K3s units (`service` names the daemon's variant), registry policy and listener filter; Docker's and Debian containerd's units are masked."""
+    hashes = {}
+    for dest, name in {**K3S_ROOTFS_FILES, "/etc/systemd/system/bridge-k3s.service": service}.items():
+        target = out / dest.lstrip("/")
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(Path(__file__).with_name("rootfs") / name, target)
+        target.chmod(0o755 if name == "k3s-listeners" else 0o644)
+        hashes[dest] = file_hash(target)
+    for service in ("docker.service", "docker.socket", "containerd.service"):
+        (out / "etc/systemd/system" / service).symlink_to("/dev/null")
+    return hashes
+
+
 def stage_rootfs(lock, *, source, out):
     require(not out.exists() and not out.is_symlink(), "output must not already exist")
     inputs = verify_os_inputs(lock, source=source)
@@ -187,16 +207,9 @@ def stage_rootfs(lock, *, source, out):
         files = ('lifecycle.py', 'lock.py', 'cache.py', 'versions.json')
         if k3s:
             files += ('k3s_host.py', 'k3s-versions.json')
-            units = out / 'etc/systemd/system'
-            k3s_unit = units / 'bridge-k3s.service'
             archive = next(t for t in load_lock(bundle / 'inputs.json')['tools'] if t['name'] == 'k3s-airgap')
-            unit_file = guest_lock.airgap_service(guest_lock.k3s_policy(), lock['architecture'], archive)
-            shutil.copyfile(Path(__file__).with_name('rootfs') / unit_file, k3s_unit)
-            k3s_unit.chmod(0o644)
-            check_airgap_service(archive, k3s_unit.read_bytes(), (bundle / archive['path']).stat().st_size)
-            hashes['/etc/systemd/system/' + k3s_unit.name] = file_hash(k3s_unit)
-            for service in ('docker.service', 'docker.socket', 'containerd.service'):
-                (units / service).symlink_to('/dev/null')
+            hashes.update(stage_k3s_host(out, guest_lock.airgap_service(guest_lock.k3s_policy(), lock['architecture'], archive)))
+            check_airgap_service(archive, (out / 'etc/systemd/system/bridge-k3s.service').read_bytes(), (bundle / archive['path']).stat().st_size)
         for name in files:
             target = modules / name
             shutil.copyfile(Path(__file__).with_name(name), target)
@@ -206,12 +219,16 @@ def stage_rootfs(lock, *, source, out):
         for name in guest_tool_names(lock):
             (out / 'usr/local/bin' / name).symlink_to('/opt/bridge/bundle/tools/' + name)
         unit = out / 'etc/systemd/system/bridge-infrastructure.service'
-        source_unit = 'bridge-infrastructure-k3s.service' if k3s else unit.name
-        shutil.copyfile(Path(__file__).with_name('rootfs') / source_unit, unit)
-        unit.chmod(0o644)
-        hashes['/etc/systemd/system/' + unit.name] = file_hash(unit)
+        if not k3s:
+            shutil.copyfile(Path(__file__).with_name('rootfs') / unit.name, unit)
+            unit.chmod(0o644)
+            hashes['/etc/systemd/system/' + unit.name] = file_hash(unit)
         (enabled / unit.name).symlink_to('../' + unit.name)
-    return {"rootfsStaged": True, "diskBuilt": False, "bootVerified": False, "publicationReady": False, "files": hashes}
+    result = {"rootfsStaged": True, "diskBuilt": False, "bootVerified": False, "publicationReady": False, "files": hashes}
+    if k3s:
+        # Staging rewrites paths and archive checksums, so packaging needs the runtime lock itself to check it.
+        result["stagedLock"] = load_lock(out / "opt/bridge/bundle/inputs.json")
+    return result
 
 
 def run(argv):
@@ -394,6 +411,8 @@ def build(lock, out, *, source):
               "recipeFiles": {"build.py": file_hash(Path(__file__)), "offline.py": file_hash(Path(__file__).with_name('offline.py')), "lock.py": file_hash(Path(__file__).with_name("lock.py")), **overlay["files"]},
               "payload": payload.name, "sha256": file_hash(payload), "fileBytes": payload.stat().st_size,
               "allocatedBytes": payload.stat().st_blocks * 512, "componentCacheVerified": False, "bootVerified": False, "publicationReady": False}
+    if "stagedLock" in overlay:
+        result["stagedLock"] = overlay["stagedLock"]
     pending = out / "build.json.partial"
     pending.write_bytes(encoded(result) + b"\n")
     pending.replace(out / "build.json")

@@ -8,7 +8,7 @@ import time
 import unittest
 import uuid
 from pathlib import Path
-from threading import Barrier, Event, Lock
+from threading import Barrier, Event, Lock, Timer
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -184,6 +184,47 @@ class LifecycleTests(unittest.TestCase):
         self.assertEqual(journal, self.api.resume(self.lock, self.state))
         self.assertEqual(raw, path.read_bytes())
         self.assertFalse(any('install' in args or 'load' in args for args, _ in self.calls))
+
+    def test_a_missing_descriptor_is_published_only_after_the_cluster_checks_pass(self):
+        path = self.state / 'cluster.json'
+        self.fail_command = 'up'
+        with self.assertRaisesRegex(ValueError, 'injected phase failure'):
+            self.api.bootstrap(self.lock, self.state)
+        self.assertFalse(path.exists())
+        self.fail_command = None
+        (self.state / 'cluster-create.intent').unlink()
+        self.api.bootstrap(self.lock, self.state)
+        path.unlink()
+        # A legacy workspace: neither the reuse path nor the full path gets past kmx's cluster step.
+        self.fail_command = 'up'
+        with self.assertRaisesRegex(ValueError, 'injected phase failure'):
+            self.api.resume(self.lock, self.state)
+        self.assertFalse(path.exists())
+        self.fail_command = None
+        published = []
+        original = self.api.publish_cluster
+        def publish(*args):
+            published.append(any(argv[0] == 'kmx' and 'up' in argv for argv, _ in self.calls))
+            original(*args)
+        self.calls.clear()
+        with patch.object(self.api, 'publish_cluster', publish):
+            self.api.resume(self.lock, self.state)
+            self.assertTrue(path.exists())
+            path.unlink()
+            self.calls.clear()
+            self.api.resume(self.lock, self.state)
+        self.assertEqual([True, True], published)
+        path.unlink()
+        # A node replaced during the cluster step is refused before the descriptor appears.
+        original_execute = self.execute
+        def replaced(argv, **kwargs):
+            result = original_execute(argv, **kwargs)
+            if argv[0] == 'kmx' and 'up' in argv:
+                self.node_id = 'b' * 64
+            return result
+        with patch.object(self.api, 'execute', replaced), self.assertRaisesRegex(ValueError, 'node identity changed'):
+            self.api.resume(self.lock, self.state)
+        self.assertFalse(path.exists())
 
     def test_untrusted_cluster_descriptors_do_not_run_commands_or_replace_saved_state(self):
         self.api.bootstrap(self.lock, self.state)
@@ -662,18 +703,20 @@ class LifecycleTests(unittest.TestCase):
             self.api.run_image_jobs(['first', 'second'], work)
         self.assertTrue(finished.is_set())
 
-    def test_failed_image_job_skips_the_queued_jobs(self):
+    def test_a_failed_image_job_starts_no_queued_job(self):
         barrier = Barrier(3, timeout=5)
+        release = Event()
         started = []
         def work(name):
             started.append(name)
             barrier.wait()
-            if name == 'a':
+            if name == 'first':
                 raise ValueError('image refused')
-            time.sleep(0.3)
+            release.wait(5)
+        Timer(0.5, release.set).start()
         with self.assertRaisesRegex(ValueError, 'image refused'):
-            self.api.run_image_jobs(['a', 'b', 'c', 'd', 'e', 'f'], work)
-        self.assertCountEqual(['a', 'b', 'c'], started)
+            self.api.run_image_jobs(['first', 'second', 'third', 'fourth'], work)
+        self.assertCountEqual(['first', 'second', 'third'], started)
 
     def test_the_full_path_waits_for_the_node_runtime_before_importing(self):
         self.runtime_failures = 4

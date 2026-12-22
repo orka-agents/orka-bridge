@@ -20,6 +20,22 @@ The local profile stages stock K3s and its offline images. The builder still ver
 
 The stock CoreDNS deployment can appear after the node first reports Ready. Wait for creation before kmx checks its rollout. After a successful import, allow up to one second of delays for the local CRI index to catch up before repeating a large import. A mismatch never grants readiness. Use the normal kmx installer and require its real Helm release, volumes, exact images, workloads and Orka readiness on reuse.
 
+## Registry, listener and restart policy
+
+The builder stages these files beside the K3s unit and records their hashes in the build receipt.
+
+- `/etc/rancher/k3s/registries.yaml` sends every registry to a closed loopback endpoint. `--disable-default-registry-endpoint` alone covers only registries that this file configures, and K3s discards an entry with no endpoint. A missing image therefore fails locally, without a DNS lookup or a connection to its registry.
+- `/usr/lib/bridge/k3s-listeners` runs before each K3s start and drops new connections on every link except loopback and the pod network, for IPv4 and IPv6. This covers the API server, the kubelet and NodePorts. K3s does not start if the rules cannot be loaded. The rules use the `iptables` in the Debian base.
+- K3s restarts after a failure, at most three starts in ten minutes. While it restarts, the endpoint reports infrastructure as starting; once it stops for good, as failed. The one-shot infrastructure unit stays active either way, so its state alone proves nothing after it completes.
+
+`k3s_boot_test.py` checks this on a disposable copy of the CI base reference guest, using the staged files, the pinned K3s release and `k3s_host.py`:
+
+1. CoreDNS becomes ready, so the filter lets pods reach the API server. Pulls of five missing images are refused by the policy, and the packet capture holds no registry lookup or outside connection.
+2. Host connections to ports 6443 and 10250 on the guest's NIC fail. With the filter removed the same connections succeed.
+3. K3s is killed. It restarts, readiness returns and the filter is back. Further kills use up the restart limit, and readiness reports failed.
+
+The Guest boot workflow runs it on every guest change. It installs no Orka or kmx, so it does not qualify a complete K3s guest. The host probe covers IPv4; for IPv6 the check verifies only that the rules are loaded. K3s picks its address from the default route, and the check keeps the default route that a NAT network supplies.
+
 ## Reproduce the paired inputs
 
 Use CPython 3.14.2 with Zstandard 1.5.7. The proof includes the compression

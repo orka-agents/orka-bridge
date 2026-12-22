@@ -590,19 +590,24 @@ impl BootSystem for Linux {
         Ok(())
     }
     fn infrastructure(&mut self, b: &BootDescriptor) -> io::Result<InfrastructureState> {
-        let unit = checked(
-            self.stage(),
-            "/usr/bin/systemctl",
-            &[
-                "show",
-                "bridge-infrastructure.service",
-                "--property=LoadState,ActiveState,SubState,Result,Job",
-            ],
-        )?;
+        let show = |unit| {
+            checked(
+                self.stage(),
+                "/usr/bin/systemctl",
+                &[
+                    "show",
+                    unit,
+                    "--property=LoadState,ActiveState,SubState,Result,Job",
+                ],
+            )
+        };
+        let unit = show("bridge-infrastructure.service")?;
+        let k3s = show("bridge-k3s.service")?;
         crate::infrastructure::observe(
             &self.state().join("bootstrap.json"),
             b.installation_id,
             &unit,
+            &k3s,
         )
     }
     fn shutdown(&mut self) -> io::Result<()> {
