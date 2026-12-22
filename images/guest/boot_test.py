@@ -80,10 +80,16 @@ def instrument(image, case_name='base', engine='kind'):
         files['infrastructure-check'] = '/usr/lib/bridge/infrastructure-check'
     if case_name == 'offline-tasks':
         files['task-check.py'] = '/usr/lib/bridge/task-check.py'
-    commands = []
+    commands, extra = [], ''
+    if engine == 'k3s-host':
+        files['k3s-network.conf'] = '/etc/systemd/network/80-bridge.network.d/reference.conf'
+        commands += ['--mkdir', '/etc/systemd/network/80-bridge.network.d']
+        # With a resolver configured, time sync would look up its servers and count as attempted traffic.
+        extra = 'ln -sf /dev/null /etc/systemd/system/systemd-timesyncd.service; '
     for name, target in files.items():
         commands += ["--upload", str(FIXTURES / name) + ":" + target]
-    extra = 'chmod 755 /usr/lib/bridge/infrastructure-check; ' if case_name != 'base' else ''
+    if case_name != 'base':
+        extra += 'chmod 755 /usr/lib/bridge/infrastructure-check; '
     if case_name == 'interrupted' or (case_name == 'base' and engine == 'kind'):
         extra += 'ln -sf /dev/null /etc/systemd/system/bridge-infrastructure.service; '
     run(["virt-customize", "--no-network", "-a", image, *commands, "--run-command",

@@ -425,7 +425,7 @@ impl Kmx {
             .process_group(0);
         if let EngineActionWire::ListAgents { context, namespace } = action {
             let cluster = target.get()?;
-            if !cluster.accepts(context) || namespace != ORKA_NAMESPACE {
+            if !cluster.accepts(context) {
                 return Err(invalid());
             }
             cluster.kmx(&mut command, false);
@@ -604,7 +604,8 @@ mod driver_tests {
                 .any(|(k, v)| k == "KMX_CLUSTER_DESCRIPTOR"
                     && v.unwrap() == "/var/lib/bridge/cluster.json"));
         }
-        assert!(Kmx::command(&list(legacy, "other"), &target).is_err());
+        let other = Kmx::command(&list(legacy, "other"), &target).unwrap();
+        assert!(other.get_args().any(|arg| arg == "other"));
         assert!(Kmx::command(&list("other".into(), ORKA_NAMESPACE), &target).is_err());
         let kind = crate::cluster::Target::fixture(id, crate::cluster::Backend::Kind);
         assert!(Kmx::command(&list(selected, ORKA_NAMESPACE), &kind).is_err());

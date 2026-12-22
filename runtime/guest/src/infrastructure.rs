@@ -45,12 +45,10 @@ impl<'a> Unit<'a> {
 }
 
 /// The infrastructure unit stays active after its one run, so on a K3s image the
-/// daemon decides whether that run's result still holds. A kind image has no such unit.
+/// daemon decides whether that run's result still holds. A missing unit is a failure.
 fn cluster_service(k3s: &Unit) -> InfrastructureService {
     match (k3s.load, k3s.active, k3s.sub) {
-        ("not-found", "inactive", _) | ("loaded", "active", "running") => {
-            InfrastructureService::Ready
-        }
+        ("loaded", "active", "running") => InfrastructureService::Ready,
         ("loaded", "activating", _) => InfrastructureService::Starting,
         _ => InfrastructureService::Failed,
     }
@@ -60,7 +58,7 @@ pub(crate) fn observe(
     path: &Path,
     installation: Uuid,
     unit: &[u8],
-    k3s: &[u8],
+    k3s: Option<&[u8]>,
 ) -> io::Result<InfrastructureState> {
     let phase = match read_regular(path, 4096) {
         Ok(bytes) => {
@@ -89,7 +87,10 @@ pub(crate) fn observe(
             sub: "exited",
             result: "success",
             ..
-        } => cluster_service(&Unit::parse(k3s)?),
+        } => match k3s {
+            Some(k3s) => cluster_service(&Unit::parse(k3s)?),
+            None => InfrastructureService::Ready,
+        },
         Unit {
             load: "loaded",
             active: "activating",
@@ -117,8 +118,7 @@ mod tests {
         b"LoadState=loaded\nActiveState=active\nSubState=exited\nResult=success\nJob=\n";
     const STARTING: &[u8] =
         b"LoadState=loaded\nActiveState=activating\nSubState=start\nResult=success\nJob=42\n";
-    const NO_K3S: &[u8] =
-        b"LoadState=not-found\nActiveState=inactive\nSubState=dead\nResult=success\nJob=\n";
+    const NO_K3S: Option<&[u8]> = None;
     fn journal(path: &Path, id: Uuid, phase: &str) {
         fs::write(
             path,
@@ -196,7 +196,9 @@ mod tests {
             let k3s = format!(
                 "LoadState={load}\nActiveState={active}\nSubState={sub}\nResult={result}\nJob=\n"
             );
-            observe(&path, id, unit, k3s.as_bytes()).unwrap().service
+            observe(&path, id, unit, Some(k3s.as_bytes()))
+                .unwrap()
+                .service
         };
         for (active, sub, result, expected) in [
             ("active", "running", "success", InfrastructureService::Ready),
@@ -233,11 +235,13 @@ mod tests {
             service(STARTING, "loaded", "inactive", "dead", "success"),
             InfrastructureService::Starting
         );
-        assert_eq!(
-            service(ACTIVE, "masked", "inactive", "dead", "success"),
-            InfrastructureService::Failed
-        );
-        assert!(observe(&path, id, ACTIVE, b"ActiveState=active\n").is_err());
+        for load in ["masked", "not-found"] {
+            assert_eq!(
+                service(ACTIVE, load, "inactive", "dead", "success"),
+                InfrastructureService::Failed
+            );
+        }
+        assert!(observe(&path, id, ACTIVE, Some(b"ActiveState=active\n")).is_err());
     }
     #[test]
     fn foreign_malformed_or_unsafe_journals_never_prove_readiness() {
