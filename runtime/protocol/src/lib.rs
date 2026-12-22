@@ -15,6 +15,8 @@ mod chat;
 pub use chat::*;
 mod catalog;
 pub use catalog::*;
+mod sessions;
+pub use sessions::*;
 pub fn encode_chunk(bytes: &[u8]) -> String {
     STANDARD.encode(bytes)
 }
@@ -29,6 +31,17 @@ pub const MAX_CHUNK: usize = 32 * 1024;
 pub const STATE_BYTES: u64 = 34_359_738_368;
 /// Guest RAM allocated by every native launcher (6 GiB).
 pub const MEMORY_BYTES: u64 = 6 * 1024 * 1024 * 1024;
+/// Fewest virtual CPUs a Windows guest gets; also the count when the host is unknown.
+pub const WINDOWS_MIN_CPUS: usize = 4;
+/// Most virtual CPUs a Windows guest gets, however many the host has.
+pub const WINDOWS_MAX_CPUS: usize = 6;
+
+/// Half the host's logical processors, kept between the Windows minimum and maximum.
+pub fn windows_guest_cpus(host_logical: Option<std::num::NonZeroUsize>) -> usize {
+    host_logical.map_or(WINDOWS_MIN_CPUS, |n| {
+        (n.get() / 2).clamp(WINDOWS_MIN_CPUS, WINDOWS_MAX_CPUS)
+    })
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -63,6 +76,10 @@ pub struct StageHello {
     pub accepted_boot_nonce: Option<Uuid>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub run_cleanup: bool,
+    /// Serves `SessionList` and `SessionRead`. An older guest exits on an unknown action, so
+    /// the host sends them only when the hello says so.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub sessions: bool,
     /// The guest accepts the Navigator's `bridge-nav-*` Chat family. A guest that predates the
     /// family never sends it, so it reads as false: such a guest treats a Navigator request as
     /// an invalid frame and stops serving its channel.
@@ -73,12 +90,32 @@ pub struct StageHello {
 #[serde(tag = "type", rename_all = "camelCase", deny_unknown_fields)]
 pub enum EngineActionWire {
     Version {},
-    ListAgents { context: String, namespace: String },
-    Orka { request: OrkaRequest },
-    OrkaChat { request: ChatRequest },
-    RunWorker { name: String, uid: String },
-    CleanupRunAgent { uid: String },
+    ListAgents {
+        context: String,
+        namespace: String,
+    },
+    Orka {
+        request: OrkaRequest,
+    },
+    OrkaChat {
+        request: ChatRequest,
+    },
+    RunWorker {
+        name: String,
+        uid: String,
+    },
+    CleanupRunAgent {
+        uid: String,
+    },
     WorkspaceCatalog {},
+    /// One page of Overview Sessions, after Orka's cursor.
+    SessionList {
+        after: Option<String>,
+    },
+    /// One named Session's latest transcript, for Overview.
+    SessionRead {
+        name: String,
+    },
 }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(
@@ -250,7 +287,7 @@ pub fn validate_hello(hello: &StageHello, stage: Stage, nonce: Uuid) -> Result<(
         return Err(ProtocolError::Version);
     }
     if hello.stage != stage
-        || (stage == Stage::Early && (hello.run_cleanup || hello.navigator_chat))
+        || (stage == Stage::Early && (hello.run_cleanup || hello.sessions || hello.navigator_chat))
     {
         return Err(ProtocolError::Stage);
     }
@@ -280,6 +317,16 @@ pub fn validate_action(action: &EngineActionWire) -> Result<(), ProtocolError> {
     }
     if let EngineActionWire::OrkaChat { request } = action {
         request.validate()?;
+    }
+    if let EngineActionWire::SessionList { after: Some(after) } = action {
+        if !valid_session_cursor(after) {
+            return Err(ProtocolError::Invalid);
+        }
+    }
+    if let EngineActionWire::SessionRead { name } = action {
+        if !valid_session_name(name) {
+            return Err(ProtocolError::Invalid);
+        }
     }
     if let EngineActionWire::ListAgents { context, namespace } = action {
         if [context, namespace]

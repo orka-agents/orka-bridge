@@ -520,6 +520,308 @@ impl RemoteAccess {
         .await
         .unwrap_or(Err(ClusterError::Unavailable))
     }
+    fn expired(&self) -> bool {
+        self.bearer.lost()
+    }
+    /// Overview Activity: a bounded GET-only Task list, newest first. Orka lists Tasks by
+    /// name, so up to `MAX_TASKS` are read and sorted here.
+    pub async fn tasks(&self) -> Result<crate::overview_activity::Tasks, ClusterError> {
+        use crate::overview_activity::{newest, task, MAX_TASKS};
+        if self.expired() {
+            return Err(ClusterError::Denied);
+        }
+        tokio::time::timeout(OPERATION_LIMIT, async {
+            let mut entries = Vec::new();
+            let mut after = None;
+            let mut cursors = HashSet::new();
+            let mut uids = HashSet::new();
+            // Empty pages with fresh cursors cannot extend the read past this many pages.
+            for _ in 0..MAX_TASKS.div_ceil(super::forward::TASK_PAGE) {
+                let page = self
+                    .read(OrkaResource::Tasks, after.as_deref())
+                    .await
+                    .map_err(cluster_error)?;
+                for item in items(&page).map_err(cluster_error)? {
+                    let entry = task(item, &self.binding.watched_namespace)?;
+                    if !uids.insert(entry.uid.clone()) {
+                        return Err(ClusterError::Unavailable);
+                    }
+                    entries.push(entry);
+                }
+                after = continuation(&page).map_err(cluster_error)?;
+                if after.is_none() {
+                    return Ok(newest(entries, true));
+                }
+                if entries.len() >= MAX_TASKS {
+                    return Ok(newest(entries, false));
+                }
+                if !cursors.insert(after.clone()) {
+                    return Err(ClusterError::Unavailable);
+                }
+            }
+            Ok(newest(entries, false))
+        })
+        .await
+        .unwrap_or(Err(ClusterError::Unavailable))
+    }
+    /// Overview Sessions: a bounded GET-only Session list. Orka pages Sessions newest created
+    /// first; Bridge then orders them by last update, so a partial list leaves out Sessions
+    /// created earlier even when they were updated recently.
+    pub async fn sessions(&self) -> Result<crate::overview_sessions::SessionList, ClusterError> {
+        use crate::overview_sessions::{newest, session, Listed, MAX_SESSIONS};
+        if self.expired() {
+            return Err(ClusterError::Denied);
+        }
+        tokio::time::timeout(OPERATION_LIMIT, async {
+            let mut entries = Vec::new();
+            let mut after = None;
+            let mut cursors = HashSet::new();
+            let mut names = HashSet::new();
+            let mut unsupported = 0;
+            // Empty or all-gateway pages with fresh cursors cannot extend the read past this
+            // many pages.
+            for _ in 0..MAX_SESSIONS.div_ceil(super::forward::SESSION_PAGE) {
+                let page = self
+                    .read(OrkaResource::Sessions, after.as_deref())
+                    .await
+                    .map_err(cluster_error)?;
+                for item in items(&page).map_err(cluster_error)? {
+                    // Orka hides gateway Sessions from this list; skip any an older Orka returns.
+                    let entry = match session(item, &self.binding.watched_namespace)? {
+                        Listed::Shown(entry) => entry,
+                        Listed::Gateway => continue,
+                        Listed::Unsupported => {
+                            unsupported += 1;
+                            continue;
+                        }
+                    };
+                    if !names.insert(entry.name.clone()) {
+                        return Err(ClusterError::Unavailable);
+                    }
+                    entries.push(entry);
+                }
+                after = continuation(&page).map_err(cluster_error)?;
+                if after.is_none() {
+                    return Ok(newest(entries, true, unsupported));
+                }
+                if entries.len() >= MAX_SESSIONS {
+                    return Ok(newest(entries, false, unsupported));
+                }
+                if !cursors.insert(after.clone()) {
+                    return Err(ClusterError::Unavailable);
+                }
+            }
+            Ok(newest(entries, false, unsupported))
+        })
+        .await
+        .unwrap_or(Err(ClusterError::Unavailable))
+    }
+    /// Overview Sessions: one Session's transcript. The transcript is JSONL inside the reply, so
+    /// an escaped bearer such as `\u0073…` passes `item`'s check and is only decoded here. Every
+    /// line is checked whole, before any message is cut: a bearer across the text limit would
+    /// otherwise survive as a prefix no check matches. Orka gives a Session no UID, so its
+    /// creation time stands in for one: `None` when no Session has the name now, or the one that
+    /// has it was created at another time than `created_at`, the one the caller listed.
+    pub(crate) async fn transcript(
+        &self,
+        name: &str,
+        created_at: u64,
+    ) -> Result<Option<crate::overview_sessions::ParsedTranscript>, ClusterError> {
+        let value = self.item(OrkaItem::Session, name).await?;
+        if value.is_null() {
+            return Ok(None);
+        }
+        let lines = value["transcript"].as_str().unwrap_or_default().lines();
+        if lines
+            .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+            .any(|line| {
+                self.bearer.echo_guard().iter().any(|t| echoed(&line, t))
+                    || echoed(&line, &self.creator_bearer)
+            })
+        {
+            return Err(ClusterError::Unavailable);
+        }
+        let read =
+            crate::overview_sessions::transcript(&value, &self.binding.watched_namespace, name)?;
+        Ok((crate::overview_sessions::created(&value) == Some(created_at)).then_some(read))
+    }
+    /// Overview Activity: completed and failed tool calls for the Task named `name` whose UID is
+    /// `uid`, oldest first. Orka keys a Task's events by name, so the Task is read before and
+    /// after its events: if the name now belongs to another Task, or did during the read, the
+    /// calls are not reported as this run's.
+    pub async fn tool_calls(
+        &self,
+        name: &str,
+        uid: &str,
+    ) -> Result<crate::overview_activity::ToolCalls, ClusterError> {
+        use crate::overview_activity::{tool_page, ToolCalls, MAX_TOOL_CALLS};
+        let stream = EventStream::task_tool_calls(name).ok_or(ClusterError::Unavailable)?;
+        if self.expired() {
+            return Err(ClusterError::Denied);
+        }
+        let namespace = &self.binding.watched_namespace;
+        let replaced = ToolCalls {
+            replaced: true,
+            ..ToolCalls::default()
+        };
+        tokio::time::timeout(OPERATION_LIMIT, async {
+            let since = match self.incarnation(name).await? {
+                Some((now, created)) if now == uid => created,
+                _ => return Ok(replaced.clone()),
+            };
+            let read = async {
+                let mut calls = Vec::new();
+                let mut complete = true;
+                let mut after = 0;
+                let mut pages = 0;
+                loop {
+                    pages += 1;
+                    let page = self
+                        .renewing(Check::Agents, |bearer| async move {
+                            bounded(self.orka.events(
+                                &self.creator,
+                                &self.binding,
+                                &bearer,
+                                namespace,
+                                stream,
+                                after,
+                            ))
+                            .await
+                        })
+                        .await
+                        .map_err(cluster_error)?;
+                    if serde_json::to_vec(&page).map_or(true, |v| v.len() > 1024 * 1024)
+                        || self.bearer.echo_guard().iter().any(|t| echoed(&page, t))
+                        || echoed(&page, &self.creator_bearer)
+                    {
+                        return Err(ClusterError::Unavailable);
+                    }
+                    let read = tool_page(
+                        &page,
+                        namespace,
+                        name,
+                        after,
+                        super::forward::EVENT_PAGE,
+                        since,
+                    )?;
+                    complete &= !read.dropped;
+                    calls.extend(read.calls);
+                    if calls.len() >= MAX_TOOL_CALLS {
+                        complete &= calls.len() == MAX_TOOL_CALLS && read.next.is_none();
+                        calls.truncate(MAX_TOOL_CALLS);
+                        return Ok(ToolCalls {
+                            calls,
+                            complete,
+                            ..ToolCalls::default()
+                        });
+                    }
+                    match read.next {
+                        // Sequence numbers only increase, but bound the reads all the same.
+                        Some(_) if pages >= 16 => {
+                            return Ok(ToolCalls {
+                                calls,
+                                ..ToolCalls::default()
+                            })
+                        }
+                        Some(next) => after = next,
+                        None => {
+                            return Ok(ToolCalls {
+                                calls,
+                                complete,
+                                ..ToolCalls::default()
+                            })
+                        }
+                    }
+                }
+            }
+            .await?;
+            if !matches!(self.incarnation(name).await?, Some((now, _)) if now == uid) {
+                return Ok(replaced.clone());
+            }
+            Ok(read)
+        })
+        .await
+        .unwrap_or(Err(ClusterError::Unavailable))
+    }
+    /// Runs one request with the current bearer, as `read_via` does: a bearer Orka rejects is
+    /// renewed once and the request retried once; a renewed bearer rejected again loses the access.
+    async fn renewing<T, F, Fut>(&self, check: Check, request: F) -> Result<T, AccessOutcome>
+    where
+        F: Fn(String) -> Fut,
+        Fut: Future<Output = Result<T, AccessOutcome>>,
+    {
+        let rejected = |outcome: &Result<T, AccessOutcome>| {
+            matches!(outcome, Err(AccessOutcome::Failed(failure))
+                if failure.check == check && failure.result == CheckResult::AuthenticationRejected)
+        };
+        let bearer = self
+            .bearer
+            .token()
+            .await
+            .map_err(|_| check.fail(CheckResult::AuthenticationRejected))?;
+        let first = request(bearer.clone()).await;
+        if !rejected(&first) {
+            return first;
+        }
+        match self.bearer.rejected(&bearer).await {
+            Ok(renewed) => {
+                let retried = request(renewed.clone()).await;
+                if rejected(&retried) {
+                    self.bearer.rejected_again(&renewed).await;
+                }
+                retried
+            }
+            Err(_) => first,
+        }
+    }
+    /// One named object, as Orka has it now.
+    pub(crate) async fn item(&self, item: OrkaItem, name: &str) -> Result<Value, ClusterError> {
+        if self.expired() {
+            return Err(ClusterError::Denied);
+        }
+        let namespace = &self.binding.watched_namespace;
+        let value = self
+            .renewing(Check::Agents, |bearer| async move {
+                bounded(self.orka.item(
+                    &self.creator,
+                    &self.binding,
+                    &bearer,
+                    item,
+                    namespace,
+                    name,
+                ))
+                .await
+            })
+            .await
+            .map_err(cluster_error)?;
+        if self.bearer.echo_guard().iter().any(|t| echoed(&value, t))
+            || echoed(&value, &self.creator_bearer)
+        {
+            return Err(ClusterError::Unavailable);
+        }
+        Ok(value)
+    }
+    /// The UID and creation time of the Task named `name`, as Orka has it now, or `None` when no
+    /// Task has the name.
+    async fn incarnation(&self, name: &str) -> Result<Option<(String, u64)>, ClusterError> {
+        let task = self.item(OrkaItem::Task, name).await?;
+        if task.is_null() {
+            return Ok(None);
+        }
+        let metadata = &task["metadata"];
+        if metadata["name"].as_str() != Some(name)
+            || metadata["namespace"].as_str() != Some(self.binding.watched_namespace.as_str())
+        {
+            return Err(ClusterError::Unavailable);
+        }
+        let uid = metadata["uid"]
+            .as_str()
+            .filter(|uid| !uid.is_empty() && uid.len() <= 128)
+            .ok_or(ClusterError::Unavailable)?;
+        let created = crate::overview_activity::millis(&metadata["creationTimestamp"])
+            .ok_or(ClusterError::Unavailable)?;
+        Ok(Some((uid.to_owned(), created)))
+    }
     pub fn binding(&self) -> &TargetBinding {
         &self.binding
     }
@@ -799,6 +1101,14 @@ fn identity_in(
         .zip(text("uid"))
         .map(|(username, uid)| Subject { username, uid });
     Ok((kind, subject))
+}
+/// One Overview request to Orka, which may take up to `REQUEST_TIMEOUT`; each retry gets its own.
+async fn bounded<T>(
+    request: impl Future<Output = Result<T, AccessOutcome>>,
+) -> Result<T, AccessOutcome> {
+    tokio::time::timeout(REQUEST_TIMEOUT, request)
+        .await
+        .unwrap_or_else(|_| Err(Check::Agents.current().timed_out()))
 }
 /// One bounded GET whose reply may not echo the bearer sent or any of `others`: the creator's
 /// credential and every other token the server may still accept for this access.

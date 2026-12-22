@@ -15,6 +15,9 @@ from images.guest import build, lock
 from images.test_package import BoundedStream, boot_inputs, metadata, sha
 
 
+STAGED_LOCK = "/opt/bridge/bundle/inputs.json"
+
+
 class K3sPackageTests(unittest.TestCase):
     def setUp(self):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
@@ -39,25 +42,35 @@ class K3sPackageTests(unittest.TestCase):
         self.enterContext(patch.object(lock, "MODEL_IMAGES", {SYNTHETIC_PROFILE["kmxSourceCommit"]: models}))
         self.enterContext(patch.object(lock, "k3s_policy", return_value=self.pins))
 
-    def make(self, platform, change=None):
+    def make(self, platform, change=None, relock=None):
         root = self.root / platform
-        meta = self.meta[platform]
-        staged = build.stage_rootfs(meta["componentLock"], source=root, out=root / "overlay")
+        meta = copy.deepcopy(self.meta[platform])
+        # A refused attempt leaves its files, so each one stages and packages in its own directory.
+        work = Path(tempfile.mkdtemp(dir=root))
+        staged = build.stage_rootfs(meta["componentLock"], source=root, out=work / "overlay")
+        self.assertEqual(staged["files"][STAGED_LOCK], sha(package.canonical(staged["stagedLock"])))
         payload = b"synthetic-nonbootable-" + platform.encode()
-        inputs = boot_inputs(root / "boot", meta, payload)
+        inputs = boot_inputs(work / "boot", meta, payload)
+        # That adds synthetic extraction tools to the component lock, which a real build selects before staging.
+        paths = {t["name"]: t["path"] for t in staged["stagedLock"]["tools"]}
+        staged["stagedLock"]["tools"] = [dict(t, path=paths.get(t["name"], t["path"])) for t in meta["componentLock"]["tools"]]
+        staged["files"][STAGED_LOCK] = sha(package.canonical(staged["stagedLock"]))
         build_record = package.read_json(inputs["build_receipt"])
         boot = package.read_json(inputs["boot_receipt"])
         endpoint = tool(meta["componentLock"], "bridge-guest")["sha256"]
         build_record["runtime"].update(binarySha256=endpoint, binaryBytes=64)
         boot["endpointSha256"] = endpoint
         build_record["recipeFiles"].update({p: v for p, v in staged["files"].items()
-                                             if p.startswith(("/opt/bridge/", "/etc/systemd/"))})
+                                             if p.startswith("/opt/bridge/") or p in build.K3S_ROOTFS_FILES})
+        build_record["stagedLock"] = staged["stagedLock"]
         if change:
             change(build_record["recipeFiles"])
+        if relock:
+            relock(build_record)
         inputs["build_receipt"].write_bytes(package.canonical(build_record))
         boot["buildReceiptSha256"] = sha(inputs["build_receipt"].read_bytes())
         inputs["boot_receipt"].write_bytes(package.canonical(boot))
-        out = root / "package"
+        out = work / "package"
         manifest = package.create(BoundedStream(payload), meta, out, 17, **inputs)
         return out, manifest
 
@@ -138,9 +151,36 @@ class K3sPackageTests(unittest.TestCase):
 
     def test_refuses_recipe_without_the_guest_cache_or_the_staged_runtime_lock(self):
         with self.assertRaisesRegex(ValueError, "runtime lock missing"):
-            self.make("windows", lambda files: files.pop("/opt/bridge/bundle/inputs.json"))
+            self.make("windows", lambda files: files.pop(STAGED_LOCK))
         with self.assertRaisesRegex(ValueError, "guest recipe mismatch"):
             self.make("macos", lambda files: files.pop("/opt/bridge/guest/cache.py"))
+
+    def test_refuses_a_recipe_without_the_registry_or_listener_policy(self):
+        for index, path in enumerate(("/etc/rancher/k3s/registries.yaml", "/usr/lib/bridge/k3s-listeners")):
+            with self.subTest(path), self.assertRaisesRegex(ValueError, "guest recipe mismatch"):
+                self.make(("windows", "macos")[index], lambda files, path=path: files.pop(path))
+
+    def refuse_staged_lock(self, reason, relock, platform="windows"):
+        with self.assertRaisesRegex(ValueError, reason):
+            self.make(platform, relock=relock)
+
+    def test_refuses_a_staged_lock_that_is_not_the_packaged_inputs(self):
+        def record(build_record, staged):
+            build_record["stagedLock"] = staged
+            build_record["recipeFiles"][STAGED_LOCK] = sha(package.canonical(staged))
+        self.refuse_staged_lock("lock bytes mismatch", lambda r: r["recipeFiles"].update({STAGED_LOCK: "f" * 64}))
+        self.refuse_staged_lock("lock not recorded", lambda r: r.pop("stagedLock"))
+        self.refuse_staged_lock("lock bytes mismatch", lambda r: r["stagedLock"]["packages"][0].update(sha256="e" * 64))
+
+        # Valid locks with consistent bytes, for other selected software and for the other platform.
+        def other_software(build_record):
+            staged = copy.deepcopy(build_record["stagedLock"])
+            staged["packages"][0]["sha256"] = "e" * 64
+            lock.validate_lock(staged, production=False)
+            record(build_record, staged)
+        self.refuse_staged_lock("selects other inputs", other_software)
+        other = build.stage_rootfs(self.meta["macos"]["componentLock"], source=self.root / "macos", out=self.root / "other")["stagedLock"]
+        self.refuse_staged_lock("selects other inputs", lambda r: record(r, other))
 
     def test_rehearsal_rejects_cross_build_pair(self):
         self.meta["windows"]["imageId"] = "another-build"
