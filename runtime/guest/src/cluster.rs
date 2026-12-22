@@ -1,4 +1,4 @@
-use crate::early::invalid;
+use crate::{early::invalid, linux::read_regular};
 use bridge_runtime_protocol::Uuid;
 use serde::Deserialize;
 use std::{
@@ -12,13 +12,37 @@ use std::{
 
 const STATE: &str = "/var/lib/bridge";
 const DESCRIPTOR: &str = "/var/lib/bridge/cluster.json";
+const IMAGE_INPUTS: &str = "/opt/bridge/bundle/inputs.json";
 const LIMIT: u64 = 4096;
+const IMAGE_INPUTS_LIMIT: u64 = 1024 * 1024;
 
 #[derive(Deserialize, PartialEq, Eq, Clone, Copy)]
 #[serde(rename_all = "kebab-case")]
 pub(crate) enum Backend {
     Kind,
     K3sHost,
+}
+
+impl Backend {
+    fn kind() -> Self {
+        Self::Kind
+    }
+
+    /// The backend this image was built for, from its own input lock. Omitting `engine` means kind,
+    /// as in the lifecycle's lock validator.
+    fn of_image(inputs: &Path) -> io::Result<Self> {
+        #[derive(Deserialize)]
+        struct Inputs {
+            #[serde(default = "Backend::kind")]
+            engine: Backend,
+        }
+        let bytes = read_regular(inputs, IMAGE_INPUTS_LIMIT)?;
+        if bytes.iter().find(|b| !b.is_ascii_whitespace()) != Some(&b'{') {
+            return Err(invalid());
+        }
+        let inputs: Inputs = serde_json::from_slice(&bytes).map_err(|_| invalid())?;
+        Ok(inputs.engine)
+    }
 }
 
 #[derive(Deserialize, PartialEq, Eq)]
@@ -50,7 +74,8 @@ impl Target {
         if let Some(cluster) = self.cluster.get() {
             return Ok(cluster);
         }
-        let cluster = Cluster::read(Path::new(STATE), self.installation, 0)?;
+        let backend = Backend::of_image(Path::new(IMAGE_INPUTS))?;
+        let cluster = Cluster::read(Path::new(STATE), backend, self.installation, 0)?;
         Ok(self.cluster.get_or_init(|| cluster))
     }
     #[cfg(test)]
@@ -84,7 +109,7 @@ impl Cluster {
         }
     }
 
-    fn read(root: &Path, installation: Uuid, owner: u32) -> io::Result<Self> {
+    fn read(root: &Path, backend: Backend, installation: Uuid, owner: u32) -> io::Result<Self> {
         let parent = fs::symlink_metadata(root)?;
         if !parent.is_dir() || parent.uid() != owner || parent.mode() & 0o022 != 0 {
             return Err(invalid());
@@ -109,7 +134,7 @@ impl Cluster {
             return Err(invalid());
         }
         let cluster: Self = serde_json::from_slice(&bytes).map_err(|_| invalid())?;
-        if installation.is_nil() || cluster != Self::expected(installation, cluster.backend) {
+        if installation.is_nil() || cluster != Self::expected(installation, backend) {
             return Err(invalid());
         }
         Ok(cluster)
@@ -166,14 +191,14 @@ mod tests {
         let owner = fs::metadata(root).unwrap().uid();
         let path = root.join("cluster.json");
         let id = Uuid::new_v4();
-        let read = || Cluster::read(root, id, owner);
+        let read = || Cluster::read(root, Backend::K3sHost, id, owner);
         assert!(read().is_err());
         let mut value = data(id);
         fs::write(&path, value.to_string()).unwrap();
         fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
         assert!(read().unwrap().backend == Backend::K3sHost);
-        assert!(Cluster::read(root, Uuid::new_v4(), owner).is_err());
-        assert!(Cluster::read(root, id, owner.wrapping_add(1)).is_err());
+        assert!(Cluster::read(root, Backend::K3sHost, Uuid::new_v4(), owner).is_err());
+        assert!(Cluster::read(root, Backend::K3sHost, id, owner.wrapping_add(1)).is_err());
         for field in [
             "backend",
             "installationId",
@@ -201,7 +226,39 @@ mod tests {
         value["nodeName"] = json!(format!("bridge-{}-control-plane", id.simple()));
         value["runtimeSocket"] = json!("/var/run/docker.sock");
         fs::write(&path, value.to_string()).unwrap();
-        assert!(read().unwrap().backend == Backend::Kind);
+        assert!(read().is_err());
+        let kind = Cluster::read(root, Backend::Kind, id, owner).unwrap();
+        assert!(kind.backend == Backend::Kind);
+    }
+
+    #[test]
+    fn the_image_lock_selects_the_only_accepted_backend() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        fs::set_permissions(root, fs::Permissions::from_mode(0o755)).unwrap();
+        let owner = fs::metadata(root).unwrap().uid();
+        let descriptor = root.join("cluster.json");
+        let id = Uuid::new_v4();
+        fs::write(&descriptor, data(id).to_string()).unwrap();
+        fs::set_permissions(&descriptor, fs::Permissions::from_mode(0o600)).unwrap();
+        let inputs = root.join("inputs.json");
+        assert!(Backend::of_image(&inputs).is_err());
+        fs::write(&inputs, r#"{"architecture":"amd64"}"#).unwrap();
+        let kind = Backend::of_image(&inputs).unwrap();
+        assert!(kind == Backend::Kind);
+        assert!(Cluster::read(root, kind, id, owner).is_err());
+        fs::write(&inputs, r#"{"engine":"k3s-host"}"#).unwrap();
+        let k3s = Backend::of_image(&inputs).unwrap();
+        assert!(Cluster::read(root, k3s, id, owner).is_ok());
+        for invalid in [
+            r#"{"engine":null}"#,
+            r#"{"engine":"docker"}"#,
+            r#"{"engine":"kind","engine":"k3s-host"}"#,
+            "[]",
+        ] {
+            fs::write(&inputs, invalid).unwrap();
+            assert!(Backend::of_image(&inputs).is_err(), "{invalid}");
+        }
     }
 
     #[test]
@@ -213,7 +270,7 @@ mod tests {
         let path = root.join("cluster.json");
         let original = root.join("original");
         let id = Uuid::new_v4();
-        let read = || Cluster::read(root, id, owner);
+        let read = || Cluster::read(root, Backend::K3sHost, id, owner);
         fs::write(&original, data(id).to_string()).unwrap();
         fs::set_permissions(&original, fs::Permissions::from_mode(0o600)).unwrap();
         symlink(&original, &path).unwrap();
