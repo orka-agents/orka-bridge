@@ -130,6 +130,19 @@ class PreboundTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'unexpected local storage'):
             host.provision_volumes(self.state, self.cluster, self.execute, self.env)
 
+    def test_unclaimed_volumes_are_recorded_and_checked_before_the_install(self):
+        synced = []
+        with patch.object(host, 'sync_directory', synced.append):
+            binding = host.provision_volumes(self.state, self.cluster, self.execute, self.env)
+        # The parent and each volume directory's entry reach the disk before anything refers to them.
+        self.assertEqual([self.state, self.parent, self.parent], synced)
+        self.assertEqual(json.loads((self.state / 'local-pvs.json').read_bytes()), binding)
+        self.assertEqual(binding, host.verify_volumes(self.state, self.cluster, self.execute, self.env))
+        volume = self.volumes['orka-store-local']
+        volume['metadata']['uid'] = str(uuid.uuid4())
+        with self.assertRaisesRegex(ValueError, 'binding changed'):
+            self.verify()
+
     def test_absent_record_cannot_be_repaired(self):
         self.bind()
         (self.state / 'local-pvs.json').unlink()

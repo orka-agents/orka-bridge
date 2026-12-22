@@ -23,7 +23,7 @@ class StartupTests(unittest.TestCase):
         def execute(argv, **kwargs):
             if 'create' in argv or ('get' in argv and ('pv' in argv or 'pvc' in argv) and '--request-timeout=10s' in argv):
                 return storage.execute(argv, **kwargs)
-            if 'install' in argv:
+            if 'install' in argv and not storage.claims:
                 storage.attach_claims()
             return original(argv, **kwargs)
 
@@ -63,6 +63,41 @@ class StartupTests(unittest.TestCase):
             lifecycle.resume(h.lock, h.state)
         storage.verify()
 
+    def test_an_interrupted_install_resumes_with_the_volumes_it_created(self):
+        def stop_install(argv):
+            return 'install' in argv
+
+        def stop_after_install(argv):
+            return 'rollout' in argv
+        for stop, keep_intent in ((stop_install, False), (stop_install, True), (stop_after_install, False)):
+            with self.subTest(stop=stop.__name__, keep_intent=keep_intent):
+                h, storage = self.pending_storage()
+                intent = h.state / 'cluster-create.intent'
+                proof = intent.read_bytes()
+                execute = lifecycle.execute
+
+                def interrupt(argv, stop=stop, execute=execute, **kwargs):
+                    if stop(argv):
+                        if stop is stop_after_install:
+                            self.assertTrue(storage.claims)
+                        raise RuntimeError('power lost')
+                    return execute(argv, **kwargs)
+                with patch.object(lifecycle, 'execute', interrupt), self.assertRaisesRegex(RuntimeError, 'power lost'):
+                    lifecycle.resume(h.lock, h.state)
+                self.assertFalse(intent.exists())
+                if keep_intent:
+                    # Power can also be lost between recording the volumes and removing the intent.
+                    intent.write_bytes(proof)
+                created = {name: volume['metadata']['uid'] for name, volume in storage.volumes.items()}
+                self.assertEqual(2, len(created))
+                self.assertEqual('infrastructure-ready', lifecycle.resume(h.lock, h.state)['phase'])
+                self.assertEqual(created, {name: volume['metadata']['uid'] for name, volume in storage.volumes.items()})
+                record = json.loads((h.state / 'local-pvs.json').read_bytes())
+                self.assertEqual({name: storage.claims[claim]['metadata']['uid'] for name, (claim, _) in k3s_host.VOLUMES.items()},
+                                 {name: row['claim'] for name, row in record['volumes'].items()})
+                self.assertFalse(intent.exists())
+                storage.verify()
+
     def test_prebound_interruption_refuses_unproven_or_partial_storage(self):
         h, storage = self.pending_storage()
         intent = h.state / 'cluster-create.intent'
@@ -94,7 +129,7 @@ class StartupTests(unittest.TestCase):
         self.enterContext(patch.object(k3s_host, 'PREBOUND_PROFILE', h.manifest['profile']))
         self.enterContext(patch.object(k3s_host, 'prebound_layout'))
         self.enterContext(patch.object(k3s_host, 'provision_volumes', return_value={}))
-        self.enterContext(patch.object(k3s_host, 'verify_volumes'))
+        self.enterContext(patch.object(k3s_host, 'verify_volumes', return_value=None))
         return h
 
     def test_fresh_only_and_complete_checks(self):

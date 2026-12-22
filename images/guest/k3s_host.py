@@ -222,6 +222,24 @@ NAMESPACE = 'orka-system'
 OWNER = 65532
 
 
+def sync_directory(path):
+    fd = os.open(path, os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def unclaimed(binding):
+    """Whether these volumes were created before Orka's claims bound them."""
+    return all(row['claim'] is None for row in binding['volumes'].values())
+
+
+def unclaimed_record(state):
+    record = state / 'local-pvs.json'
+    return os.path.lexists(record) and unclaimed(read_json(private_file(record, 4096)))
+
+
 def prebound_layout(state, cluster, *, new):
     parent = state / 'local-pvs'
     record = state / 'local-pvs.json'
@@ -249,6 +267,8 @@ def prebound_layout(state, cluster, *, new):
                 and meta.st_uid == meta.st_gid == OWNER and stat.S_IMODE(meta.st_mode) in (0o700, 0o2770),
                 'unsafe retained local storage')
         for field in ('volume', 'claim'):
+            if field == 'claim' and unclaimed(saved):
+                continue
             require(str(uuid.UUID(row[field])) == row[field] and uuid.UUID(row[field]).int != 0,
                     'invalid retained UID')
     return saved
@@ -282,6 +302,7 @@ def provision_volumes(state, cluster, execute, env):
     kubectl = ['kubectl', '--context', cluster['context'], '--request-timeout=10s']
     parent = state / 'local-pvs'
     parent.mkdir(mode=0o700)
+    sync_directory(state)
     volumes = {}
     for name in VOLUMES:
         folder = parent / name
@@ -293,6 +314,7 @@ def provision_volumes(state, cluster, execute, env):
             os.fsync(fd)
         finally:
             os.close(fd)
+        sync_directory(parent)
         data = {'apiVersion': 'v1', 'kind': 'PersistentVolume', 'metadata': {'name': name,
                 'annotations': {'bridge.orka.ai/installation': cluster['installationId']}},
                 'spec': volume_spec(state, cluster, name)}
@@ -302,8 +324,20 @@ def provision_volumes(state, cluster, execute, env):
             response = read_json(execute([*kubectl, 'create', '-f', '-', '-o', 'json'],
                                          env=env, stdin=source.name, timeout=15))
         check_volume(response, data['spec'], cluster, name, None)
-        volumes[name] = {'inode': inode, 'volume': response['metadata']['uid']}
-    return {'installationId': cluster['installationId'], 'volumes': volumes}
+        volumes[name] = {'inode': inode, 'volume': response['metadata']['uid'], 'claim': None}
+    binding = {'installationId': cluster['installationId'], 'volumes': volumes}
+    # Recorded before the install that claims them, so an interrupted first run can find these volumes again.
+    write_private(state / 'local-pvs.json', encoded(binding))
+    return binding
+
+
+def verify_unclaimed(state, cluster, execute, env, binding):
+    for name, row in binding['volumes'].items():
+        volume = read_json(execute(['kubectl', '--context', cluster['context'], '--request-timeout=10s', 'get', 'pv', name, '-o', 'json'],
+                                   env=env, timeout=15))
+        require(volume['metadata']['uid'] == row['volume'], 'local volume binding changed')
+        # An interrupted install may already have bound its claim; the check after install verifies that claim.
+        check_volume(volume, volume_spec(state, cluster, name), cluster, name, volume['spec']['claimRef'].get('uid'))
 
 
 def check_volume(volume, expected, cluster, name, claim_uid):
@@ -320,7 +354,11 @@ def check_volume(volume, expected, cluster, name, claim_uid):
 
 
 def verify_volumes(state, cluster, execute, env, created=None):
+    """Check the volumes and claims. Returns the binding when no claim is recorded yet; pass it as `created` after the install."""
     binding = created or prebound_layout(state, cluster, new=False)
+    if created is None and unclaimed(binding):
+        verify_unclaimed(state, cluster, execute, env, binding)
+        return binding
     kubectl = ['kubectl', '--context', cluster['context'], '--request-timeout=10s']
     with ThreadPoolExecutor(max_workers=4) as pool:
         reads = {}
@@ -349,3 +387,4 @@ def verify_volumes(state, cluster, execute, env, created=None):
     if created is not None:
         write_private(state / 'local-pvs.json', encoded(binding))
         prebound_layout(state, cluster, new=False)
+    return None

@@ -509,7 +509,7 @@ def initialize(lock, state, *, require_existing):
     prebound = engine == 'k3s-host' and manifest['profile'] == k3s_host().PREBOUND_PROFILE
     binding = None
     intent = state / 'cluster-create.intent'
-    needs_volumes = prebound and (not owned or os.path.lexists(intent))
+    needs_volumes = prebound and (not owned or os.path.lexists(intent) and not k3s_host().unclaimed_record(state))
     expected_cluster = cluster_descriptor(state, installation, engine)
     saved_cluster = existing_cluster(state, expected_cluster)
     cluster = saved_cluster or expected_cluster
@@ -539,7 +539,8 @@ def initialize(lock, state, *, require_existing):
             if needs_volumes:
                 k3s_host().require_empty_storage(cluster, execute, env)
             elif prebound:
-                k3s_host().verify_volumes(state, cluster, execute, env)
+                binding = k3s_host().verify_volumes(state, cluster, execute, env)
+                require(binding is None or not reusable, 'local storage claims not recorded')
         else:
             journal['nodeIds'] = [nodes[0]['Id']]
             if prebound:
