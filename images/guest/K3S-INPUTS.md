@@ -54,6 +54,13 @@ do
 done
 ```
 
+This was last run on 2026-12-22 on Linux amd64, with CPython 3.14.8 and Zstandard
+1.5.7, against the four-image (without `--prebound`) and three-image selections for
+both architectures. All four archives and proofs matched the pins in
+`k3s-versions.json`. A build with another Zstandard version records that version in
+the proof, so it cannot match. The Guest inputs workflow runs the selector on small
+synthetic archives, not on the published ones.
+
 Use the reviewed catalog digest from an independent source. The paired
 kmx test fixture can exercise the proposal format. It grants no install
 permission. Each identity file records the clean revision, version and
