@@ -7,6 +7,7 @@ from pathlib import Path
 from images.guest import lock
 from images.guest.boot_assets import initrd_compression, kernel_format
 from images.guest.boot_inspect import DRIVERS, ENDPOINT_TOOLS
+from images.guest.build import K3S_ROOTFS_FILES
 
 require, shape, matches = lock.require, lock.shape, lock.matches
 TOOL_VERSION = r"[^\x00-\x08\x0b\x0c\x0e-\x1f\x7f]{1,4096}"
@@ -75,15 +76,28 @@ def verify_files(direct, architecture, kernel, initrd):
     require(initrd_compression(measured(initrd, direct["initrd"])) == direct["initrd"]["compression"], "initrd compression mismatch")
 
 
-def verify_k3s_recipe(inputs, tools, recipe):
+def verify_staged_lock(inputs, staged, checksum):
+    """Bind the runtime lock the guest loads to the packaged component lock.
+
+    Staging rewrites paths and archive checksums, so the two locks' bytes differ; their input
+    identity, which covers the selected software and not storage, must not."""
+    require(isinstance(staged, dict), "K3s staged runtime lock not recorded")
+    # The builder writes compact sorted JSON with one newline, so the recorded value reproduces its bytes.
+    raw = json.dumps(staged, sort_keys=True, separators=(",", ":")).encode() + b"\n"
+    require(hashlib.sha256(raw).hexdigest() == checksum, "K3s staged runtime lock bytes mismatch")
+    lock.validate_lock(staged, production=False)
+    require(lock.input_identity(staged) == lock.input_identity(inputs), "K3s staged runtime lock selects other inputs")
+
+
+def verify_k3s_recipe(inputs, tools, recipe, staged):
     root = Path(lock.__file__).parent
     files = {"/opt/bridge/guest/" + name: root / name for name in
              ("versions.json", "k3s-versions.json", "lock.py", "cache.py", "k3s_host.py", "lifecycle.py")}
-    files["/etc/systemd/system/bridge-k3s.service"] = root / "rootfs/bridge-k3s.service"
-    files["/etc/systemd/system/bridge-infrastructure.service"] = root / "rootfs/bridge-infrastructure-k3s.service"
+    files.update({path: root / "rootfs" / name for path, name in K3S_ROOTFS_FILES.items()})
     require(all(recipe.get(path) == lock.file_hash(source) for path, source in files.items()), "K3s guest recipe mismatch")
     bundle = "/opt/bridge/bundle/"
     require(matches(recipe.get(bundle + "inputs.json"), lock.HEX), "K3s staged runtime lock missing")
+    verify_staged_lock(inputs, staged, recipe[bundle + "inputs.json"])
     selected = {"tools/" + n: n for n in lock.guest_tool_names(inputs)}
     selected["k3s/k3s-airgap-images-" + inputs["architecture"] + ".tar.zst"] = "k3s-airgap"
     selected["install.json"] = "kmx-offline-manifest"
@@ -128,7 +142,7 @@ def consume(metadata, build_receipt, boot_receipt, kernel, initrd):
     require(isinstance(runtime, dict), "invalid runtime provenance")
     require(isinstance(build.get("recipeFiles"), dict), "invalid build recipe provenance")
     if lock.guest_engine(metadata["componentLock"]) == "k3s-host":
-        verify_k3s_recipe(metadata["componentLock"], selected, build["recipeFiles"])
+        verify_k3s_recipe(metadata["componentLock"], selected, build["recipeFiles"], build.get("stagedLock"))
     require(runtime.get("schemaVersion") == "bridge-guest-binary/v1"
             and runtime.get("sourceCommit") == metadata["buildSourceCommit"]
             and all(selected.get(n, {}).get("version") == metadata["buildSourceCommit"] for n in ("bridge-guest", "bridge-guest-provenance"))
