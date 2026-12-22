@@ -55,16 +55,25 @@ impl LocalEngine {
                         .is_some_and(|v| !v.contains("+k3s"))
             }
             Self::K3s => {
-                let Ok(pins) = serde_json::from_slice::<crate::runtime::manifest::Unique>(
-                    include_bytes!("../../../images/guest/k3s-versions.json"),
-                ) else {
+                let Some(pins) = k3s_pins() else {
                     return false;
                 };
                 profile.state_compatibility_id == K3S_STATE
-                    && k3s_components(components, arch, &pins.0)
+                    && k3s_components(components, arch, &pins)
             }
         }
     }
+}
+
+/// The checked-in policy pins no kmx build, so tests supply one on their own thread.
+fn k3s_pins() -> Option<serde_json::Value> {
+    #[cfg(test)]
+    if let Some(pins) = retention_tests::pins() {
+        return Some(pins);
+    }
+    let policy = include_bytes!("../../../images/guest/k3s-versions.json");
+    let crate::runtime::manifest::Unique(pins) = serde_json::from_slice(policy).ok()?;
+    Some(pins)
 }
 
 fn policy_digest(pins: &serde_json::Value) -> Option<String> {
@@ -169,7 +178,12 @@ fn k3s_components(c: &serde_json::Value, arch: &str, pins: &serde_json::Value) -
 }
 
 pub(super) fn for_engine(target: ImageTarget, engine: LocalEngine) -> Option<ReleaseImage> {
+    #[cfg(test)]
+    let fixture = retention_tests::catalog(target, engine);
+    #[cfg(not(test))]
+    let fixture = None;
     let candidate = match engine {
+        _ if fixture.is_some() => fixture,
         LocalEngine::Kind => kind_image(target),
         LocalEngine::K3s => None,
     }?;
@@ -775,6 +789,10 @@ pub(super) fn native_host_target(target: ImageTarget) -> Result<HostTarget, Imag
         Err(ImageError::Unsupported)
     }
 }
+
+#[cfg(test)]
+#[path = "local_vm_image_retention_tests.rs"]
+mod retention_tests;
 
 #[cfg(test)]
 mod engine_catalog_tests {

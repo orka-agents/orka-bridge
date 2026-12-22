@@ -39,7 +39,7 @@ jobs:
           inputs=(
             images/guest/{versions.json,boot_assets.py,boot_inspect.py,k3s-versions.json}
             images/guest/{cache.py,lock.py,lifecycle.py,k3s_host.py}
-            images/guest/rootfs/{bridge-infrastructure-k3s.service,bridge-k3s*.service,k3s-kubectl}
+            images/guest/rootfs/{bridge-infrastructure-k3s.service,bridge-k3s*.service,k3s-*}
           )
           rm -- "${inputs[@]}"
           git -c core.autocrlf=true checkout-index --force -- "${inputs[@]}"

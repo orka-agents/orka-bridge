@@ -194,8 +194,11 @@ version-policy hash. K3s binds the canonical JSON object with `versionsSha256`
 the terminal newline. Its `kubernetes.version` carries the stock K3s version.
 The genuine kind CLI remains a build-only compatibility input. The guest
 recipe must prove the staged K3s binary, airgap archive, kmx install manifest,
-runtime tools, selected guest modules and services. It rejects kind layers and
-the kind executable in the bundle.
+runtime tools, selected guest modules, services, registry policy and listener
+filter. It rejects kind layers and the kind executable in the bundle. The build
+receipt also records the staged runtime lock. Packaging checks that lock against
+its recorded file hash and requires the same input identity as the component
+lock, because staging changes only paths and archive checksums.
 
 Use `images/package.py` with the per-target disk, build receipt, boot receipt,
 kernel, initrd and metadata from the same build. Keep the resulting package

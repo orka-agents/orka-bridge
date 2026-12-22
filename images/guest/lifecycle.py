@@ -10,11 +10,10 @@ import sys
 import tempfile
 import time
 import uuid
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
-from threading import Event
 from typing import TYPE_CHECKING
 
 if __package__ or TYPE_CHECKING:
@@ -317,22 +316,26 @@ def runtime_answers(env, node):
 
 
 def run_image_jobs(items, operation):
-    """Run the jobs three at a time. After one fails, queued jobs are skipped and running ones finish."""
-    failed = Event()
+    """Run `operation` over `items`, at most three at a time.
 
-    def guarded(item):
-        if failed.is_set():
-            return
-        try:
-            operation(item)
-        except BaseException:
-            failed.set()
-            raise
-
+    After a job fails, no queued item starts; jobs already running finish, and the first failure is raised."""
+    pending = iter(items)
+    running, failure = set(), None
     with ThreadPoolExecutor(max_workers=3) as workers:
-        jobs = [workers.submit(guarded, item) for item in items]
-    for job in jobs:
-        job.result()
+        while True:
+            while failure is None and len(running) < 3:
+                try:
+                    running.add(workers.submit(operation, next(pending)))
+                except StopIteration:
+                    break
+            if not running:
+                break
+            done, running = wait(running, return_when=FIRST_COMPLETED)
+            for job in done:
+                if failure is None:
+                    failure = job.exception()
+    if failure is not None:
+        raise failure
 
 
 def import_image(env, node, name, archive, row, *, local=False):
@@ -525,7 +528,9 @@ def initialize(lock, state, *, require_existing):
         if not owned:
             reserve_cluster(state, journal)
         if saved_cluster is None:
+            # K3s startup and kmx read the target from this file, so it cannot wait for their checks as kind's does.
             publish_cluster(state, cluster)
+            saved_cluster = cluster
         k3s_host().start(state, cluster, BUNDLE, tools['k3s-airgap'], owned, execute, env)
         nodes = node_inventory(env, manifest)
         require(len(nodes) == 1 and nodes[0]['State']['Running'], 'cluster node unavailable')
@@ -556,8 +561,6 @@ def initialize(lock, state, *, require_existing):
         for node in nodes:
             if not node['State']['Running']:
                 execute(['docker', 'start', node['Id']], env=env)
-        if saved_cluster is None:
-            publish_cluster(state, cluster)
     context = cluster['context']
     kmx = ['kmx', '--context', context, 'cluster']
     kubectl = ['kubectl', '--context', context]
@@ -568,11 +571,14 @@ def initialize(lock, state, *, require_existing):
     if reusable:
         try:
             reuse(kmx, mount, kubectl, env, manifest, [row for _, row in images], journal)
-            print('guest infrastructure: reused the cluster the last full run left ready', file=sys.stderr, flush=True)
-            return journal
         except (ValueError, LookupError, TypeError, OSError, subprocess.SubprocessError) as error:
             reason = str(error) if type(error) is ValueError else type(error).__name__
             print('guest infrastructure: running every check again: ' + reason, file=sys.stderr, flush=True)
+        else:
+            if saved_cluster is None:
+                publish_cluster(state, cluster)
+            print('guest infrastructure: reused the cluster the last full run left ready', file=sys.stderr, flush=True)
+            return journal
         # Withdraw the claim before the full path; only its own success restores it.
         journal['phase'] = 'cluster-ready'
         save(state, journal)
@@ -605,6 +611,9 @@ def initialize(lock, state, *, require_existing):
         require(not journal['nodeIds'] or journal['nodeIds'] == [current[0]['Id']], 'node identity changed')
         journal.update(nodeIds=[current[0]['Id']], phase='cluster-ready')
         save(state, journal)
+        # The guest caches this descriptor, so it appears only once kmx and the node identity check have accepted the cluster.
+        if saved_cluster is None:
+            publish_cluster(state, cluster)
         if not needs_volumes:
             intent.unlink(missing_ok=True)
 

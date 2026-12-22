@@ -11,4 +11,4 @@ guest/lifecycle.py text eol=lf
 guest/k3s_host.py text eol=lf
 guest/rootfs/bridge-infrastructure-k3s.service text eol=lf
 guest/rootfs/bridge-k3s*.service text eol=lf
-guest/rootfs/k3s-kubectl text eol=lf
+guest/rootfs/k3s-* text eol=lf

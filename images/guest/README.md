@@ -337,6 +337,46 @@ native offline inputs below, OS assembly stages no application archives.
 Source-fixture metadata cannot qualify Orka. Native platform boots and real-model
 quality remain separate work. Every build and boot keeps `publicationReady: false`.
 
+## CI reference boot
+
+`.github/workflows/guest-boot.yml` runs the base case on a GitHub-hosted
+`ubuntu-24.04` runner when guest or endpoint sources change. Pull requests check
+out GitHub's merge of the head into the base branch as it stands when the run
+starts; no required check, strict up-to-date rule or merge queue backs that
+result. A networked step fetches the files pinned in
+`ci/sources.json` and checks each file's size and SHA-256: the dated Debian
+cloud image from cloud.debian.org, the package closure from snapshot.debian.org,
+kind from its GitHub release and kmx's install fixture at the pinned commit,
+which retains the exact profile chart. The endpoint and its provenance are built
+from the commit under test, not taken from another run's artifact. Pull requests
+use neither cache: they fetch every input and build the builder image on each
+run, so one revision cannot leave files or an executable image for a later
+revision to use. Other runs cache downloads under the hash of `ci/sources.json`
+and check them again after restore, and cache a newly built builder under the
+hash of `ci/Dockerfile` only after a passing run; a restored one is trusted as
+this repository's cache content, not checked against a pin, and is rebuilt if it
+fails to load. A restored entry is never overwritten. A download that fails its
+check is fetched again and reported as `replaced`, and a builder that fails to
+load is rebuilt with a warning naming its cache key, on every run until that
+cache entry is deleted.
+
+Locking, assembly and the boot run in the `ci/Dockerfile` builder with
+`docker run --network none`, adding `--device /dev/kvm` for assembly and the
+boot. The builder installs from the current trixie mirror on a digest-pinned base
+and is rebuilt when its cache entry expires, so it is not a durable input; each
+run uploads its image ID and package list with the receipts, and
+`ci_inputs.py lock` records its tool hashes and exact versions. The base
+case stages no application archives, so its lock uses the legacy
+`bridge-guest-inputs/v1` nine-role closure with no model images, a null kmx
+profile and `localhost/bridge-ci-unused/*` component rows that name no files;
+anything that reads one fails on the missing file. These are test inputs, not a
+release candidate. To reproduce the job on a Linux AMD64 host with KVM, Docker,
+readelf and Rust 1.98.1 with the `x86_64-unknown-linux-musl` target, run the
+workflow's commands in order from a clean, committed checkout, with `WORK` set to
+a new directory outside it: `runtime/artifact.py` refuses a modified checkout.
+Skip the runner preparation step: it changes the host's udev rules and, when free
+space is low, deletes preinstalled toolchains.
+
 ## Native offline infrastructure
 
 To enable the native six-role profile, select additional hash-locked tools `kmx`,
@@ -404,8 +444,9 @@ This marker is not authority on its own: every run rechecks ownership, and a run
 reuses the cluster rechecks its identity and health, not its caches or kmx's install checks.
 
 The lifecycle writes a root-owned, mode 0600 `/var/lib/bridge/cluster.json` under
-the bootstrap lock. A matching old kind workspace without one receives it after
-the usual installation and node ownership checks. The lifecycle refuses an
+the bootstrap lock. A kind workspace without one, new or old, receives it only
+after kmx accepts the kubeconfig binding and credential mount and the node
+identity checks pass, on both the reuse and full paths. The lifecycle refuses an
 existing file that disagrees with the image profile or installation. Keep the
 descriptor with the workspace. It contains no credentials or command names.
 
@@ -424,7 +465,9 @@ infrastructure setup, so it binds the descriptor on the first cluster operation
 and shares that binding across Run, Chat, model management and agent listing.
 Version checks need no cluster. Older desktop builds pass the installation's
 kind selector for Overview. The guest validates that selector and uses the bound
-context. The k3s-host contract passes `KMX_CLUSTER_DESCRIPTOR` to kmx and omits
+context. It takes the accepted backend from the `engine` field of the image's own
+`inputs.json`, where omitting it means kind, and refuses a descriptor for any
+other backend. The k3s-host contract passes `KMX_CLUSTER_DESCRIPTOR` to kmx and omits
 Docker settings. The kind image still produces and accepts only the kind profile.
 
 For a prebound K3s installation, the guest binds the creation intent to the
