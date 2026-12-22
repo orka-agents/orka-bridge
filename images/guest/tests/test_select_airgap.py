@@ -177,6 +177,21 @@ class SelectAirgapTests(unittest.TestCase):
                 self.process('build', arch, key, out)
             self.assertFalse(out.exists())
 
+    def test_the_command_says_why_it_refused(self):
+        self.stock('amd64', compress(Archive('amd64').members()))
+        self.record('amd64', 'localFour')
+        pins, out = self.root / 'pins.json', self.root / 'out'
+        pins.write_bytes(airgap.encode(self.pins))
+        argv = ['select_airgap.py', 'build', '--arch', 'amd64', '--assets', str(self.assets), '--pins', str(pins), '--out', str(out)]
+        with patch('sys.argv', argv), patch('sys.stdout', io.StringIO()):
+            airgap.main()
+            for reason in ('output already exists', 'upstream image checksum mismatch'):
+                with patch('sys.stderr', io.StringIO()) as shown, self.assertRaises(SystemExit):
+                    airgap.main()
+                self.assertIn(reason, shown.getvalue())
+                stock = self.assets / 'k3s-airgap-images-amd64.tar.zst'
+                stock.write_bytes(stock.read_bytes()[:-1] + b'\0')
+
     def corrupted(self, arch):
         kept, dropped = 'rancher/mirrored-pause:3.10.2', 'rancher/klipper-lb:v0.4.18'
         for tag in (kept, dropped):

@@ -47,9 +47,13 @@ for arch in arm64 amd64
 do
   for action in build verify
   do
-    python3.14 images/guest/select_airgap.py "$action" --prebound \
-      --arch "$arch" --assets "$ASSETS" --pins images/guest/k3s-versions.json \
-      --out "$OUTPUT/$arch"
+    # Four images, then the three-image prebound selection.
+    for selection in "" --prebound
+    do
+      python3.14 images/guest/select_airgap.py "$action" $selection \
+        --arch "$arch" --assets "$ASSETS" --pins images/guest/k3s-versions.json \
+        --out "$OUTPUT/$arch"
+    done
   done
 done
 ```
