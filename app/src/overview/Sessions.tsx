@@ -6,12 +6,20 @@ import type { Places } from './api';
 import { placeLabels, settle, withAccess } from './model';
 import { merge, type PlaceSessions, readSessions, readTranscript, roleLabel, type Row, type Sessions, type Transcript } from './sessions-api';
 
-/** An expanded conversation, read again whenever its place is read again. A new connection remounts it (see the row key). */
-function TranscriptView({ placeKey, name, createdAt, connection, revision }: { placeKey: string; name: string; createdAt: number; connection: number | null; revision: number | null }) {
+/** An expanded conversation, read again whenever its place is read again. A new connection remounts it (see the row key).
+ * A read that finds the place's access revoked calls `onRevoked`, so the section drops that cluster's conversations. */
+function TranscriptView({ placeKey, name, createdAt, connection, revision, onRevoked }: { placeKey: string; name: string; createdAt: number; connection: number | null; revision: number | null; onRevoked: () => void }) {
   const [transcript, setTranscript] = useState<Transcript>();
+  // Overview's callbacks change identity on every render; only a new read may call this one.
+  const revoked = useRef(onRevoked);
+  revoked.current = onRevoked;
   useEffect(() => {
     let cancelled = false;
-    void readTranscript(placeKey, name, createdAt, connection).then(value => { if (!cancelled) setTranscript(value); });
+    void readTranscript(placeKey, name, createdAt, connection).then(value => {
+      if (cancelled) return;
+      setTranscript(value);
+      if (value.state === 'revoked') revoked.current();
+    });
     return () => { cancelled = true; };
   }, [placeKey, name, createdAt, connection, revision]);
   if (!transcript) return <p className="overview-activity-meta" role="status">Reading the conversation…</p>;
@@ -31,7 +39,7 @@ function TranscriptView({ placeKey, name, createdAt, connection, revision }: { p
   </>;
 }
 
-function Entry({ row, place }: { row: Row; place: string }) {
+function Entry({ row, place, onRevoked }: { row: Row; place: string; onRevoked: () => void }) {
   const [open, setOpen] = useState(false);
   const id = useId();
   const messages = `${row.messageCount} ${row.messageCount === 1 ? 'message' : 'messages'}`;
@@ -47,7 +55,7 @@ function Entry({ row, place }: { row: Row; place: string }) {
       <span className="overview-time"><RelativeTime value={row.updatedAt} /></span>
       <Disclosure label="Conversation" open={open} onOpenChange={setOpen} controls={id}>{null}</Disclosure>
     </div>
-    {open && <div id={id} className="overview-activity-details"><TranscriptView placeKey={row.placeKey} name={row.name} createdAt={row.createdAt} connection={row.connection} revision={row.readAt} /></div>}
+    {open && <div id={id} className="overview-activity-details"><TranscriptView placeKey={row.placeKey} name={row.name} createdAt={row.createdAt} connection={row.connection} revision={row.readAt} onRevoked={onRevoked} /></div>}
   </li>;
 }
 
@@ -130,6 +138,6 @@ export function SessionList({ active, places, revision, onCheck }: { active: boo
     {!sessions ? places && !failed && <p className="overview-note" role="status">Reading conversations…</p>
       : !connected.length ? <p className="overview-note">Connect a cluster to see its conversations here.</p>
       : !rows.length ? settled && <p className="overview-note">No conversations yet on connected clusters.</p>
-      : <ol className="overview-activity-list">{rows.map(row => <Entry key={`${row.placeKey}/${row.connection ?? ''}/${row.name}/${row.createdAt}`} row={row} place={labels.get(row.placeKey)!} />)}</ol>}
+      : <ol className="overview-activity-list">{rows.map(row => <Entry key={`${row.placeKey}/${row.connection ?? ''}/${row.name}/${row.createdAt}`} row={row} place={labels.get(row.placeKey)!} onRevoked={onCheck} />)}</ol>}
   </section>;
 }
