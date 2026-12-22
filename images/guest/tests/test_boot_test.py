@@ -111,6 +111,12 @@ class ReferenceTests(unittest.TestCase):
         self.assertEqual((0, 1, 0), (ntp['externalIpv4TcpPackets'], ntp['externalIpv4Packets'], ntp['externalIpv6Packets']))
         remote = capture(ipv6(bytes.fromhex('20010db8000000000000000000000001')))
         self.assertEqual(1, remote['externalIpv6Packets'])
+        def lookup(*labels):
+            question = b''.join(bytes([len(label)]) + label for label in labels) + b'\x00\x00\x01\x00\x01'
+            return ipv4(b'\x11', b'\x0a\x00\x02\x03')[:34] + b'\x10\x00\x00\x35\x00\x00\x00\x00' + b'\x00' * 12 + question
+        self.assertEqual(['1.2.arpa', 'example.com'], capture(lookup(b'example', b'com'), lookup(b'1', b'2', b'arpa'))['dnsQueries'])
+        # CoreDNS's own loop probe.
+        self.assertEqual([], capture(lookup(b'1076658966173551132', b'2334146414425063897'))['dnsQueries'])
 
     def checker_helpers(self):
         import ast

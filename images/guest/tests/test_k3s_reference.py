@@ -31,7 +31,12 @@ class K3sReferenceTests(unittest.TestCase):
                 self.assertNotIn('docker.service', service)
                 self.assertIn('bridge-state.service', service)
                 self.assertIn('bridge-infrastructure.service', service)
-                self.assertEqual(case == 'interrupted', 'ln -sf /dev/null' in run.call_args.args[0][-1])
+                self.assertEqual(case == 'interrupted', 'ln -sf /dev/null /etc/systemd/system/bridge-infrastructure.service' in run.call_args.args[0][-1])
+                # The restricted network has no DHCP router; without this route K3s cannot choose its IPv4 address.
+                self.assertIn('Gateway=10.0.2.2', (boot_test.FIXTURES / 'k3s-network.conf').read_text())
+                argv = run.call_args.args[0]
+                route = str(boot_test.FIXTURES / 'k3s-network.conf') + ':/etc/systemd/network/80-bridge.network.d/reference.conf'
+                self.assertLess(argv.index('/etc/systemd/network/80-bridge.network.d'), argv.index(route))
                 self.assertEqual(case == 'offline-tasks', 'task-check.py' in hooks)
         with patch.object(boot_test, 'run') as run, self.assertRaises(ValueError):
             boot_test.instrument(Path('os.qcow2'), 'base', 'unknown')
