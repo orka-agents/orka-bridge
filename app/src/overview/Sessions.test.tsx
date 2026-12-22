@@ -124,10 +124,31 @@ test('a conversation read that finds access revoked rereads places once', async 
   expect(check).toHaveBeenCalledTimes(1);
 });
 
-test('without a connected cluster the section asks for one', async () => {
+test('without a ready workspace or a connected cluster the section says where conversations come from', async () => {
   ipc({ places: [read('one', [], { state: 'disconnected', observedAt: null, connection: null })] });
   render(<SessionList revision={rev} onCheck={noop} active places={places} />);
-  await waitFor(() => expect(screen.getByText('Connect a cluster to see its conversations here.')).toBeTruthy());
+  await waitFor(() => expect(screen.getByText("Conversations appear here once the workspace is ready on this computer or a cluster is connected.")).toBeTruthy());
+});
+
+test("this computer's conversations list beside the clusters' and open the same way", async () => {
+  const calls = ipc({ places: [read('local', [entry('bridge-chat-local', { updatedAt: 4000 })], { connection: 7 }), read('one', [entry('remote')])] },
+    () => ({ state: 'complete', messages: [{ role: 'user', text: 'hello here', cut: false, tools: [], at: 1 }] }));
+  render(<SessionList revision={rev} onCheck={noop} active places={places} />);
+  const [local, remote] = await screen.findAllByRole('listitem');
+  expect(local.getAttribute('aria-label')).toBe('bridge-chat-local on this computer, 2 messages');
+  expect(remote.getAttribute('aria-label')).toBe('remote on team-one, 2 messages');
+  await userEvent.click(within(local).getByRole('button', { name: /Conversation/ }));
+  expect(await within(local).findByText('hello here')).toBeTruthy();
+  expect(calls.find(([c]) => c === 'overview_transcript')?.[1]).toEqual({ key: 'local', name: 'bridge-chat-local', createdAt: 1000, connection: 7 });
+});
+
+test("an older workspace image says it can't list or read this computer's conversations", async () => {
+  ipc({ places: [read('local', [], { state: 'outdated', observedAt: null }), read('one', [entry('remote')])] }, () => ({ state: 'outdated', messages: [] }));
+  render(<SessionList revision={rev} onCheck={noop} active places={places} />);
+  expect(await screen.findByText("Listing conversations on this computer needs a newer version of Bridge.")).toBeTruthy();
+  await userEvent.click(within(await screen.findByRole('listitem')).getByRole('button', { name: /Conversation/ }));
+  expect(await screen.findByText("Reading conversations on this computer needs a newer version of Bridge.")).toBeTruthy();
+  expect(isSessions({ places: [read('local', [entry('a')], { state: 'outdated', observedAt: null })] })).toBe(false);
 });
 
 test('the connect prompt waits for a read; until then the section says it is reading', async () => {
@@ -136,9 +157,9 @@ test('the connect prompt waits for a read; until then the section says it is rea
   mockIPC(command => command === 'overview_sessions' ? new Promise(resolve => { answer = resolve; }) : null);
   render(<SessionList revision={rev} onCheck={noop} active places={places} />);
   expect(await screen.findByText('Reading conversations…')).toBeTruthy();
-  expect(screen.queryByText('Connect a cluster to see its conversations here.')).toBeNull();
+  expect(screen.queryByText('Conversations appear here once the workspace is ready on this computer or a cluster is connected.')).toBeNull();
   answer({ places: [read('one', [], { state: 'disconnected', observedAt: null, connection: null })] });
-  expect(await screen.findByText('Connect a cluster to see its conversations here.')).toBeTruthy();
+  expect(await screen.findByText('Conversations appear here once the workspace is ready on this computer or a cluster is connected.')).toBeTruthy();
   expect(screen.queryByText('Reading conversations…')).toBeNull();
 });
 
@@ -163,6 +184,22 @@ test('an unreadable place on the same connection keeps what Bridge last saw', as
   sessions = { places: [read('one', [], { state: 'unavailable', observedAt: null })] };
   view.rerender(<SessionList onCheck={noop} active places={places} revision={next()} />);
   expect(await screen.findByText(/Showing what Bridge last saw/)).toBeTruthy();
+  expect(screen.getAllByRole('listitem')).toHaveLength(1);
+});
+
+test("this computer keeps what Bridge last saw while its workspace is busy or stopped on the same boot", async () => {
+  const boot = 2 ** 53 - 1;
+  let sessions: unknown = { places: [read('local', [entry('kept')], { connection: boot })] };
+  ipc(undefined);
+  mockIPC(command => command === 'overview_sessions' ? sessions : null);
+  const view = render(<SessionList revision={rev} onCheck={noop} active places={places} />);
+  expect(await screen.findAllByRole('listitem')).toHaveLength(1);
+  sessions = { places: [read('local', [], { state: 'unavailable', observedAt: null, connection: boot })] };
+  view.rerender(<SessionList onCheck={noop} active places={places} revision={next()} />);
+  expect(await screen.findByText("Couldn't read conversations on this computer just now. Showing what Bridge last saw.")).toBeTruthy();
+  sessions = { places: [read('local', [], { state: 'disconnected', observedAt: null, connection: boot })] };
+  view.rerender(<SessionList onCheck={noop} active places={places} revision={next()} />);
+  expect(await screen.findByText("The workspace on this computer isn't running now. Showing what Bridge last saw.")).toBeTruthy();
   expect(screen.getAllByRole('listitem')).toHaveLength(1);
 });
 
@@ -214,15 +251,15 @@ test('a refusal from a places poll stands through a later inventory read until c
 });
 
 test('a Sessions read that lands after a refusal started a new revision shows none of its rows, even once readable again', async () => {
-  let answer: (value: unknown) => void = () => {};
+  let answer: ((value: unknown) => void) | undefined;
   ipc(undefined);
   mockIPC(command => command === 'overview_sessions' ? new Promise(resolve => { answer = resolve; }) : null);
   const at = (over: object) => ({ ...places, places: [{ ...places.places[0], ...over }] });
   const view = render(<SessionList onCheck={noop} active places={at({ access: 'connected', connection: 1 })} revision={rev} />);
-  await waitFor(() => expect(answer).not.toBe(undefined));
+  await waitFor(() => expect(answer).toBeDefined());
   view.rerender(<SessionList onCheck={noop} active places={at({ stale: true, access: 'denied', connection: 2 })} revision={rev} />);
   view.rerender(<SessionList onCheck={noop} active places={at({ access: 'connected', connection: 2 })} revision={rev} />);
-  answer({ places: [read('one', [entry('before-refusal')], { connection: 1 })] });
+  answer?.({ places: [read('one', [entry('before-refusal')], { connection: 1 })] });
   await new Promise(resolve => setTimeout(resolve, 20));
   expect(screen.queryAllByRole('listitem')).toHaveLength(0);
   expect(screen.queryByText('before-refusal')).toBeNull();
@@ -282,6 +319,40 @@ test('each places read starts one Sessions read, so a revisit waits for its own 
   expect(calls).toHaveLength(1);
   view.rerender(<SessionList onCheck={noop} active places={places} revision={next()} />);
   await waitFor(() => expect(calls).toHaveLength(2));
+});
+
+test("a workspace starting or stopping reads this computer's conversations again without a new places read", async () => {
+  const calls = ipc({ places: [read('one', [entry('a')])] });
+  const view = render(<SessionList revision={rev} onCheck={noop} active places={places} workspace="stopped" />);
+  await waitFor(() => expect(calls).toHaveLength(1));
+  view.rerender(<SessionList revision={rev} onCheck={noop} active places={places} workspace="stopped" />);
+  await new Promise(resolve => setTimeout(resolve, 20));
+  expect(calls).toHaveLength(1);
+  view.rerender(<SessionList revision={rev} onCheck={noop} active places={places} workspace="ready" />);
+  await waitFor(() => expect(calls).toHaveLength(2));
+});
+
+test("a workspace starting drops this computer's rows at once, and a read begun before the change is not shown", async () => {
+  const answers: ((value: unknown) => void)[] = [];
+  ipc(undefined);
+  mockIPC(command => command === 'overview_sessions' ? new Promise(resolve => { answers.push(resolve); }) : null);
+  const view = render(<SessionList revision={rev} onCheck={noop} active places={places} workspace="ready/false" />);
+  await waitFor(() => expect(answers).toHaveLength(1));
+  answers[0]({ places: [read('local', [entry('boot-a')], { connection: 1 })] });
+  expect(await screen.findAllByRole('listitem')).toHaveLength(1);
+  // A stop keeps the rows; a new read is asked for and left unanswered.
+  view.rerender(<SessionList revision={rev} onCheck={noop} active places={places} workspace="idle/false" />);
+  await waitFor(() => expect(answers).toHaveLength(2));
+  expect(screen.getAllByRole('listitem')).toHaveLength(1);
+  // A start drops them before any read answers, and the stop's read, still under way, is dropped when it lands.
+  view.rerender(<SessionList revision={rev} onCheck={noop} active places={places} workspace="starting/false" />);
+  expect(screen.queryAllByRole('listitem')).toHaveLength(0);
+  answers[1]({ places: [read('local', [entry('boot-a')], { connection: 1 })] });
+  await waitFor(() => expect(answers).toHaveLength(3));
+  expect(screen.queryAllByRole('listitem')).toHaveLength(0);
+  answers[2]({ places: [read('local', [entry('boot-b')], { connection: 2 })] });
+  expect(await screen.findByText('boot-b')).toBeTruthy();
+  expect(screen.queryByText('boot-a')).toBeNull();
 });
 
 test('a failed or unreadable Sessions read offers Check conversations again, and a complete one does not', async () => {
@@ -368,7 +439,7 @@ test('a connected place whose last read failed offers Check conversations again;
   ipc(undefined);
   mockIPC(command => command === 'overview_sessions' ? sessions : null);
   const view = render(<SessionList revision={rev} onCheck={noop} active places={places} />);
-  expect(await screen.findByText('Connect a cluster to see its conversations here.')).toBeTruthy();
+  expect(await screen.findByText('Conversations appear here once the workspace is ready on this computer or a cluster is connected.')).toBeTruthy();
   expect(screen.queryByRole('button', { name: 'Check conversations again' })).toBeNull();
   sessions = { places: [read('one', [], { state: 'disconnected', observedAt: null, connection: 3 })] };
   view.rerender(<SessionList onCheck={noop} active places={places} revision={next()} />);

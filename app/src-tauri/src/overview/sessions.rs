@@ -2,6 +2,8 @@
 //! hides gateway (channel) Sessions (orka-agents/orka#1183). A listed Session names no Agent
 //! or initiator (orka-agents/orka#1182), so the Agent is shown only while a Task runs in it,
 //! from that Task's `agentRef`.
+#[path = "sessions_local.rs"]
+pub mod local;
 #[cfg(test)]
 #[path = "sessions_tests.rs"]
 mod tests;
@@ -234,6 +236,8 @@ pub(crate) fn transcript(
             _ => (String::new(), true),
         };
         let (tools, more_tools) = tool_names(&message["toolCalls"]);
+        // A guest projection cuts long text itself and says so.
+        let cut = cut || message["cut"] == true;
         if messages.len() == MAX_MESSAGES {
             messages.pop_front();
             complete = false;
@@ -245,6 +249,10 @@ pub(crate) fn transcript(
             tools,
             at: millis(&message["ts"]),
         });
+    }
+    // A guest projection that left older lines out says so.
+    if value["transcriptCut"] == true {
+        complete = false;
     }
     Ok(ParsedTranscript {
         messages: messages.into(),
@@ -405,4 +413,29 @@ pub async fn read_transcript(
         Err(state) => view.state = state,
     }
     view
+}
+/// This computer's Sessions first, then each cluster's, read at the same time.
+pub async fn read_all(session: &ClusterSession, vm: &impl local::LocalSessions) -> Sessions {
+    let (mut here, mut sessions) = tokio::join!(local::read(vm), read(session));
+    // Either read can outlast the other: recheck cluster access and this computer's boot once both finish.
+    recheck(session, &mut sessions.places);
+    local::recheck(vm, &mut here);
+    sessions.places.insert(0, here);
+    sessions
+}
+/// One conversation, on this computer or on a cluster place, as its row was listed: created at
+/// `created_at` on the place's connection `connection` (a boot, on this computer).
+pub async fn read_transcript_at(
+    session: &ClusterSession,
+    vm: &impl local::LocalSessions,
+    key: &str,
+    name: &str,
+    created_at: u64,
+    connection: Option<u64>,
+) -> Transcript {
+    if key == local::LOCAL {
+        local::read_transcript(vm, name, created_at, connection).await
+    } else {
+        read_transcript(session, key, name, created_at, connection).await
+    }
 }
