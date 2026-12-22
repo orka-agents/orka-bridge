@@ -276,7 +276,7 @@ def main():
         pins = parse(read_regular(args.pins, 1024 ** 2))
         result = process(args.action, args.assets, pins, args.arch, args.out, prebound=args.prebound)
     except (OSError, KeyError, TypeError, ValueError, EOFError, zstd.ZstdError, tarfile.TarError) as error:
-        parser.exit(1, f'failed to {args.action} archive ({type(error).__name__})\n')
+        parser.exit(1, f'failed to {args.action} archive ({type(error).__name__}): {error}\n')
     print(args.arch, result['upstream']['bytes'], result['candidate']['bytes'], result['candidate']['sha256'])
 
 
