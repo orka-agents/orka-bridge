@@ -182,6 +182,25 @@ class K3sPackageTests(unittest.TestCase):
         other = build.stage_rootfs(self.meta["macos"]["componentLock"], source=self.root / "macos", out=self.root / "other")["stagedLock"]
         self.refuse_staged_lock("selects other inputs", lambda r: record(r, other))
 
+    def test_refuses_a_staged_lock_whose_paths_the_recipe_does_not_record(self):
+        bundle = "/opt/bridge/bundle/"
+
+        def moved(group, name, field):
+            def change(build_record):
+                next(row for row in build_record["stagedLock"][group] if row["name"] == name)[field] = "missing/" + name
+                build_record["recipeFiles"][STAGED_LOCK] = sha(package.canonical(build_record["stagedLock"]))
+            return change
+
+        def dropped(group, name, field):
+            def change(build_record):
+                row = next(row for row in build_record["stagedLock"][group] if row["name"] == name)
+                del build_record["recipeFiles"][bundle + row[field]]
+            return change
+        for change in (moved("tools", "k3s", "path"), moved("tools", "k3s-airgap", "path"), moved("tools", "orka-images", "path"),
+                       dropped("tools", "orka-images", "path"), moved("components", "controller", "archive"),
+                       dropped("components", "controller", "archive"), dropped("components", "model-launcher", "archive")):
+            self.refuse_staged_lock("names an unrecorded file", change)
+
     def test_rehearsal_rejects_cross_build_pair(self):
         self.meta["windows"]["imageId"] = "another-build"
         dirs = [self.make(p)[0] for p in self.meta]
@@ -206,6 +225,6 @@ class K3sPackageTests(unittest.TestCase):
         with patch.object(candidate, "MANIFESTS", self.root), self.assertRaisesRegex(ValueError, "local only"):
             candidate.inventory(policy)
         inputs = meta["componentLock"]
-        previews = {inputs["sourceCommit"]: {"arm64": manifest["components"]["inputIdentity"]}}
-        with self.assertRaises(ValueError):
+        previews = {inputs["sourceCommit"]: {"arm64": lock.input_identity(inputs)}}
+        with self.assertRaisesRegex(ValueError, "K3s requires local v2 source inputs"):
             lock.validate_lock(inputs, production=True, source_previews=previews)

@@ -8,6 +8,7 @@ from images.guest import lock
 from images.guest.boot_assets import initrd_compression, kernel_format
 from images.guest.boot_inspect import DRIVERS, ENDPOINT_TOOLS
 from images.guest.build import K3S_ROOTFS_FILES
+from images.guest.offline import NATIVE
 
 require, shape, matches = lock.require, lock.shape, lock.matches
 TOOL_VERSION = r"[^\x00-\x08\x0b\x0c\x0e-\x1f\x7f]{1,4096}"
@@ -103,6 +104,14 @@ def verify_k3s_recipe(inputs, tools, recipe, staged):
     selected["install.json"] = "kmx-offline-manifest"
     require(all(recipe.get(bundle + path) == tools[name]["sha256"] for path, name in selected.items()),
             "K3s staged tool mismatch")
+    # First boot follows the staged lock's own paths, so each must name a recorded file with the same hash.
+    staged_tools = {t["name"]: t for t in staged["tools"]}
+    archives = {c["name"]: c for c in staged["components"]}
+    images = (NATIVE - {"kind-node"}) | {c["name"] for c in lock.model_images(staged)}
+    require(all(staged_tools[name]["path"] == path for path, name in selected.items())
+            and recipe.get(bundle + staged_tools["orka-images"]["path"]) == tools["orka-images"]["sha256"]
+            and all(recipe.get(bundle + archives[name]["archive"]) == archives[name]["archiveSha256"] for name in images),
+            "K3s staged lock names an unrecorded file")
     require(all(bundle + path not in recipe for path in ("tools/kind", "node.docker.tar", "components/kind-node.oci.tar")),
             "K3s recipe contains kind payload")
 
